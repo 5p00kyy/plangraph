@@ -226,14 +226,30 @@ def _runner() -> dict:
     return _step("runner", title, False, "The runner is off.", "plangraph config set advanced.runner true")
 
 
-def _compute(quick: bool = False) -> list[dict]:
+def _gateway(g: dict, quick: bool, fresh: bool) -> dict:
+    """Running means answering. The doctor ticks on the process being up, which is true for a minute or so after
+    `hermes gateway install` while the hosted provider form still cannot reach it; this step asks the same question the
+    form does, so the two agree. A quick read makes no call, so it keeps the process-only answer until the full one."""
+    title = "Hermes gateway running"
+    if g["state"] != "ok" or quick:
+        return _step("gateway", title, g["state"] == "ok", g["say"], g["fix"])
+    from . import agent_config
+    st = agent_config.gateway_answering(fresh)
+    if st["up"] or "starting" not in st and "stalled" not in st:
+        return _step("gateway", title, True, g["say"])
+    step = _step("gateway", title, False, st["say"], st["fix"])
+    if st.get("starting"):
+        step["retry"] = st.get("retry", 4)       # the screen asks again by itself while this is set
+    return step
+
+
+def _compute(quick: bool = False, fresh: bool = False) -> list[dict]:
     items = {i["id"]: i for i in registry.doctor(None, svc.VAULT, quick=quick)}
     out: list[dict] = []
     h = items["hermes"]
     out.append(_step("hermes", "Hermes installed", h["state"] == "ok", h["say"], INSTALL_HERMES))
     # the gateway comes before the provider: the hosted provider form reads Hermes's catalogue and saves the key through it
-    g = items["gateway"]
-    out.append(_step("gateway", "Hermes gateway running", g["state"] == "ok", g["say"], g["fix"]))
+    out.append(_gateway(items["gateway"], quick, fresh))
     out.append(_provider())
     out.append(_setup(items))
     i = items["git-identity"]
@@ -256,7 +272,7 @@ def checklist(refresh: bool = False, quick: bool = False) -> dict:
     if steps is None and quick:
         steps, at, rough = _compute(quick=True), time.time(), True
     elif steps is None:
-        steps = _compute()
+        steps = _compute(fresh=refresh)
         at = time.time()
         with _lock:
             _kept.update(at=time.monotonic(), steps=steps, wall=at)
