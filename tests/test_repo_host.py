@@ -1,4 +1,4 @@
-"""Remote code maps over ssh (design note remote-code-maps.md, option B).
+"""Remote code maps over ssh (the map is built on the host).
 
 A plan whose code lives on another machine carries `repo_host:` next to `repo:`. The map is
 built on that machine: graphify extract over ssh, only graph.json copied back under the
@@ -158,7 +158,7 @@ def test_repo_host_comes_out_of_the_plan_meta(tmp_path):
 
 # ---- remote_cache_key --------------------------------------------------------
 def test_remote_cache_key_is_the_documents_value(remote):
-    # the concrete key from design note remote-code-maps.md: the host inside the hash.
+    # the concrete key: the host inside the hash.
     # One ssh call asks for BOTH the main root (key) and the HEAD (staleness), quoted.
     key = overlays.remote_cache_key("buildbox", REPO)
     assert key == "demo-app-42e81822a4c0"

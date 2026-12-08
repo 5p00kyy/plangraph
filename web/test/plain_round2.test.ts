@@ -77,9 +77,9 @@ test('pure-noise events are dropped', () => {
   assert.equal(isNoise(e({ kind: 'plan.apply', ops: [{ op: 'meta', field: 'updated', value: 'x' }] })), true)
   assert.equal(isNoise(e({ kind: 'plan.apply', ops: [{ op: 'status', node: 'a', value: 'done' }] })), false)
   assert.equal(isNoise(e({ kind: 'proposal.created' })), false)
-  // graphify not installed is not a fault; a refresh that really failed still shows
+  // graphify is part of plangraph: a refresh that failed, including "graphify not installed", is a fault and shows
   for (const k of ['graph.refresh_failed', 'factory.refresh_failed']) {
-    assert.equal(isNoise(e({ kind: k, error: 'graphify not installed' } as Partial<JournalEntry>)), true, k)
+    assert.equal(isNoise(e({ kind: k, error: 'graphify not installed' } as Partial<JournalEntry>)), false, k)
     assert.equal(isNoise(e({ kind: k, error: 'graphify timed out after 600s' } as Partial<JournalEntry>)), false, k)
   }
 })

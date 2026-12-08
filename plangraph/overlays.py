@@ -11,6 +11,7 @@ import os
 import shlex
 import sqlite3
 import subprocess
+import sys
 import time
 from collections import defaultdict
 from functools import lru_cache
@@ -766,7 +767,7 @@ def write_rev_sidecar(repo: str, cache_dir: Path | str | None = None, ref: str |
 # (for example the code is on another machine, `ssh buildbox`; the local copy named by `repo:` is
 # stale, so clash and risk would judge an old tree). The map is built where the code is
 # current: extract over ssh, copy back only graph.json, pin the sidecar to the REMOTE rev —
-# the local checkout never anchors the graph (design note remote-code-maps.md, option B).
+# the local checkout never anchors the graph.
 # All ssh/scp goes through _remote, so a test fakes every byte of remote traffic by
 # monkeypatching that one function.
 REMOTE_HEAD_TTL = 60.0  # how long a remote answer stays current (graph_rev runs on every pass)
@@ -873,7 +874,7 @@ def _remote_state(host: str, path: str, runner=None) -> dict:
 def remote_cache_key(host: str, path: str, runner=None) -> str:
     """Cache key for a checkout that lives on `host`: the cache_key scheme with the host
     inside the hash and the main root resolved ON the host, one ssh call per
-    REMOTE_HEAD_TTL seconds (design note remote-code-maps.md, cache_key section) — a
+    REMOTE_HEAD_TTL seconds — a
     remote worktree shares its repo's key (git-common-dir resolves to the main checkout),
     and the same folder name at another path or on another host gets a different key.
     While the host is up, each resolved key is remembered as the last-known key for that
@@ -883,7 +884,8 @@ def remote_cache_key(host: str, path: str, runner=None) -> str:
     keys a non-git dir. `runner` defaults to _remote; tests point it at a fake."""
     st = _remote_state(host, path, runner=runner)
     if st["root"]:
-        key = f"{Path(st['root']).name}-{hashlib.sha1(f'{host}:{st['root']}'.encode()).hexdigest()[:12]}"
+        root = st["root"]
+        key = f"{Path(root).name}-{hashlib.sha1(f'{host}:{root}'.encode()).hexdigest()[:12]}"
         _REMOTE_KEYS[(host, path)] = key  # last known: survives the next outage
         return key
     if st["unreachable"]:
@@ -996,8 +998,7 @@ def _remote_word(w: str) -> str:
 def _refresh_graph_remote(repo: str, ref: str | None, timeout: int, host: str) -> dict:
     """A map for a checkout that lives on `host`: run graphify THERE (the machine with the
     current code), copy back only graph.json under the host-scoped key, and pin the sidecar
-    to the REMOTE rev — never the local checkout's (design note remote-code-maps.md,
-    caveat 2). The map is installed atomically: the copy lands under a temp name and is
+    to the REMOTE rev — never the local checkout's. The map is installed atomically: the copy lands under a temp name and is
     renamed into place only once the remote rev is known — a refresh whose rev lookup
     fails installs nothing and reports the failure, because a map pinned to no rev is
     never judged stale and dispatch would never retry it. Never raises: every failure,
@@ -1054,8 +1055,7 @@ def _refresh_graph_remote(repo: str, ref: str | None, timeout: int, host: str) -
 
 def _graph_rev_remote(repo: str, ref: str | None, host: str) -> dict | None:
     """Which rev the remote map was built from, judged against the REMOTE checkout: a local
-    copy of the same repo is stale and must not anchor the verdict (design note 
-    remote-code-maps.md, caveat 1). The state lookup (key + HEAD) is one ssh call cached
+    copy of the same repo is stale and must not anchor the verdict. The state lookup (key + HEAD) is one ssh call cached
     REMOTE_HEAD_TTL seconds, and the ref tip + gap one more — a warm call makes zero ssh
     calls, and a dead host costs at most the one ConnectTimeout its state lookup pays per
     window. An unreachable host degrades to unknown (stale None) — never a raise, never a
@@ -1313,13 +1313,18 @@ def graph_freshness(repo: str | None, ref: str | None = None) -> dict | None:
 
 
 def graphify_bin() -> str:
-    """The graphify executable. Services (systemd user units) often run without ~/.local/bin on
-    PATH, where pipx/uv put it, so a bare "graphify" read as 'not installed' from the web and
-    dispatch while it worked in a shell. $PLANGRAPH_GRAPHIFY wins, then PATH, then ~/.local/bin."""
+    """The graphify executable. plangraph depends on graphifyy, so its command lives in plangraph's own
+    environment: pipx and `uv tool` keep a dependency's scripts off PATH, and a systemd user unit has no
+    useful PATH, so the order is $PLANGRAPH_GRAPHIFY, then the `graphify` script next to this Python, then
+    PATH, then ~/.local/bin. Returns the bare name when none exists (running it then fails loudly)."""
     import shutil
     env = os.environ.get("PLANGRAPH_GRAPHIFY", "").strip()
     if env:
         return os.path.expanduser(env)
+    # not .resolve(): in a venv that would follow the symlink to the base interpreter and lose the venv's bin folder
+    sibling = Path(sys.executable).parent / "graphify"
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return str(sibling)
     found = shutil.which("graphify")
     if found:
         return found
@@ -1328,18 +1333,11 @@ def graphify_bin() -> str:
 
 
 def graphify_installed() -> bool:
-    """True when the graphify executable `graphify_bin` names can be run here: on PATH, in ~/.local/bin, or
-    the path $PLANGRAPH_GRAPHIFY points at. Only a lookup, nothing is run."""
+    """True when the graphify executable `graphify_bin` names can be run here: the one in plangraph's own
+    environment, on PATH, in ~/.local/bin, or the path $PLANGRAPH_GRAPHIFY points at. Only a lookup, nothing is run."""
     import shutil
     b = graphify_bin()
     return bool(shutil.which(b)) or (os.path.isabs(b) and os.path.isfile(b) and os.access(b, os.X_OK))
-
-
-def graphify_missing(error) -> bool:
-    """True when a refresh error only says the optional graphify tool is not installed on this machine. That is a
-    fact about the box, not a fault: callers leave it out of the journal. A graphify that is installed and fails
-    (or a remote host's failure) is a different error and stays a failure."""
-    return str(error or "").strip() == "graphify not installed" and not graphify_installed()
 
 
 def refresh_graph(repo: str, ref: str | None = None, timeout: int = 300, host: str = "") -> dict:
@@ -1350,7 +1348,7 @@ def refresh_graph(repo: str, ref: str | None = None, timeout: int = 300, host: s
     success the rev sidecar pins the graph to the revision it was built from.
     With `host` the whole thing runs there: graphify extract on the machine that has the
     current code, only graph.json copied back, the sidecar pinned to the REMOTE rev — the
-    stale local checkout is never read (design note remote-code-maps.md, option B). An
+    stale local checkout is never read. An
     unreachable host is an ok:False result, never a raise."""
     host = (host or "").strip()
     if host:
@@ -1367,7 +1365,7 @@ def refresh_graph(repo: str, ref: str | None = None, timeout: int = 300, host: s
     except subprocess.TimeoutExpired:
         res = {"ok": False, "error": f"graphify timed out after {timeout}s"}
     except FileNotFoundError:
-        res = {"ok": False, "error": "graphify not installed"}
+        res = {"ok": False, "error": "graphify not installed"}  # a fault: plangraph depends on it; the doctor says how to fix
     else:
         if r.returncode == 0:
             write_rev_sidecar(source, cache_dir=out, ref=ref)  # pin the graph to the revision it was built from

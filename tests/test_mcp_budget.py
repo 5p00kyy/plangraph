@@ -1,4 +1,4 @@
-"""The fixed MCP budget (Projects/Demo Plan/Efficiency and Recall Rules, token rules 2 and 3).
+"""The fixed MCP budget (token rules 2 and 3).
 
 The always-loaded surface — every tool's name + description + JSON schema — must stay under
 2,500 chars, and every tool result must be a short summary carrying item ids; full detail is

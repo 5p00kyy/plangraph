@@ -67,7 +67,7 @@ export default function WhoPanel({ plan, ix, n, edit, onChanged }: { plan: PlanV
       )}
       {!ask && who === 'builder' && open && !code && <p className="hint warn">This plan has no repo, so nothing can build it. Add a repo to the plan, or give the task to someone else.</p>}
 
-      {finding && <Finding path={finding} done={run?.state === 'ready'} />}
+      {finding && <Finding path={finding} vault={plan.vault} done={run?.state === 'ready'} />}
       {finding && open && (who === 'agent' || who === 'researcher') && (
         <p className="hint who-next" data-testid="who-next">
           That was a read-only look: nothing was changed. Read the finding, then do what it says yourself (or ask your agent to),
@@ -87,12 +87,12 @@ function RunClock({ since }: { since: number }) {
 }
 
 /** What came back: the note's text when the server hands notes out, and always a link that opens it in Obsidian. */
-function Finding({ path, done }: { path: string; done: boolean }) {
+function Finding({ path, vault, done }: { path: string; vault?: string; done: boolean }) {
   const [text, setText] = useState<string | null | undefined>(undefined)
   useEffect(() => { let on = true; setText(undefined); readNote(path).then((t) => { if (on) setText(t) }); return () => { on = false } }, [path, done])
   return (
     <div className="who-finding" data-testid="who-finding">
-      <p className="who-fh"><FileText size={13} aria-hidden /> {done ? 'Finished. It wrote this note; check it, then tick the task off.' : 'Finding'} <a className="link" href={obsidianUrl(path)} data-testid="who-finding-link">{path.split('/').pop()}</a></p>
+      <p className="who-fh"><FileText size={13} aria-hidden /> {done ? 'Finished. It wrote this note; check it, then tick the task off.' : 'Finding'} <a className="link" href={obsidianUrl(path, vault)} data-testid="who-finding-link">{path.split('/').pop()}</a></p>
       {text ? <div className="who-ftext"><Markdown text={text.replace(/^---\n[\s\S]*?\n---\n?/, '')} /></div> : text === undefined ? null : <p className="hint mono who-fpath">{path}</p>}
     </div>
   )

@@ -4,7 +4,7 @@ Thanks for helping. Development happens in the open at <https://github.com/5p00k
 
 ## Setup
 
-You need Python 3.11+, git, and Node 22+ (only if you touch the web UI).
+You need Python 3.11 to 3.14, git, and Node 22+ (only if you touch the web UI). `pip install -e '.[dev]'` brings graphify and pytest with it.
 
     git clone https://github.com/5p00kyy/plangraph.git && cd plangraph
     python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
@@ -26,7 +26,7 @@ Without the second variable, the journal still writes to `~/.local/share/plangra
     .venv/bin/python -m pytest -q                    # everything (a few minutes)
     .venv/bin/python -m pytest -q -m "not live"      # what CI runs
 
-Tests marked `live` need a headless Chromium (and tests that skip themselves without one are tagged automatically); CI deselects them. For screenshot checks locally: `npm i playwright && npx playwright install chromium`.
+Tests marked `live` need a headless Chromium (and tests that skip themselves without one are tagged automatically); CI deselects them. For screenshot checks locally, set up Playwright as in the [README](README.md#screen-checks-need-node-and-playwright).
 
 Web UI:
 

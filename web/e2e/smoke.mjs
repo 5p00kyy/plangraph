@@ -84,7 +84,7 @@ try {
   ok(/Compaction/.test(await page.locator('[data-testid="brief"]').innerText()), 'brief renders')
   await page.locator('[data-testid="tab-source"]').click()
   const href = await page.locator('[data-testid="obsidian-link"]').getAttribute('href')
-  ok(href?.startsWith('obsidian://open?vault=vault&file='), 'obsidian link ' + href)
+  ok(/^obsidian:\/\/open\?vault=[^&]+&file=/.test(href ?? ''), 'obsidian link ' + href)
   await page.locator('[data-testid="tab-details"]').click()
 
   step('5. dry-run status change, effects preview, apply, undo')

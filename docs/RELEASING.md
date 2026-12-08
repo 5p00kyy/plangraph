@@ -15,11 +15,11 @@ plangraph uses [Semantic Versioning](https://semver.org). The version lives in o
        git push origin main
        git push origin v0.2.0
 
-4. The `release` workflow (`.github/workflows/release.yml`) takes it from there. On a `v*` tag it checks the tag matches `pyproject.toml`, rebuilds the web UI, builds the sdist and wheel (with `web_dist` and the examples inside), and creates a GitHub Release with that version's CHANGELOG section as the notes and both files attached.
+4. The `release` workflow (`.github/workflows/release.yml`) takes it from there. On a `v*` tag it checks the tag matches `pyproject.toml`, rebuilds the web UI, builds the sdist and wheel (with `web_dist` and the examples inside), and creates a GitHub Release titled with the tag (`v0.2.0`), with that version's CHANGELOG section as the notes and both files attached.
 
-## Publishing to PyPI
+## Where releases go
 
-The workflow has a PyPI step that is off by default. To turn it on, set the repository variable `PUBLISH_TO_PYPI` to `true` (Settings > Secrets and variables > Actions > Variables) and configure a [trusted publisher](https://docs.pypi.org/trusted-publishers/) for the `plangraph` project pointing at `release.yml`. No token is stored.
+Releases are on GitHub only. The name `plangraph` on PyPI belongs to an unrelated project, so plangraph is not published there and the workflow has no PyPI step. Users install from a clone or from the wheel attached to the GitHub Release.
 
 ## If something goes wrong
 

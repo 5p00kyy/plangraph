@@ -7,7 +7,7 @@ now offers, which this file proves end to end:
 - the "now" level parks the plan's open cards with `schedule` (never `block`, so no triage
   counters) and stops their claimed builders (the submitter pid from the run row and the
   agent pid from the `worker_bound` event, signalled only after the spawn fingerprint
-  matches; design note p-pause.md);
+  matches);
 - what is still running is said plainly: a worker that cannot be stopped safely is refused,
   left running, and named in the pause result (`stop_now.left`), the pause state
   (`parked.<card>.left`) and the `factory.stopped_now` journal event;

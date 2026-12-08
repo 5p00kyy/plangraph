@@ -19,7 +19,7 @@ If the card IS a lane card and verify cannot run (bad workspace, crash, timeout)
 with a plain message: a gate that fails open is no gate.
 
 Install it into the ASSIGNEE profile only (`<profile_home>/plugins/plangraph-gate/` plus
-`plugins.enabled`); a root/global install never sees worker calls (design note p-gate.md).
+`plugins.enabled`); a root/global install never sees worker calls.
 
 This file must import nothing from plangraph or Hermes at module level: it runs inside the Hermes
 worker's Python. plangraph runs as a subprocess:

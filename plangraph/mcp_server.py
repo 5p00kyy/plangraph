@@ -1,6 +1,6 @@
 """MCP server: plan from any chat (Telegram, voice, desktop) without opening the UI.
 
-Token rules (Projects/Demo Plan/Efficiency and Recall Rules):
+Token rules:
 - Fixed tool budget: the always-loaded surface — every tool's name + description + JSON
   schema — stays under BUDGET chars. Enforced at server start (main) and in CI
   (tests/test_mcp_budget.py). Most actions sit behind the one `plan` tool (an action plus

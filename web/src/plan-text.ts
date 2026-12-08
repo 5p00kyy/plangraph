@@ -593,9 +593,6 @@ export const actorLabel = (a: string, code = true): string => {
 export function isNoise(e: JournalEntry): boolean {
   const k = e.kind ?? 'plan.apply'
   if (k === 'factory.heartbeat' || k === 'graph.refreshed' || k === 'plan.intake_checked' || k === 'inbox.added') return true
-  // graphify (the optional code-map tool) not being installed is a fact about the machine, not a fault. New journals do not
-  // record it; older ones do. A refresh that failed for any other reason stays visible.
-  if ((k === 'graph.refresh_failed' || k === 'factory.refresh_failed') && /^\s*graphify not installed\s*$/i.test(String((e as { error?: unknown }).error ?? ''))) return true
   if (k === 'plan.apply') {
     const ops = (e.ops ?? []) as { op?: string; field?: string }[]
     if (ops.length > 0 && ops.every((o) => o.op === 'meta')) return true

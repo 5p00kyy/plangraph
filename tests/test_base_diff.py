@@ -1,6 +1,6 @@
 """verify diffs a card against the branch point it was cut from, so a committed test deletion is caught.
 
-Real temp git repos, no mocks of git. Fixtures mirror design note s-basediff.md:
+Real temp git repos, no mocks of git. Fixtures cover:
 committed deletion, committed deletion after a merge from base, and a base-only test deletion that
 must not be blamed on the card. Plus: dispatch journals base_branch/base_sha, and the journaled
 base_sha is the fallback for a card that already landed on base.

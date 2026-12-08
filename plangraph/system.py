@@ -1,6 +1,6 @@
 """System maps: the components of a project, and which decisions bind them.
 
-Format (fixed by the `system-spike` finding, design note system-layer.md): a markdown
+Format (fixed by the `system-spike` finding): a markdown
 file — `System.md` beside the plan, or the file the plan's `system:` frontmatter names —
 whose `### Title` sections carry the model's node fields:
 
@@ -152,7 +152,7 @@ class System:
 # ------------------------------------------------- component edges and coverage ----
 # The Graphify relations a component edge is built from. `imports_from` and the other
 # CODE_RELS kinds stay out on purpose: the plan names imports and calls, and the
-# spike's broader set made hub pairs drown everything else (design note system-layer.md).
+# spike's broader set made hub pairs drown everything else.
 EDGE_KINDS = ("imports", "calls")
 
 

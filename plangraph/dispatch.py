@@ -229,7 +229,7 @@ def lane_settings(meta: dict, max_runtime: str = "") -> tuple[dict, list[str]]:
 
 def lane_body(brief: str, reviewer: str) -> str:
     """The card body for a lane-flow task: the worker brief plus the hand-off section naming the reviewer. A builder
-    that is not told who reviews will not say (3 of 3 left it blank in design note p-lane.md) and the dispatcher
+    that is not told who reviews will not say (3 of 3 left it blank in a trial) and the dispatcher
     then lets the builder review its own work. The old "complete the card, don't request review" rule is dropped:
     in the lane the review IS the hand-off."""
     brief = _REQUEST_REVIEW_BULLET.sub("", brief or "")
@@ -484,10 +484,8 @@ _MAP_FAILED_LOGGED: set[tuple[str, str]] = set()   # (repo, error) already journ
 
 
 def _journal_refresh_failed(plan_rel: str, repo: str, error: str) -> None:
-    """One graph.refresh_failed per repo and error per process: the factory asks every 20 s, and a missing optional
-    tool (graphify) fails the same way each time, so repeating it only fills the plan's journal."""
-    if overlays.graphify_missing(error):
-        return   # the optional tool is not installed: nothing went wrong, so nothing to report
+    """One graph.refresh_failed per repo and error per process: the factory asks every 20 s, and a failure such as
+    a missing graphify fails the same way each time, so repeating it only fills the plan's journal."""
     key = (os.path.realpath(repo), error)
     if key in _MAP_FAILED_LOGGED:
         return
@@ -498,7 +496,7 @@ def _journal_refresh_failed(plan_rel: str, repo: str, error: str) -> None:
 def _map_refresh_worker(plan_rel: str, repo: str, ref: str | None) -> None:
     """The background refresh itself. Never raises: the outcome is a journal entry —
     graph.refreshed with seconds and node count, or graph.refresh_failed with the error
-    (a real failure; graphify simply not being installed is not one and is not journaled)."""
+    (a failure, including graphify not being installed, which plangraph needs)."""
     try:
         res = overlays.refresh_graph(repo, ref=ref, timeout=600)
     except Exception as e:  # noqa: BLE001

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { Index } from '../graph'
 import type { KanbanInfo, PlanView } from '../types'
-import { KEEP_GOING, START_NOW_KEY, defaultBoard, offersKeepGoing, sendButton, startNowDefault } from '../send'
+import { KEEP_GOING, START_NOW_KEY, defaultBoard, keepGoingNotice, offersKeepGoing, sendButton, startNowDefault } from '../send'
 import { setAutosend } from '../hold'
 import { Glyph } from './ui'
 import { Modal } from './Modals'
@@ -64,6 +64,7 @@ export default function SendModal({ plan, ix, ids, onClose, toast, onDone }: { p
       </ul>
       <label className="check"><input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} data-testid="send-start" /> Start right away <span className="dim">(otherwise they wait, and nothing runs until you press Start)</span></label>
       {keepOffer && <label className="check"><input type="checkbox" checked={keepGoing} onChange={(e) => setKeepGoing(e.target.checked)} data-testid="send-keep-going" /> {KEEP_GOING}</label>}
+      {keepOffer && keepGoing && <p className="hint" data-testid="send-keep-going-note">{keepGoingNotice(plan.meta)}</p>}
       {noBoard && <p className="hint warn" data-testid="send-noboard">No work board is chosen yet. Open Advanced and pick one.</p>}
       <details className="more send-adv" open={noBoard} data-testid="send-advanced"><summary>Advanced: work board, worker, model</summary>
         <div className="row gap">

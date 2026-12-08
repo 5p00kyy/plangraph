@@ -2,7 +2,7 @@
 type: plan
 project: Example
 example: true
-test: node --test       # your suite; see docs/plan-format.md, "Tests and the gate"
+test: node --test       # your suite; see https://github.com/5p00kyy/plangraph/blob/main/docs/plan-format.md#tests-and-the-gate
 ---
 # Example plan
 A sample to look around in: four tasks, one already decided, so you can see what ready, waiting and done look like.

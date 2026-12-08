@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.12", "3.13"]
+        python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,6 +33,14 @@ jobs:
           git config --global init.defaultBranch main
       - name: Install
         run: python -m pip install -e '.[dev]'
+      - name: graphify resolves from plangraph's own environment
+        # graphify is a dependency; pipx and uv tool keep its command off PATH, so plangraph looks next to its own Python.
+        run: |
+          python - <<'PY'
+          from plangraph import overlays
+          print(overlays.graphify_bin())
+          assert overlays.graphify_installed(), "graphify is not reachable from plangraph's environment"
+          PY
       - name: Tests
         # Tests that need a live Hermes Agent or a headless Chromium are marked `live` / skip themselves
         # when the tool is missing; CI has neither, so they are deselected here.
@@ -53,6 +61,8 @@ jobs:
       - run: npm ci
         working-directory: web
       - run: npm run typecheck
+        working-directory: web
+      - run: npm test
         working-directory: web
       - run: npm run build
         working-directory: web
@@ -76,3 +86,25 @@ jobs:
           assert "plangraph/examples/first-plan.md" in names, "example plan missing"
           print(len(names), "files; web_dist and examples present")
           PY
+      - name: The installed wheel runs and serves the UI
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/pip" install dist/*.whl
+          "$RUNNER_TEMP/wheel-venv/bin/plangraph" --version
+          mkdir -p "$RUNNER_TEMP/wheel-plans"
+          export PLANGRAPH_VAULT="$RUNNER_TEMP/wheel-plans" PLANGRAPH_PORT=18765 PLANGRAPH_JOURNAL_DIR="$RUNNER_TEMP/wheel-journal" HOME="$RUNNER_TEMP/wheel-home"
+          mkdir -p "$HOME"
+          "$RUNNER_TEMP/wheel-venv/bin/plangraph" serve > "$RUNNER_TEMP/serve.log" 2>&1 &
+          pid=$!
+          trap 'kill $pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            code=$(curl -s -o "$RUNNER_TEMP/index.html" -w '%{http_code}' http://127.0.0.1:18765/ || true)
+            [ "$code" = "200" ] && break
+            sleep 1
+          done
+          [ "$code" = "200" ] || { echo "GET / returned $code"; cat "$RUNNER_TEMP/serve.log"; exit 1; }
+          js=$(grep -o 'assets/index-[A-Za-z0-9_-]*\.js' "$RUNNER_TEMP/index.html" | head -1)
+          [ -n "$js" ] || { echo "index.html does not reference an index-*.js"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18765/$js")
+          [ "$code" = "200" ] || { echo "$js returned $code"; exit 1; }
+          echo "served / and $js"

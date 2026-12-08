@@ -22,6 +22,10 @@ const REAL = process.env.REAL_URL || 'http://127.0.0.1:8490'
 const PLAN = 'Projects/Recipe box/Plan.md'
 const SHOW_PATH = '/home/user/.config/plangraph/config.yaml'   // what the Settings footer shows, instead of the scratch home's real path
 mkdirSync(OUT, { recursive: true })
+// SHOTS=fixture takes only the four shots that need no running server; SHOTS=real takes the other two. Default: all six.
+const WANT = (process.env.SHOTS || 'fixture,real').split(',')
+// viewport sizes (CSS px). Wide enough that every board column and the side panel fit whole, and tall enough that no row is cut at the bottom.
+const SIZE = { plan: [1600, 800], factory: [1600, 700], task: [1600, 1000], hero: [1776, 1040] }
 
 const b = await chromium.launch()
 const ctxFor = async (w, h) => {
@@ -48,38 +52,39 @@ const toPlan = async (fr) => { await T(fr, 'view-plan').click(); await fr.getByR
 const noFocusRing = (p) => p.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur())
 
 // ---- screenshot-plan.png: the plan as a graph, nothing selected
-{
-  const { ctx, p } = await fxPage(1200, 584)
+if (WANT.includes('fixture')) {
+  const { ctx, p } = await fxPage(...SIZE.plan)
   await toPlan(p); await noFocusRing(p)
   await p.screenshot({ path: path.join(OUT, 'screenshot-plan.png') })
   await ctx.close()
 }
 // ---- screenshot-factory.png: the factory board
-{
-  const { ctx, p } = await fxPage(1200, 584)
+if (WANT.includes('fixture')) {
+  const { ctx, p } = await fxPage(...SIZE.factory)
   await T(p, 'factory').waitFor(); await p.waitForTimeout(900); await noFocusRing(p)
   await p.screenshot({ path: path.join(OUT, 'screenshot-factory.png') })
   await ctx.close()
 }
 // ---- screenshot-task.png: a task open on the graph, checks and review shown
-{
-  const { ctx, p } = await fxPage(1200, 910, '/detail')
+if (WANT.includes('fixture')) {
+  const { ctx, p } = await fxPage(...SIZE.task, '/detail')
   await toPlan(p); await p.waitForTimeout(500); await noFocusRing(p)
   await p.screenshot({ path: path.join(OUT, 'screenshot-task.png') })
   await ctx.close()
 }
-// ---- hero.png: the same, in a transparent 16:9 browser window (1440x810), URL pill reads localhost:8470
-{
-  const ctx = await ctxFor(1440, 810)
+// ---- hero.png: the same, in a transparent 16:9 browser window, URL pill reads localhost:8470
+if (WANT.includes('fixture')) {
+  const [HW, HH] = SIZE.hero
+  const ctx = await ctxFor(HW, HH)
   const p = await ctx.newPage(); watch(p)
   const frame = `<!doctype html><meta charset=utf-8><style>
     html,body{margin:0;background:transparent}
     .win{position:absolute;inset:0;border-radius:10px;overflow:hidden;background:#07090a;box-shadow:inset 0 0 0 1px #3d444e}
     .bar{height:39px;background:#26292f;border-bottom:1px solid #353a41;position:relative;box-sizing:border-box}
     .dot{position:absolute;top:15px;width:10px;height:10px;border-radius:50%}
-    .pill{position:absolute;left:590px;top:9px;width:260px;height:22px;border-radius:11px;background:#18191d;color:#969ca6;
+    .pill{position:absolute;left:${(HW - 260) / 2}px;top:9px;width:260px;height:22px;border-radius:11px;background:#18191d;color:#969ca6;
       font:12.5px/22px Inter,'IBM Plex Sans',system-ui,sans-serif;text-align:center}
-    iframe{position:absolute;left:1px;top:39px;width:1438px;height:770px;border:0;background:#07090a}
+    iframe{position:absolute;left:1px;top:39px;width:${HW - 2}px;height:${HH - 40}px;border:0;background:#07090a}
   </style><div class=win><div class=bar>
     <i class=dot style="left:17px;background:#f25c54"></i><i class=dot style="left:36px;background:#f1b32e"></i><i class=dot style="left:55px;background:#28bf3f"></i>
     <div class=pill>localhost:8470</div></div>
@@ -94,7 +99,7 @@ const noFocusRing = (p) => p.evaluate(() => document.activeElement instanceof HT
   await ctx.close()
 }
 // ---- screenshot-new-plan.png: the New plan dialog, real app, scratch home
-{
+if (WANT.includes('real')) {
   const ctx = await ctxFor(1100, 900)
   const p = await ctx.newPage(); watch(p)
   await p.goto(`${REAL}/#/plan/${encodeURI(PLAN)}`)
@@ -107,7 +112,7 @@ const noFocusRing = (p) => p.evaluate(() => document.activeElement instanceof HT
   await ctx.close()
 }
 // ---- screenshot-settings.png: Settings > Agent and models, real app, scratch home
-{
+if (WANT.includes('real')) {
   const ctx = await ctxFor(1200, 860)
   const p = await ctx.newPage(); watch(p)
   // the scratch home's config path is shown as an ordinary one

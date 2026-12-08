@@ -73,6 +73,7 @@ export interface RepoGraph {
 }
 export interface PlanView {
   path: string; title: string; meta: Record<string, string>; root: string; base: Record<string, string>
+  vault?: string   // the plans folder's own name, which is what Obsidian calls the vault
   superseded_by?: string
   files: string[]; nodes: PNode[]; edges: { source: string; target: string }[]
   leaf_deps: Record<string, string[]>; critical: string[]; critical_weight: number

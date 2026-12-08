@@ -194,6 +194,8 @@ def test_cross_repo_leaves_are_clash_checked(vault, tmp_path):
 
 def test_shared_entry_ignores_other_repo_anchors(vault, tmp_path):
     def text(owner_done: bool, other_done: bool) -> str:
+        owner_status = "status:: done\n" if owner_done else ""   # no backslash inside an f-string expression (Python 3.11)
+        other_status = "status:: done\n" if other_done else ""
         return f"""---
 type: plan
 repo: {tmp_path / 'app'}
@@ -205,14 +207,14 @@ Goal.
 
 ## Own the entry
 id:: owner
-{'status:: done\n' if owner_done else ''}code:: web/index.html
+{owner_status}code:: web/index.html
 accept:: it shows up
 
 ## Other repo
 repo:: {tmp_path / 'pvc'}
 ### Screen there
 id:: other
-{'status:: done\n' if other_done else ''}code:: web/index.html
+{other_status}code:: web/index.html
 accept:: it shows up
 """
     # an open task in the PLAN repo owns the preview page

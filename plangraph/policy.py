@@ -1,4 +1,4 @@
-"""Autonomy policy (design graph-architecture.md §4, contract wave 3).
+"""Autonomy policy.
 
 `decide(node, verification, review, meta) -> {tier, action, reasons, mode, would}`
 
@@ -325,8 +325,8 @@ def decide(node: dict, verification: dict | None, review: dict | None, meta: dic
     tier = "T0"            # worst-wins; each rule only moves it down
     action_override: str | None = None
 
-    # T2 holds a stronger machine step can clear before the owner sees them (the escalation ladder, design
-    # design note): any other T2 or T3 reason means a person is needed, and `escalate` stays None.
+    # T2 holds a stronger machine step can clear before the owner sees them (the escalation ladder):
+    # any other T2 or T3 reason means a person is needed, and `escalate` stays None.
     escalatable: dict[str, str] = {}   # reason -> step that can clear it ("review_retry" | "heavy_review")
     owner_held: list[str] = []
     finding_held: list[str] = []

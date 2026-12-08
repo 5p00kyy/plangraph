@@ -231,19 +231,20 @@ def test_a_refresh_in_flight_starts_no_second_one(env):
     assert len(env.entries(["graph.refreshed"])) == 1
 
 
-def test_graphify_missing_leaves_the_tick_working(env, monkeypatch):
-    # graphify not installed: the refresh reports its error, the tick does not feel it, and nothing is journaled
-    # (a missing optional tool is not a fault)
+def test_graphify_missing_is_journaled_and_leaves_the_tick_working(env, monkeypatch):
+    # graphify not installed is a broken install (plangraph depends on it): the refresh reports its error, the
+    # tick does not feel it, and the journal says what is wrong
     monkeypatch.setattr(overlays, "graphify_installed", lambda: False)
     env.state["fail"] = "graphify not installed"
     r = env.tick()
     assert r["paused"] is False and "errors" not in r, r  # the tick finished cleanly
     env.join()
-    assert env.entries(["graph.refresh_failed", "graph.refreshed"]) == []
+    e = env.entries(["graph.refresh_failed"])
+    assert len(e) == 1 and e[0]["error"] == "graphify not installed", e
+    assert env.entries(["graph.refreshed"]) == []
 
 
-def test_graphify_erroring_is_still_journaled(env, monkeypatch):
-    monkeypatch.setattr(overlays, "graphify_installed", lambda: True)
+def test_graphify_erroring_is_still_journaled(env):
     env.state["fail"] = "graphify exited 2: parse error"
     r = env.tick()
     assert r["paused"] is False and "errors" not in r, r

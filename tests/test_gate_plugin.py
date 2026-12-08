@@ -25,7 +25,9 @@ from plangraph import journal, verify
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "hermes" / "plugins" / "plangraph-gate" / "__init__.py"
-HERMES_SRC = Path("/usr/local/lib/hermes-agent")
+# A Hermes Agent source checkout whose venv can import hermes_cli. Hermes installs differ, so the test says where
+# it is with $PLANGRAPH_TEST_HERMES_SRC and skips (as a `live` test, which CI deselects) when that is not set.
+HERMES_SRC = Path(os.environ.get("PLANGRAPH_TEST_HERMES_SRC", "")).expanduser()
 HERMES_PY = HERMES_SRC / "venv" / "bin" / "python"
 
 SCHEMA = """
@@ -379,9 +381,11 @@ def test_gate_info_old_flow_and_missing(env):
     assert verify.gate_info(env.plan, "ghost")["lane"] is False
 
 
-# ---- real Hermes wiring (scratch HERMES_HOME; skipped when the Hermes install is not on this host) ----
+# ---- real Hermes wiring (scratch HERMES_HOME; needs $PLANGRAPH_TEST_HERMES_SRC) ----
 
-@pytest.mark.skipif(not HERMES_PY.exists(), reason="Hermes install not on this host")
+@pytest.mark.live
+@pytest.mark.skipif(not os.environ.get("PLANGRAPH_TEST_HERMES_SRC") or not HERMES_PY.exists(),
+                    reason="set PLANGRAPH_TEST_HERMES_SRC to a Hermes Agent checkout that has venv/bin/python")
 def test_veto_reaches_hermes_dispatch_in_a_scratch_home(env, tmp_path):
     env.write_plan(accept=("run: echo real-wiring-red; exit 1",))
     env.card()

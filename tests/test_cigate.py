@@ -161,7 +161,7 @@ def test_auto_on_plangraphs_own_ci_keeps_only_tests_and_names_what_it_skipped(en
     own = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
     _commit_workflow(env, own.read_text())
     cmd, skipped = cigate.plan_command({"ci_check": "auto"}, str(env.repo))
-    assert cmd == 'python -m pytest -q -p no:warnings -m "not live" && (cd web && npm run typecheck)'
+    assert cmd == 'python -m pytest -q -p no:warnings -m "not live" && (cd web && npm run typecheck) && (cd web && npm test)'
     for bad in ("git config", "pip install", "python -m build", "<<", "heredoc", "global"):
         assert bad not in cmd
     joined = "\n".join(skipped)

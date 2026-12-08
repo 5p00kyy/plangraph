@@ -1406,7 +1406,7 @@ def _lane_send(rel: str) -> list[dict]:
 # ------------------------------------------------------------------ pause --
 # Stop sending: `_tick` returns before the reconciler runs, so no card is created and running work finishes.
 # Stop now (lane plans): every open card is parked with `schedule` (never `block`: a second block of the same kind
-# routes to triage), THEN its recorded workers are terminated, in this order (design note p-pause.md):
+# routes to triage), THEN its recorded workers are terminated, in this order:
 #   1. the submitter (tasks/task_runs.worker_pid, spawn fingerprint in worker_started_at): TERM, 5 s, KILL;
 #      its gateway-owned agent exits with it within ~1 s, because it watches the run's pid;
 #   2. the agent (the `worker_bound` event's pid), only if it is still alive after 2 s and its command line is
@@ -2246,12 +2246,12 @@ def _send_next(rel: str, plan, kan: dict) -> list[dict]:
 def _refresh_after_landing(rel: str) -> None:
     """Re-map the plan's code right after a landing, so the next card's risk score doesn't see a stale graph
     (a stale graph floors any hub-owning card at T2 and sends correct work to the owner; seen in practice).
-    Best effort: a failed refresh is journaled (not when graphify is simply not installed) and the stale floor stays the safety net."""
+    Best effort: a failed refresh is journaled (a missing graphify too) and the stale floor stays the safety net."""
     try:
         r = svc.refresh_code_graph(rel)
     except Exception as e:  # noqa: BLE001
         r = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-    if not (isinstance(r, dict) and r.get("ok")) and not ov.graphify_missing((r or {}).get("error")):
+    if not (isinstance(r, dict) and r.get("ok")):
         journal.emit("factory.refresh_failed", rel, "factory", None, error=str((r or {}).get("error"))[:300])
 
 
@@ -2448,7 +2448,7 @@ def stop_question(board: str, card: str) -> dict | None:
 
 def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
     """Owner Send back on a `flow: lane` plan: the note goes onto the task's SAME card as a comment and the card goes
-    back to its builder (design note p-lane.md). No new card, no lead card, no rework.
+    back to its builder. No new card, no lead card, no rework.
 
     By the card's Kanban status: `review` -> `reopen-review --reason` (the out-of-run verb; `request-changes` only
     works inside a reviewer's run) which comments and returns it to the implementer; `blocked` (the round cap, or a

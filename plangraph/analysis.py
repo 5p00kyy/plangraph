@@ -555,8 +555,9 @@ def _code_map_checks(plan: Plan) -> list[dict]:
     - `stale-code-map`: the cached map's recorded rev is more than STALE_MAP_COMMITS commits
       behind the repo's HEAD — the map describes an old tree.
 
-    `no-code-map` is a warning only when a refresh could fix it. When graphify (the optional tool that
-    builds the map) is not installed it is `info`: it says so plainly, since refreshing cannot help.
+    `no-code-map` is always a warning. When graphify (which plangraph needs to build the map) cannot be
+    found, the warning says plangraph's install is missing it and points at `plangraph hermes doctor`,
+    since refreshing cannot help.
 
     A `repo_host:` plan is judged against the host's map: `no-code-map` when nothing is
     under the host's cache key, `stale-code-map` when the remote checkout's HEAD has moved
@@ -575,8 +576,7 @@ def _code_map_checks(plan: Plan) -> list[dict]:
     if host:
         # A repo_host: plan: `repo:` names the checkout on that host. The map sits under the
         # host's cache key and is judged against the REMOTE checkout — the local path, if a
-        # copy exists at all, is the wrong tree for this verdict (design note remote-code-
-        # maps.md, caveats 1-2). The host may be dark: then the verdict is unknown and quiet.
+        # copy exists at all, is the wrong tree for this verdict. The host may be dark: then the verdict is unknown and quiet.
         try:
             gr = ov.graph_rev(repo, host=host)
         except (OSError, ValueError):  # probe fails: analysis must not fail on a map probe
@@ -614,11 +614,11 @@ def _code_map_checks(plan: Plan) -> list[dict]:
                                    "clash or how risky they are. Refresh the map (the web button, or sending "
                                    "work does it in the background)."})
             else:
-                # a refresh cannot fix a missing tool: this is a fact about the machine, not a plan problem
-                out.append({"code": "no-code-map", "severity": "info", "node": None,
-                            "msg": f"repo: {repo} has code but no code map, and graphify (the optional code-map "
-                                   "tool) is not installed, so clash and risk checks that read a code map "
-                                   "cannot run. Plans work without it; the checks use the files each task lists."})
+                # a refresh cannot fix a missing tool: say what is wrong with the install and where the fix is
+                out.append({"code": "no-code-map", "severity": "warn", "node": None,
+                            "msg": f"repo: {repo} has code but no code map, because plangraph's install is missing "
+                                   "graphify, which it needs for clash and risk checks. Run `plangraph hermes "
+                                   "doctor` for the fix."})
         return out
     if not gr.get("known") or not gr.get("rev"):
         return out  # a map with no recorded rev: staleness cannot be judged from commits
@@ -641,6 +641,19 @@ def _branch_exists(repo: str, base: str) -> bool | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return r.returncode == 0
+
+
+def _screen_tool_checks(plan: Plan) -> list[dict]:
+    """One warning when the plan has a `screen:` accept line and the browser tooling is missing here."""
+    if not any(_SCREEN_RE_LINE.match(a.strip()) for n in plan.walk() for a in n.fl("accept")):
+        return []
+    from . import see
+    why = see.unavailable()
+    if why is None:
+        return []
+    return [{"code": "screen-tool-missing", "severity": "warn", "node": None,
+             "msg": f"this plan has screen: checks, but they cannot run on this machine: {why}. Run `plangraph hermes "
+                    "doctor` for the fix."}]
 
 
 def _workspace_checks(plan: Plan) -> list[dict]:
@@ -688,7 +701,7 @@ def _workspace_checks(plan: Plan) -> list[dict]:
 # A plan whose vault holds a `System.md` beside it (or a `system:` frontmatter file)
 # describes the system the plan plans: components (id + code:: globs), optional
 # decisions:: links, and the repo whose code graph the map describes. From that map,
-# analyse adds (the system-spike finding, design note system-layer.md):
+# analyse adds (the system-spike finding):
 #
 #   spans-components     warn  an open leaf whose code:: touches more than two components
 #                          (the tests component never counts: its files follow the code
@@ -1397,6 +1410,8 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     # the map the clash and risk analysis runs on: a local repo with no map, or one that fell
     # too far behind HEAD
     checks.extend(_code_map_checks(plan))
+    # `screen:` lines are judged in a real browser: say now, not after a check fails, when this machine has none
+    checks.extend(_screen_tool_checks(plan))
     # the plan's system map (System.md beside it): spans, uncited decisions, unclaimed
     # code, same-wave clashes over coupled code — plus missing-anchor-open, which works
     # for any plan with a local repo, map or not

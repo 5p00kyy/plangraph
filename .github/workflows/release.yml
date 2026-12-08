@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag like v0.2.0 (scripts/release.sh makes it) and this builds the sdist and wheel and
-# creates the GitHub Release. See docs/RELEASING.md.
+# creates the GitHub Release (releases are GitHub only, nothing is published to PyPI). See docs/RELEASING.md.
 on:
   push:
     tags: ["v*"]
@@ -81,21 +81,5 @@ jobs:
           pre=""
           case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "plangraph ${{ needs.build.outputs.version }}" \
+            --title "$GITHUB_REF_NAME" \
             --notes-file notes.md $pre
-
-  pypi:
-    # Off until the repository variable PUBLISH_TO_PYPI is set to "true" (Settings > Secrets and variables >
-    # Actions > Variables) and a PyPI trusted publisher is configured for this repo and workflow.
-    needs: [build, github-release]
-    if: ${{ vars.PUBLISH_TO_PYPI == 'true' }}
-    runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist
-      - uses: pypa/gh-action-pypi-publish@release/v1

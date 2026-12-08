@@ -20,6 +20,13 @@ def _no_host_xdg(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_host_graphify_override(monkeypatch):
+    """A developer's own $PLANGRAPH_GRAPHIFY must not change which graphify a test runs; tests that want one set it."""
+    for v in ("PLANGRAPH_GRAPHIFY", "PLANGRAPH_REMOTE_GRAPHIFY"):
+        monkeypatch.delenv(v, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _hermes_on_path(monkeypatch):
     """Tests that fake `dispatch._hermes` behave the same on a machine without Hermes installed.
     tests/test_no_hermes.py puts the missing command back for its own tests."""

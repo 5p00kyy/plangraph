@@ -24,7 +24,7 @@ will create, so pointing at nothing in the map is the expected state, not a gap.
 
 When the plan has a system map — a `System.md` beside the plan file, frontmatter
 `type: system`, one `kind:: component` node per region with `code::` globs
-(design note system-layer.md) — pass it as `system` (load it with
+— pass it as `system` (load it with
 `system_map_for`) and the report gains `components`: per component the claimed
 production files, `lines` (summed from the `lines` mapping, else None) and how
 many done / open tasks touch it.
@@ -130,7 +130,7 @@ def _touches(comp_anchors: list[str], comp_files: set[str], task_anchors: list[s
 
 def _components(plan: Plan, system: Plan, graph: CodeGraph, prod: list[str],
                 lines: dict[str, int] | None) -> dict[str, dict]:
-    """Per system-map component (design note system-layer.md): files, lines, done, open."""
+    """Per system-map component: files, lines, done, open."""
     leaves = [(nid, n) for nid, n in plan.nodes.items() if not n.children and nid != plan.root]
     comps: dict[str, dict] = {}
     for cid, c in system.nodes.items():
@@ -184,7 +184,7 @@ def gaps(plan: Plan, graph: CodeGraph, system: Plan | None = None,
 def system_map_for(vault: Path, plan: Plan) -> Plan | None:
     """The plan's system map: a System.md in the same vault directory as the plan
     file with frontmatter `type: system`, parsed with the plan model's rules
-    (design note system-layer.md). None when absent or not a system map."""
+    None when absent or not a system map."""
     rel = str(Path(plan.path).parent / "System.md")
     if not (Path(vault) / rel).is_file():
         return None

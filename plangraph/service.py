@@ -278,6 +278,7 @@ def _view(path: str, overlays: bool = True) -> dict:
                 c["ready"] += 1
     out = {
         "path": rel, "title": plan.title, "meta": plan.meta, "root": plan.root,
+        "vault": VAULT.name,   # Obsidian calls the plans folder by its own name: the web's "Open in Obsidian" link needs it
         "superseded_by": superseded_by(plan.meta, VAULT, rel),
         "base": plan.file_hashes(), "files": sorted(plan.files),
         "nodes": nodes_out, "edges": an.edges,
@@ -893,7 +894,7 @@ def refresh_code_graph(path: str) -> dict:
         return {"ok": False, "error": "Plan has no repo: in frontmatter"}
     # A worktrees:<base> plan lands on base — the map must describe that branch, not the
     # checkout it happens to live in. A repo_host: plan is mapped on that host, never on a
-    # stale local copy of the same path (design note remote-code-maps.md).
+    # stale local copy of the same path.
     return ov.refresh_graph(repo, ref=ov.plan_base_ref(plan.meta), host=ov.repo_host(plan.meta))
 
 

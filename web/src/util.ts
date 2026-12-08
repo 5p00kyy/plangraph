@@ -68,7 +68,8 @@ function legacyCopy(t: string) {
   ta.remove()
 }
 
-export const obsidianUrl = (file: string) => `obsidian://open?vault=vault&file=${encodeURIComponent(file)}`
+/** Obsidian names a vault after its folder, so the link needs the plans folder's own name (the server sends it with each plan). */
+export const obsidianUrl = (file: string, vault?: string) => `obsidian://open?vault=${encodeURIComponent(vault || 'vault')}&file=${encodeURIComponent(file)}`
 
 export interface Route { path: string | null; node: string | null; zoom: string | null; lens: string | null; expanded: boolean }
 export function parseHash(h: string): Route {

@@ -118,9 +118,6 @@ def env(tmp_path, monkeypatch):
     (home / "profiles").mkdir(parents=True)
     monkeypatch.setattr(registry, "HERMES", home)
     monkeypatch.setattr(overlays, "HERMES", home)
-    # the drafts below expect the no-code-map warning a machine with graphify gives; without the optional
-    # tool it is only info (tests/test_map_fresh.py covers that), so the lookup is pinned here
-    monkeypatch.setattr(overlays, "graphify_installed", lambda: True)
     return tmp_path
 
 

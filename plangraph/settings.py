@@ -83,7 +83,7 @@ SCHEMA: tuple[Setting, ...] = (
     # ---- plans ----------------------------------------------------------------------------------------------
     _s("plans.autonomy", "plans", "Autonomy", "auto: approved low-risk work lands by itself. shadow: decides but never lands. "
        "off: you decide everything.", "choice", "auto", choices=("auto", "shadow", "off"), order=1),
-    _s("plans.flow", "plans", "Flow", "lane: each task keeps one card from build through review (recommended). "
+    _s("plans.flow", "plans", "Flow", "lane: each task keeps one card from build through review. "
        "old: one card per round.", "choice", "lane", choices=("lane", "old"), order=2),
     _s("plans.parallel", "plans", "Tasks at once", "How many tasks of one plan may build at the same time "
        "(only tasks that share no files).", "int", 1, min=1, max=32, order=3),

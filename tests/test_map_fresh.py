@@ -246,21 +246,31 @@ def test_failed_refresh_never_breaks_the_dispatch(env):
     assert [e["error"] for e in env.entries(["graph.refresh_failed"])][-1].startswith("graphify timed out")
 
 
-def test_graphify_not_installed_is_not_journaled_as_a_failure(env, monkeypatch):
-    # a box without the optional tool: the refresh cannot run, and that is not a fault to show anyone
+def test_graphify_not_installed_is_journaled_as_a_failure(env, monkeypatch):
+    # graphify is a dependency of plangraph: a box that cannot find it has a broken install, and the journal says so
     monkeypatch.setattr(overlays, "graphify_installed", lambda: False)
     env.state["fail"] = "graphify not installed"
     r = env.run()
-    assert not r["errors"] and len(r["created"]) == 2, r
+    assert not r["errors"] and len(r["created"]) == 2, r     # the dispatch itself is not blocked
     env.join()
     assert len(env.state["calls"]) == 1                      # it still tried
-    assert env.entries(["graph.refresh_failed", "graph.refreshed"]) == []
+    failed = env.entries(["graph.refresh_failed"])
+    assert len(failed) == 1 and failed[0]["error"] == "graphify not installed", failed
 
 
-def test_graphify_installed_but_failing_still_journals(env, monkeypatch):
-    # the same words from a box where graphify IS installed are a real failure and stay visible
-    monkeypatch.setattr(overlays, "graphify_installed", lambda: True)
+def test_graphify_not_installed_is_journaled_once_not_every_tick(env):
     env.state["fail"] = "graphify not installed"
+    env.run()
+    env.join()
+    (env.vault / P).write_text(PLAN.format(repo=env.repo))
+    env.run()
+    env.join()
+    assert len(env.state["calls"]) == 2                      # it keeps trying ...
+    assert len(env.entries(["graph.refresh_failed"])) == 1   # ... but the plan's journal is not flooded
+
+
+def test_graphify_installed_but_failing_still_journals(env):
+    env.state["fail"] = "graphify exited 2: parse error"
     env.run()
     env.join()
     assert len(env.entries(["graph.refresh_failed"])) == 1
@@ -367,13 +377,6 @@ class AEnv:
 _REAL_GRAPHIFY_INSTALLED = overlays.graphify_installed
 
 
-@pytest.fixture(autouse=True)
-def _graphify_present(monkeypatch):
-    # these tests are about a map that is missing or old on a box that CAN build one; the box
-    # without graphify has its own tests at the end of the file
-    monkeypatch.setattr(overlays, "graphify_installed", lambda: True)
-
-
 @pytest.fixture()
 def aenv(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
@@ -474,33 +477,36 @@ def test_non_git_dir_with_code_gets_no_code_map_warning(aenv):
     assert "no code map yet" in got[0]["msg"], got[0]["msg"]
 
 
-# ---- graphify itself is not installed: a refresh cannot fix it, so it is information -----------
-def test_no_map_and_no_graphify_is_info_not_a_warning(aenv, monkeypatch):
+# ---- graphify itself cannot be found: plangraph needs it, so the install is broken and that is a warning ----
+def test_no_map_and_no_graphify_is_a_warning_that_points_at_the_doctor(aenv, monkeypatch):
     monkeypatch.setattr(overlays, "graphify_installed", lambda: False)
     got = aenv.checks("no-code-map")
-    assert len(got) == 1 and got[0]["severity"] == "info", got
+    assert len(got) == 1 and got[0]["severity"] == "warn", got
     msg = got[0]["msg"]
-    assert "graphify" in msg and "not installed" in msg and "clash and risk" in msg, msg
-    assert "Refresh the map" not in msg and "pip" not in msg and "pipx" not in msg
+    assert "plangraph's install is missing graphify" in msg and "clash and risk" in msg, msg
+    assert "plangraph hermes doctor" in msg, msg
+    assert "optional" not in msg and "work without it" not in msg and "Refresh the map" not in msg, msg
 
 
-def test_no_map_with_graphify_installed_still_warns(aenv, monkeypatch):
-    monkeypatch.setattr(overlays, "graphify_installed", lambda: True)
+def test_no_map_with_graphify_installed_warns_to_refresh(aenv):
+    assert _REAL_GRAPHIFY_INSTALLED(), "graphify is a dependency of plangraph and must be installed for the tests"
     got = aenv.checks("no-code-map")
     assert len(got) == 1 and got[0]["severity"] == "warn" and "Refresh the map" in got[0]["msg"], got
 
 
 def test_graphify_installed_follows_the_which_lookup(monkeypatch, tmp_path):
     import shutil
+    import sys
     monkeypatch.delenv("PLANGRAPH_GRAPHIFY", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))          # no ~/.local/bin/graphify under it
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "bin" / "python"))   # and none beside this Python
     monkeypatch.setattr(shutil, "which", lambda cmd, *a, **k: None)
     assert _REAL_GRAPHIFY_INSTALLED() is False
     monkeypatch.setattr(shutil, "which", lambda cmd, *a, **k: "/usr/bin/graphify" if cmd in ("graphify", "/usr/bin/graphify") else None)
     assert _REAL_GRAPHIFY_INSTALLED() is True
 
 
-def test_an_info_map_note_does_not_reach_worth_fixing_counts(aenv, monkeypatch):
-    # the web lists checks whose severity is not info under "Worth fixing"
+def test_a_missing_graphify_reaches_worth_fixing_counts(aenv, monkeypatch):
+    # the web lists checks whose severity is not info under "Worth fixing": a missing graphify belongs there
     monkeypatch.setattr(overlays, "graphify_installed", lambda: False)
-    assert [c for c in analyse(aenv.plan()).checks if c["code"] == "no-code-map" and c["severity"] != "info"] == []
+    assert [c["severity"] for c in analyse(aenv.plan()).checks if c["code"] == "no-code-map"] == ["warn"]

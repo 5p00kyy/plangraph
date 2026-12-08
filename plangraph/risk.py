@@ -1,4 +1,4 @@
-"""Risk score per task (design graph-architecture.md §2, noise rules §9).
+"""Risk score per task.
 
 `score(plan_path, nid)` is a pure read: it loads the plan, the cached code graph and the journal and
 returns a journal-friendly dict. It never writes anything (see `journal.risk_scored` to record one).

@@ -1,6 +1,6 @@
 """Typed acceptance checks: parse a node's ``accept::`` lines into criteria.
 
-Syntax (design graph-architecture.md §3; prose stays legal)::
+Syntax (prose stays legal)::
 
     accept:: run: node --test tests/ship.test.js
     accept:: test: tests/test_retro.py::test_calibration

@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/5p00kyy/plangraph/releases"><img alt="version" src="https://img.shields.io/github/v/release/5p00kyy/plangraph?include_prereleases&sort=semver&label=version&color=3ecf8e"></a>
-  <a href="pyproject.toml"><img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-4d86ff"></a>
+  <a href="pyproject.toml"><img alt="Python 3.11 to 3.14" src="https://img.shields.io/badge/python-3.11%20to%203.14-4d86ff"></a>
   <a href="https://github.com/5p00kyy/plangraph/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/5p00kyy/plangraph/ci.yml?branch=main&label=CI"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-lightgrey"></a>
 </p>
@@ -18,11 +18,11 @@
   <img src="docs/assets/hero.png" alt="plangraph showing a small web app plan as a dependency graph, with a task under review and its passing checks" width="900">
 </p>
 
-<p align="center"><em>A goal becomes a plan. Each task is built in its own git worktree. Checks and you decide what lands.</em></p>
+<p align="center"><em>A goal becomes a plan. Each task is built in its own git worktree. Checks, a reviewer and you decide what lands.</em></p>
 
 ## What it is
 
-plangraph turns a one-paragraph goal into a plain Markdown plan: a dependency graph of tasks, each with acceptance checks a machine can run. It then hands each task to an AI builder agent ([Hermes Agent](https://hermes-agent.nousresearch.com)) that works in its own git worktree, runs the checks (tests, and screenshot checks for anything with a UI), and lands the result only when they pass. You follow all of it in a local web UI or from the `plangraph` command line, and the Markdown file stays the source of truth: edit it in any editor and everything follows.
+plangraph turns a one-paragraph goal into a plain Markdown plan: a dependency graph of tasks, each with acceptance checks a machine can run. It then hands each task to an AI builder agent ([Hermes Agent](https://hermes-agent.nousresearch.com)) that works in its own git worktree, runs the checks (tests, and screenshot checks for anything with a UI), and lands the result only when they pass and a reviewer agent approves. Riskier work waits for your Accept. You follow all of it in a local web UI or from the `plangraph` command line, and the Markdown file stays the source of truth: edit it in any editor and everything follows.
 
 ## How it works
 
@@ -30,31 +30,49 @@ plangraph turns a one-paragraph goal into a plain Markdown plan: a dependency gr
 
 <p align="center"><img src="docs/assets/screenshot-new-plan.png" alt="The New plan dialog" width="520"></p>
 
-**2. Plan → graph.** The plan is a live graph: what is ready, what is stuck, what sits on the critical path, and which tasks can safely run in parallel.
+**2. Plan → graph.** For a plan that has a code repo, plangraph also runs graphify, which builds a map of which files call which. That map is how it tells which tasks would clash and how risky a change is. The plan is a live graph: what is ready, what is stuck, what sits on the critical path, and which tasks share code and so must not run at the same time. By default one task builds at a time; raise **Settings > New plans > Tasks at once** to build tasks that share no files in parallel.
 
 <p align="center"><img src="docs/assets/screenshot-plan.png" alt="A plan as a dependency graph with an outline and a status panel" width="900"></p>
 
-**3. Builders.** Ready tasks go to builder agents, each in its own git worktree so parallel work cannot collide. The factory board shows where every task is: planned, building, checking, in review, landed, or stopped and waiting for you. A task that stalls is noticed and sent again.
+**3. Builders.** Ready tasks go to builder agents, each in its own git worktree so parallel work cannot collide. The factory board shows where every task is: planned, building, checking, reviewing, landed, or stopped and waiting for you (a plan with no code repo gets a simpler board: not started, waiting, in progress, needs your look, done). The **Floor** tab shows every live plan at once: each plan's workers by stage, when the factory last checked it, and what waits on you. A task that stalls is noticed and sent again.
 
 <p align="center"><img src="docs/assets/screenshot-factory.png" alt="The factory board with tasks in different stages" width="900"></p>
 
-**4. Checks.** Every task carries `accept::` lines: shell commands, test runs, file checks, and `screen:` checks that load the page in headless Chromium at desktop and phone size and measure it. A task lands only when its checks pass and a reviewer agent signs off. Anything that needs your taste is marked `you:` and comes to you.
+**4. Checks.** Every task carries `accept::` lines: shell commands, test runs, file checks, and `screen:` checks that load the page in headless Chromium at desktop and phone size and measure it. Work lands only after its checks pass and a reviewer agent signs off. Anything that needs your taste is marked `you:` and comes to you.
 
 <p align="center"><img src="docs/assets/screenshot-task.png" alt="A task with its checks passing and a reviewer reading it" width="900"></p>
 
-**5. Landed.** Passing work is merged and the plan marks the task done. A landing can be undone from the UI.
+**5. Landed.** With the default autonomy (`auto`), work that passes its checks and review is merged and the plan marks the task done when its risk is low or middling. Riskier work, and any change to an existing test, waits for your Accept. Anything that failed a check or was blocked stops and comes to you. A landing can be undone from the UI.
 
 ## Quick start
 
-You need Python 3.11+, git and pipx (or `uv tool install`); current Debian and Ubuntu refuse a plain `pip install` into the system Python. On Debian or Ubuntu the apt line needs `sudo` unless you are root:
+### What you need
+
+- **Python 3.11 to 3.14**, tested in CI. On Python 3.15 plangraph installs, but graphify (below) does not support 3.15 yet, so `plangraph hermes doctor` tells you to install plangraph with Python 3.14 or older.
+- **git**, and **pipx** (or `uv tool install`); current Debian and Ubuntu refuse a plain `pip install` into the system Python.
+- **Linux or macOS.** CI runs on Linux. plangraph uses POSIX-only modules, so it does not run on native Windows. WSL2 is Linux and should work, but it is untested.
+- **[Hermes Agent](#hermes-the-agent-that-does-the-work)** to send tasks to builders. Planning, the graph and the UI work without it.
+- **graphify** builds the code map behind the clash and risk checks (which tasks touch the same code, how risky a change is). It is installed with plangraph (it adds about 150 MB), so there is nothing to install separately.
+
+Optional, only for the features named:
+
+- **Node and Playwright** for `screen:` checks. plangraph does not install them. See [Screen checks](#screen-checks-need-node-and-playwright).
+- **`gh`** (the [GitHub CLI](https://cli.github.com), signed in) for the CI watcher, `plangraph ci-watch`. It lists a plan's failed GitHub Actions runs and opens one fix card for each new failure.
+- **ssh** for a plan with a `repo_host:` line, whose code lives on another machine. Graphify must be installed on that machine too (`pipx install graphifyy`; if it lives somewhere else, set `PLANGRAPH_REMOTE_GRAPHIFY` to its path).
+
+### Install
+
+On Debian or Ubuntu the apt line needs `sudo` unless you are root:
 
     sudo apt install git pipx && pipx ensurepath   # once; or: brew install git pipx
     git clone https://github.com/5p00kyy/plangraph.git ~/src/plangraph && cd ~/src/plangraph
     pipx install .                                  # adds plangraph, plangraph-mcp, plangraph-serve
 
-`pipx install .` prints nothing until it finishes, and on a fresh machine that can take several minutes while it downloads the dependencies (7 minutes on a clean Debian 13 container in testing); it has not hung. Open a new shell afterwards so `plangraph` is on your PATH. Clone somewhere other than `~/plangraph`: that folder is where your plans live by default, so a checkout there would be taken for the plans folder (plangraph warns when it is).
+Or install a release without cloning: `pipx install <wheel URL>` with the `.whl` from the [releases page](https://github.com/5p00kyy/plangraph/releases). Releases are on GitHub only.
 
-Inside a virtualenv, `pip install /path/to/plangraph` works too.
+`pipx install .` prints nothing until it finishes, and on a fresh machine that can take several minutes while it downloads the dependencies, graphify among them (7 minutes on a clean Debian 13 container in testing, before graphify was added); it has not hung. Open a new shell afterwards so `plangraph` is on your PATH. Clone somewhere other than `~/plangraph`: that folder is where your plans live by default, so a checkout there would be taken for the plans folder (plangraph warns when it is).
+
+Inside a virtualenv, `pip install /path/to/plangraph` works too. Do not run `pip install plangraph` or `pipx install plangraph`: the name `plangraph` on PyPI belongs to an unrelated project.
 
 Your plans live in a plain folder of markdown files, `~/plangraph` by default. The first `plangraph` command you run (any of them, `serve` included) creates it and puts an example plan in it, so there is nothing to set up. Check the example:
 
@@ -111,7 +129,43 @@ Make a plan (New plan in the UI, or `plangraph new hello.md --goal "..." --repo 
 
 A task that rewrites or removes existing tests also needs `changes_tests:: tests/test_hello.py`. Details in [docs/plan-format.md](docs/plan-format.md#tests-and-the-gate). `plangraph check` warns when `test:` is missing.
 
+When you send tasks, the Send dialog has a **Keep going** tick. With it ticked, low-risk tasks that pass their checks and review merge into your branch without asking you; riskier ones wait for your Accept.
+
 Upgrading, removing and customising the Hermes side: [docs/hermes.md](docs/hermes.md#updating). A card that sits in `triage`: [docs/hermes.md](docs/hermes.md#a-card-is-stuck).
+
+### Screen checks need Node and Playwright
+
+`screen:` checks load a page in headless Chromium. They need Node, plus Playwright with its Chromium build, in a folder plangraph can find. plangraph does not install them. Make one folder for it anywhere and point plangraph at it:
+
+    mkdir ~/pw-root && cd ~/pw-root
+    npm i playwright && npx playwright install chromium
+    export PLANGRAPH_PW_ROOT=~/pw-root
+
+`PLANGRAPH_PW_ROOT` is the folder whose `node_modules` holds Playwright. Without it, plangraph looks in the folder you launched it from, so set it (in the environment of whatever starts `plangraph serve`) rather than rely on that. A `screen:` check that cannot run says `could not run` and counts as red, never as a pass. `plangraph see <plan>` shows what is missing. `plangraph hermes doctor` reports when Node or Playwright cannot be found, and `plangraph check` warns when a plan has `screen:` lines and the browser side cannot run.
+
+### Talk to an agent inside plangraph
+
+plangraph can chat with an agent about a plan. Each plan has one chat thread. The agent can read the plan and change it, and what it changes shows up in plangraph by itself. The **New plan** talk-through uses the same chat: the agent asks a few questions, writes the plan file, and plangraph opens it. The chat is off until you create a config file. There is no setup command; write the file yourself.
+
+The file is `$XDG_CONFIG_HOME/plangraph/agent.yaml` (default `~/.config/plangraph/agent.yaml`), or the path in `PLANGRAPH_AGENT`. This is a minimal one for Hermes:
+
+    name: Hermes
+    command: [hermes, chat, --query-file, "-", --format, stream-json]
+    resume: [--resume, "{session}"]
+    format: stream-json
+    timeout: 900
+
+- `name`: what the UI calls the agent. Default `Agent`.
+- `command`: the program and its arguments. plangraph sends the prompt on stdin. Any CLI agent that reads a prompt on stdin and prints a reply works. A plain string is split on spaces.
+- `resume`: optional. These arguments are added on later turns so the agent keeps its context; `{session}` is replaced by the session id the agent reported.
+- `format`: `stream-json` (tool steps and a final result) or `text` (stdout is the reply). Default `text`. The `stream-json` lines plangraph understands are documented at the top of `plangraph/agent.py`.
+- `timeout`: seconds per turn before the run is killed. Default 900.
+- `instructions`: optional text added to the first message of every thread.
+- `cwd`: optional working directory for the command.
+- `allow_from`: optional list of addresses or networks that may use the chat. Default: this machine only. If you serve plangraph to other machines (see below), add their addresses here as well.
+- `planner_folder` and `planner_instructions`: optional. Where the New plan talk-through puts new plans (default `Projects`) and the brief it starts from.
+
+The agent runs the command with your user's rights, so it can do anything that command can. Check that it is one you trust with your plans folder.
 
 ### Reaching it from another machine
 
@@ -136,17 +190,17 @@ Everything has a default; change only what you need.
 | `plangraph new <path.md> --goal "..."` | Draft a plan from a goal paragraph |
 | `plangraph add` / `apply` | Edit a plan; every edit can be a dry run first |
 | `plangraph brief <plan> <node>` | The brief a builder gets for one task |
-| `plangraph dispatch <plan>` | Send ready tasks to builders (dry run unless `--go`) |
+| `plangraph dispatch <plan> --board <board> --assignee builder` | Preview sending ready tasks to builders; add `--go` to create the cards. The default board is `default` |
 | `plangraph verify <plan> <node>` | Run a task's checks |
 | `plangraph see <plan>` | Screenshot the preview at desktop and phone size and measure it |
-| `plangraph factory pause\|resume <plan>` | Stop or restart sending new work |
-| `plangraph undo <plan> <revision>` | Revert a plan edit |
+| `plangraph factory pause\|resume <plan>` | Stop or restart sending new work (`pause --now` also stops running builders) |
+| `plangraph undo <plan> <node>` | Undo a landing: revert the commit that landed the task and reopen it |
 | `plangraph hermes setup\|doctor` | Create the agent profiles; say what is missing |
 | `plangraph config [get\|set\|path]` | Show or change settings |
 | `plangraph serve` | Run the web UI (`plangraph-serve` does the same) |
 | `plangraph --version` | Print the version |
 
-`plangraph <command> --help` has the flags. `plangraph-mcp` exposes the planning tools to any MCP-capable agent. The full list is in [docs/surfaces.md](docs/surfaces.md).
+`plangraph --help` lists every command and `plangraph <command> --help` has the flags. `plangraph-mcp` exposes the planning tools to any MCP-capable agent; see [docs/surfaces.md](docs/surfaces.md).
 
 ## Known limitations
 
@@ -155,19 +209,18 @@ Everything has a default; change only what you need.
 - A hand-written plan whose task changes an existing test file must list that file in the task's `code::` line, and the plan needs a `test:` line, or the verifier refuses the change. See [docs/plan-format.md](docs/plan-format.md#tests-and-the-gate).
 - Getting a card out of Kanban triage is documented ([docs/hermes.md](docs/hermes.md#a-card-is-stuck)) but has no button yet.
 - Answering a decision takes two clicks: Decide, then Apply.
-- Clash and risk checks from a code map need graphify, an optional tool. Without it plangraph still works.
 - `plangraph hermes setup` creates the agent profiles (Settings can also create one when you name a new profile and pick a model). Nothing in the UI removes one; see [Removing](docs/hermes.md#removing).
-- Not on PyPI yet: install from a clone as shown above. Another project already uses the name `plangraph` on PyPI, so `pipx install plangraph` installs something else.
+- Not on PyPI: install from a clone or a GitHub release as shown above. Another project already uses the name `plangraph` on PyPI, so `pipx install plangraph` installs something else.
 
 ## FAQ
 
-**What do I need?** Python 3.11+, git and pipx. For the factory (builders, review, landing): the [Hermes Agent](https://hermes-agent.nousresearch.com) command on your PATH and a model for it to use. For `screen:` checks: Node and Chromium (`npm i playwright && npx playwright install chromium`). Without Hermes, planning, `check`, `next`, `show`, `brief`, the graph and the UI all still work.
+**What do I need?** See [What you need](#what-you-need): Python 3.11 to 3.14, git and pipx on Linux or macOS. graphify comes with plangraph. For the factory (builders, review, landing) you also need the [Hermes Agent](https://hermes-agent.nousresearch.com) command on your PATH and a model for it to use. `screen:` checks need Node and Playwright, set up as in [Screen checks](#screen-checks-need-node-and-playwright). Without Hermes, planning, `check`, `next`, `show`, `brief`, the graph and the UI all still work.
 
-**Which models can it use?** Whatever Hermes can: a local OpenAI-compatible server (llama.cpp, vLLM, Ollama, LM Studio) or a hosted provider. `plangraph hermes setup --preset local|cheap-api|subscription` sets up the builder, reviewer and planner profiles.
+**Which models can it use?** Whatever Hermes can: a local OpenAI-compatible server (llama.cpp, vLLM, Ollama, LM Studio) or a hosted provider. `plangraph hermes setup --preset local|cheap-api|subscription` sets up the builder, reviewer and planner profiles. With `local` (and with `subscription`) one model does every job, so the reviewer is the same model that built the work and its review is weaker than a separate, stronger reviewer would give. `cheap-api` uses a small fast builder and a stronger reviewer. You can give the reviewer its own model in Settings > Who does what.
 
 **Where is my data?** Plans are Markdown files in your plans folder. The history of what happened (the journal) is under `$XDG_DATA_HOME/plangraph` (default `~/.local/share/plangraph`); machine state such as the CI watcher's marker is under `$XDG_STATE_HOME/plangraph` (default `~/.local/state/plangraph`); settings are in `$XDG_CONFIG_HOME/plangraph` (default `~/.config/plangraph`). API keys go straight to Hermes and are never stored by plangraph.
 
-**Does it touch my repository?** Builders work in separate git worktrees. Work lands (merges) only after its checks pass and review approves, and a landing can be undone from the UI. plangraph does not push anywhere.
+**Does it touch my repository?** Builders work in separate git worktrees. Work lands (merges) only after its checks pass and review approves, and riskier work also waits for your Accept. A landing can be undone from the UI. plangraph does not push anywhere.
 
 **What does a plan look like?** Plain headings plus `key:: value` lines; every field is optional. See [docs/plan-format.md](docs/plan-format.md) and the example in `first-plan.md` in your plans folder (`~/plangraph/first-plan.md` by default).
 

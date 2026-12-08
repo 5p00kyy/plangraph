@@ -226,7 +226,7 @@ export default function Sheet({ plan, ix, id, edit, act, onChanged, onSelect, on
             {chatReady() && <button className="btn" data-testid="ask-agent" onClick={() => ask(prompts.node(n.title), id)}>
               <MessageSquare size={14} /> Ask {agentName()}
             </button>}
-            <a className="btn ghost" href={obsidianUrl(n.file)} title={`${n.file}:${n.line}`}><ArrowUpRight size={14} /> Open in Obsidian</a>
+            <a className="btn ghost" href={obsidianUrl(n.file, plan.vault)} title={`${n.file}:${n.line}`}><ArrowUpRight size={14} /> Open in Obsidian</a>
           </div>
         </>}
 

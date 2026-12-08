@@ -76,11 +76,12 @@ def test_classify_hermes_default_variants(tmp_path, variant):
     assert souls.classify(_home(tmp_path, variant), "builder") == "hermes-default"
 
 
+@pytest.mark.live
 def test_the_embedded_default_matches_this_hermes_if_installed():
     try:
         from hermes_cli.default_soul import DEFAULT_SOUL_MD
     except ImportError:
-        pytest.skip("hermes_cli not importable here")
+        pytest.skip("hermes_cli is not importable in this Python; put a Hermes Agent checkout on PYTHONPATH to run this")
     assert DEFAULT_SOUL_MD in souls.HERMES_DEFAULTS
 
 

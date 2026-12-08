@@ -71,6 +71,20 @@ def test_healthy_host_has_nothing_to_fix(env):
     assert env.registry.render_doctor(list(items.values())).startswith(("Ready to run", "Can run"))
 
 
+def test_healthy_host_shows_graphify_with_its_path_and_version(env):
+    g = env.run()["graphify"]
+    assert g["state"] == "ok" and g["fix"] == "" and "graphify" in g["say"], g
+
+
+def test_missing_graphify_is_a_fix_not_a_note(env, monkeypatch):
+    from plangraph import overlays
+    monkeypatch.setattr(overlays, "graphify_installed", lambda: False)
+    items = env.run()
+    assert items["graphify"]["state"] == "fix" and "reinstall plangraph" in items["graphify"]["fix"], items["graphify"]
+    assert "graphify" in states(items, "fix")
+    assert "thing to fix" in env.registry.render_doctor(list(items.values()))
+
+
 def test_gateway_not_running(env, monkeypatch):
     (env.home / "gateway.pid").unlink()
     i = env.run()["gateway"]

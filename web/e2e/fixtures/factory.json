@@ -4286,6 +4286,7 @@
    "meta": {
     "type": "plan",
     "project": "Recipe box",
+    "repo": "~/src/recipe-box",
     "flow": "lane",
     "board": "recipes",
     "autonomy": "auto",
@@ -4436,7 +4437,7 @@
        "card": "t_3f8ae11a",
        "model": "reviewer"
       },
-      "commit": "a0b10c0",
+      "commit": "3f9c2e1",
       "landed_at": "@-3000",
       "since": "@-3000",
       "lane_stage": "landed",
@@ -4557,7 +4558,7 @@
        "card": "t_94045f67",
        "model": "reviewer"
       },
-      "commit": "a0b10c1",
+      "commit": "8d41b7a",
       "landed_at": "@-2400",
       "since": "@-2400",
       "lane_stage": "landed",
@@ -4678,7 +4679,7 @@
        "card": "t_cd03219a",
        "model": "reviewer"
       },
-      "commit": "a0b10c2",
+      "commit": "e6075fd",
       "landed_at": "@-1700",
       "since": "@-1700",
       "lane_stage": "landed",
@@ -4799,7 +4800,7 @@
        "card": "t_0d53e43d",
        "model": "reviewer"
       },
-      "commit": "a0b10c3",
+      "commit": "1b5a93c",
       "landed_at": "@-900",
       "since": "@-900",
       "lane_stage": "landed",
@@ -4920,7 +4921,7 @@
        "card": "t_2471d443",
        "model": "reviewer"
       },
-      "commit": "a0b10c4",
+      "commit": "c42d80e",
       "landed_at": "@-300",
       "since": "@-300",
       "lane_stage": "landed",
@@ -5785,7 +5786,7 @@
     {
      "node": "search",
      "title": "Search and tags",
-     "commit": "a0b10c4",
+     "commit": "c42d80e",
      "tier": "T0",
      "summary": "1 check green · 1 file changed · tests 24 pass (was 19)",
      "verdict": "approve",
@@ -5795,7 +5796,7 @@
     {
      "node": "list",
      "title": "Recipe list",
-     "commit": "a0b10c3",
+     "commit": "1b5a93c",
      "tier": "T1",
      "summary": "1 check green · 1 file changed · tests 19 pass (was 12)",
      "verdict": "approve",
@@ -5805,7 +5806,7 @@
     {
      "node": "seed",
      "title": "Seed recipes",
-     "commit": "a0b10c2",
+     "commit": "e6075fd",
      "tier": "T0",
      "summary": "1 check green · 1 file changed · tests 12 pass (was 9)",
      "verdict": "approve",

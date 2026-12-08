@@ -500,6 +500,52 @@ def _plan_wish(plan) -> int:
                 for w in an.waves), default=0)
 
 
+def _graphify_version(exe: str) -> str:
+    """`graphify --version` as one short line, or "" when it cannot be run or says nothing."""
+    try:
+        r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (r.stdout or r.stderr).strip().splitlines()[0][:80] if r.returncode == 0 and (r.stdout or r.stderr).strip() else ""
+
+
+def _graphify_item(add) -> None:
+    """graphify builds the code map behind the clash and risk checks, so plangraph cannot do without it: a
+    missing one is a fix, not a hint. It is a dependency of plangraph, found in plangraph's own environment."""
+    exe = overlays.graphify_bin()
+    if overlays.graphify_installed():
+        ver = _graphify_version(exe)
+        add("graphify", "ok", f"graphify is installed ({ver or 'version unknown'}) at {exe}, so plangraph can map your code.")
+    elif sys.version_info >= (3, 15):
+        add("graphify", "fix", "graphify, which plangraph needs to map your code for clash and risk checks, does not support "
+            f"Python {sys.version_info[0]}.{sys.version_info[1]} yet, so it was not installed with plangraph.",
+            "install plangraph with Python 3.14 or older (for example `pipx install --python python3.14 plangraph`, "
+            "the same way you installed it but with that Python)")
+    else:
+        add("graphify", "fix", "graphify, which plangraph needs to map your code for clash and risk checks, is missing "
+            "from plangraph's environment, so the install is incomplete.",
+            "reinstall plangraph the same way you installed it (for example `pipx reinstall plangraph`), "
+            "or set PLANGRAPH_GRAPHIFY to a graphify you have")
+
+
+def _screen_item(add, quick: bool) -> None:
+    """Screen checks (`screen:` accept lines, `plangraph see`) need Node, Playwright and Chromium, which are not
+    installed with plangraph. A warn, not a fix: a plan without `screen:` lines does not need them. The probe starts
+    Node (up to 40 s), so quick mode only reads an answer that is already known."""
+    from . import see
+    key = os.environ.get("PLANGRAPH_PW_ROOT", "")
+    if quick and key not in see._probe_cache:
+        add("screen-checks", "ok", "Screen checks (Node, Playwright, Chromium) were not checked in quick mode.")
+        return
+    why = see.unavailable()
+    if why is None:
+        add("screen-checks", "ok", "Screen checks can run (Node, Playwright and Chromium are here).")
+    else:
+        add("screen-checks", "warn", f"Screen checks cannot run here: {why}. Only plans with `screen:` lines need them.",
+            "install Node.js, then run `npm i playwright && npx playwright install chromium` in the folder "
+            "PLANGRAPH_PW_ROOT points at (see the README)")
+
+
 def doctor(plan: str | None = None, vault: Path | str | None = None, quick: bool = False) -> list[dict]:
     """Everything standing between this host (and, with `plan`, this plan) and a run, as plain-words items.
     `plan` is a vault-relative plan path; without it only the host is checked. `quick` runs no `hermes` command: a
@@ -559,6 +605,8 @@ def doctor(plan: str | None = None, vault: Path | str | None = None, quick: bool
             "install Hermes Agent (https://hermes-agent.nousresearch.com)")
     else:
         add("hermes", "ok", "Hermes Agent is installed.")
+    _graphify_item(add)
+    _screen_item(add, quick)
     pid = _gateway_pid(HERMES)
     if pid is None:
         add("gateway", "fix", "No Hermes gateway is running, so tasks would sit in 'ready' and nobody would pick them up.",

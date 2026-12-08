@@ -32,6 +32,14 @@ export const factorySends = (meta: Record<string, string | undefined>): boolean 
 /** Show the "Keep going" tick in the Send dialog: the plan is on auto but nothing is sent on its own yet. */
 export const offersKeepGoing = (meta: Record<string, string | undefined>): boolean => String(meta.autonomy ?? '').trim().toLowerCase() === 'auto' && autosendOff(meta)
 export const KEEP_GOING = 'Keep going: send the rest of this plan as tasks become ready'
+/** The branch a plan's finished work merges into: the base of `workspace: worktrees:<base>`, else a generic name. */
+export const landingBranch = (meta: Record<string, string | undefined>): string => {
+  const m = /^worktrees:\s*(\S+)/.exec(String(meta.workspace ?? '').trim())
+  return m ? m[1] : 'your branch'
+}
+/** What "Keep going" lets happen without asking, said before the first Send. */
+export const keepGoingNotice = (meta: Record<string, string | undefined>): string =>
+  `Tasks that pass their checks and review and are judged low risk merge into ${landingBranch(meta)} without asking. Riskier work waits for you to Accept.`
 export const START_NOW_KEY = 'pg.startNow'
 /** "Start right away" starts ticked; after that the owner's last choice is remembered. */
 export const startNowDefault = (stored: string | null | undefined): boolean => stored !== 'false'

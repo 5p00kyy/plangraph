@@ -205,19 +205,19 @@ def test_failed_refresh_is_journaled_and_never_blocks_the_landing(env, monkeypat
     assert "graphify missing" in env.kinds("factory.refresh_failed")[-1]["error"]
 
 
-def test_refresh_after_landing_is_silent_when_graphify_is_not_installed(env, monkeypatch):
-    # a box without the optional tool: the landing's refresh cannot run, and that is not a fault to journal
+def test_refresh_after_landing_journals_when_graphify_is_not_installed(env, monkeypatch):
+    # plangraph depends on graphify: a landing whose refresh cannot run because it is missing says so in the journal,
+    # and the landing itself still goes through
     monkeypatch.setattr(factory.svc, "refresh_code_graph", lambda rel: {"ok": False, "error": "graphify not installed"})
     monkeypatch.setattr(factory.ov, "graphify_installed", lambda: False)
     approve_alpha(env)
     r = env.tick()
     assert "landed" in dids(r) and env.status() == "done"
-    assert env.kinds("factory.refresh_failed") == []
+    assert [e["error"] for e in env.kinds("factory.refresh_failed")] == ["graphify not installed"]
 
 
-def test_refresh_after_landing_still_journals_when_graphify_is_installed(env, monkeypatch):
+def test_refresh_after_landing_journals_a_graphify_failure(env, monkeypatch):
     monkeypatch.setattr(factory.svc, "refresh_code_graph", lambda rel: {"ok": False, "error": "graphify not installed"})
-    monkeypatch.setattr(factory.ov, "graphify_installed", lambda: True)
     approve_alpha(env)
     r = env.tick()
     assert "landed" in dids(r)

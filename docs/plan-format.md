@@ -71,7 +71,7 @@ Add `farewell(name)` returning `"bye <name>"`, and a test for it in `tests/test_
 - **Lifted dependencies.** `needs:: X` on a parent applies to all its leaves. A need on a parent means all of that parent's leaves.
 - **Readiness and rollups.** Effective status of every node, with progress by count and by size weight.
 - **Critical path and slack.** Computed over the size-weighted leaf DAG.
-- **Clashes.** Two open leaves that are not ordered relative to each other and share code anchors are a *hard* clash and are never scheduled in the same wave. Overlap through the Graphify import/call graph is a *soft* clash: reported, not blocking.
+- **Clashes.** Two open leaves that are not ordered relative to each other and share code anchors are a *hard* clash and are never scheduled in the same wave. Overlap through the import/call graph that graphify (the code-map tool installed with plangraph) builds is a *soft* clash: reported, not blocking.
 - **Dispatch waves.** Dependency-ready leaves are list-scheduled by longest remaining chain, with a cap of four per wave.
 - **Health checks.** Cycles, dangling needs, missing acceptance, oversized leaves, decisions without an owner, decisions that bottleneck downstream work, large nodes on the critical path, active nodes with no card or branch, parents marked done while they still have open children, missing anchors, and live collisions.
 - **Drift.** The card is done but the plan isn't (or the reverse), a branch is merged but its node is still open, code under a node's anchors has changed since the plan was edited, or an anchor no longer exists.

@@ -2,7 +2,7 @@
 
 Stop sending: the reconciler creates no cards, running work finishes (nothing is signalled, nothing parked).
 Stop now: every open card is parked with `schedule` (never `block`), then its recorded worker pids are terminated
-only after the spawn fingerprint matches the live process (design note p-pause.md); resume is `unblock`.
+only after the spawn fingerprint matches the live process; resume is `unblock`.
 
 No test here signals a real process: `factory._PROC` (the only thing that reads /proc or calls os.kill) is replaced
 by a fake process table, and the `hermes kanban` CLI by a fake that mutates the fixture board.

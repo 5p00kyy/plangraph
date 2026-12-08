@@ -89,7 +89,7 @@ def put_graph(cache_dir: Path, repo: Path) -> None:
 
 
 def _fake_graphify(tmp_path, monkeypatch) -> Path:
-    """A `graphify` on PATH that records where it extracted from and writes a graph.json
+    """A `graphify` named by $PLANGRAPH_GRAPHIFY that records where it extracted from and writes a graph.json
     naming the .py files of its source directory."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -110,7 +110,8 @@ def _fake_graphify(tmp_path, monkeypatch) -> Path:
         "json.dump(graph, open(os.path.join(out, 'graphify-out', 'graph.json'), 'w'))\n"
     )
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    # the override wins over the graphify beside this Python, over PATH and over ~/.local/bin, whatever the host has
+    monkeypatch.setenv("PLANGRAPH_GRAPHIFY", str(fake))
     return log
 
 
