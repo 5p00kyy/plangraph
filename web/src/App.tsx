@@ -6,7 +6,7 @@ import { buildIndex, type Index } from './graph'
 import { warmUp } from './layout'
 import { isHeld } from './types'
 import type { ApplyResult, Autopilot, PauseLevel, Digest, DigestItem, JournalEntry, Op, PlanListItem, PlanView, WorkerActivity } from './types'
-import { buildHash, parseHash } from './util'
+import { buildHash, parseHash, settingsFromHash } from './util'
 import { proposalStore } from './proposals'
 import { agentName, ask, chatButtonLabel, chatReady, loadAgent, planStarted, prompts, startPlan, toggleChat, useAgent } from './hermes'
 import Chat from './components/Chat'
@@ -82,7 +82,7 @@ export default function App() {
   const [showRounds, setShowRounds] = useState(false)
   const [journal, setJournal] = useState<JournalEntry[]>([])
   const [help, setHelp] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState<string | null>(location.hash.startsWith('#/settings') ? (location.hash.split('/')[2] || 'agent') : null)
+  const [settingsOpen, setSettingsOpen] = useState<string | null>(() => settingsFromHash(location.hash))
   const [envelopeOpen, setEnvelopeOpen] = useState(false)
   const [waveSend, setWaveSend] = useState<string[] | null>(null)
   const [pulse, setPulse] = useState(0)
@@ -225,6 +225,10 @@ export default function App() {
   useEffect(() => {
     const onHash = () => {
       if (drawerNav.closing) { drawerNav.closing = false; if (path) history.replaceState(history.state, '', buildHash({ path, node: null, zoom: null, lens: null, expanded: false })); return }
+      // #/settings/<tab> opens Settings over whatever is on screen: the plan stays open, and the URL goes back to the plan's
+      // own, so the same link works again once Settings is closed
+      const st = settingsFromHash(location.hash)
+      if (st) { setSettingsOpen(st); history.replaceState(history.state, '', path ? buildHash({ path, node: selected, zoom: null, lens: null, expanded: false }) : location.pathname + location.search); return }
       const r = parseHash(location.hash)
       if ((r.path ?? null) === path) { if ((r.node ?? null) !== (selected ?? null)) setSelected(r.node) }
       else { wantNode.current = r.path && r.node ? { path: r.path, node: r.node } : null; setSelected(null); setPtab('plan'); setPath(r.path) }
