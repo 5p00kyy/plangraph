@@ -101,7 +101,8 @@ before landing (installs, builds and scripts are skipped). off: no check unless 
        "PLANGRAPH_TASK_TIMEOUT", min=30, max=86400, order=2),
     _s("limits.planner_timeout", "limits", "Planner time limit", "Seconds the planner may take for a suggestion.", "int", 900,
        "PLANGRAPH_PLANNER_TIMEOUT", min=30, max=86400, order=3),
-    _s("limits.intake_timeout", "limits", "Plan writer time limit", "Seconds per model call while writing a new plan.", "int", 240,
+    _s("limits.intake_timeout", "limits", "Plan writer time limit", "Seconds per model call while writing a new plan. A local model "
+       "that thinks at length can need ten minutes or more.", "int", 900,
        "PLANGRAPH_INTAKE_TIMEOUT", min=30, max=3600, order=4),
     _s("limits.intake_survey_timeout", "limits", "Plan survey time limit", "Seconds the planner may spend reading the repo and the web before it writes a new plan.", "int", 180,
        "PLANGRAPH_INTAKE_SURVEY_TIMEOUT", min=30, max=3600, order=4.5),

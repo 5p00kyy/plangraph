@@ -96,7 +96,7 @@ export function plainError(msg: string | null | undefined, path: string): string
   const m = msg.replace(/^[A-Za-z_]+(?:Error|Exception):\s*/, '')
   if (/plan already exists/i.test(m)) return `There is already a plan at ${path}. Open it instead, or pick another name.`
   const t = m.match(/(?:planner|critic) '([\w.-]+)' did not answer within (\d+) s/i)
-  if (t) return `The planner (${t[1]}) took longer than ${t[2]} seconds and gave up. Nothing was kept. Try again, or shorten your ideas.`
+  if (t) return `The planner (${t[1]}) took longer than ${t[2]} seconds and gave up. Nothing was kept. Try again. If it keeps happening, raise Settings > Limits > Plan writer time limit: a local model can need ten minutes or more.`
   const [first] = refusal(m)
   if (first !== undefined) return `${first.replace(/[.;\s]+$/, '')}. Nothing was kept. Try again.`
   if (/did not give ops that apply/i.test(m)) return 'The planner answered, but not in a form that could be turned into a plan. Nothing was kept. Try again.'

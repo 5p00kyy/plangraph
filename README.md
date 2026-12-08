@@ -105,7 +105,7 @@ Before builders can run, three more things are yours to do, and `plangraph herme
 
     git config --global user.name "Your Name"     # builders commit their work; git needs to know who
     git config --global user.email "you@example.com"
-    hermes gateway install                        # nothing hands tasks to builders until a gateway is running; this also starts it
+    hermes gateway install                        # nothing hands tasks to builders until a gateway is running; answer Y to both questions
     hermes config set kanban.auto_decompose false # otherwise Hermes may split tasks your plan already broke down
 
 (`hermes gateway start` only works once the service is installed; on a fresh Hermes it says "Gateway service is not installed". On Linux the gateway is a systemd user service, so run `hermes gateway install` from a real login (SSH or a desktop terminal) as the user who runs plangraph: under `su -` or `sudo -u` there is no user session bus and it fails with "Failed to connect to user scope bus". The same login matters for finding the commands: the installers add `~/.local/bin` to PATH only in your shell's rc file, so `hermes` and `plangraph` need a new login shell, and a plain `ssh host 'hermes ...'` will not find them.) While `plangraph serve` is open it also runs the factory loop, so finished tasks are checked, reviewed and landed with no second command. Turn that off in Settings > Advanced (or `PLANGRAPH_AUTOPILOT=0`) and run `plangraph factory run` yourself if you prefer.

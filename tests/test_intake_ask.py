@@ -388,7 +388,7 @@ def test_every_intake_call_uses_reviewer_and_the_short_timeout(env):
 
     intake.questions(GOAL, runner=run)
     intake.draft_plan(PLAN, GOAL, run, critic=False)
-    assert seen and all(p == "reviewer" and t == intake.INTAKE_TIMEOUT == 240 for p, t in seen)
+    assert seen and all(p == "reviewer" and t == intake.INTAKE_TIMEOUT == 900 for p, t in seen)
 
 
 def test_the_planner_picker_names_the_slower_local_profile(env):

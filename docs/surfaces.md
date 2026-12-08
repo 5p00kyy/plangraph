@@ -30,7 +30,7 @@ Every `PLANGRAPH_*` variable plangraph reads. A variable beats the value in the 
 | `PLANGRAPH_STALL_MINUTES` | Minutes a running task may change nothing in its worktree before it is stopped and sent again. Default 30. |
 | `PLANGRAPH_TASK_TIMEOUT` | Seconds an agent task (research, a look) may run. Default 900. |
 | `PLANGRAPH_PLANNER_TIMEOUT` | Seconds the planner may take for a suggestion. Default 900. |
-| `PLANGRAPH_INTAKE_TIMEOUT` | Seconds per model call while writing a new plan. Default 240. |
+| `PLANGRAPH_INTAKE_TIMEOUT` | Seconds per model call while writing a new plan. Default 900. |
 | `PLANGRAPH_INTAKE_SURVEY_TIMEOUT` | Seconds the planner may spend reading the repo and the web before it writes a new plan. Default 180. |
 | `PLANGRAPH_KANBAN_URL` | A web address used to open a card in your agent's Kanban. |
 | `PLANGRAPH_GRAPHIFY` | Path to the `graphify` command. Empty means plangraph finds the one installed with it. |
