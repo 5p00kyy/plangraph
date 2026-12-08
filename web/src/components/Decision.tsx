@@ -4,7 +4,7 @@ import { Check } from 'lucide-react'
 import { Section } from './ui'
 import { humanWords, withTimes } from '../human'
 
-type EditFn = (label: string, ops: Op[], opts?: { instant?: boolean; inverse?: Op[] }) => void
+type EditFn = (label: string, ops: Op[], opts?: { instant?: boolean; inverse?: Op[]; closeSheet?: string }) => void
 
 /** A question for the owner: the question itself (read-only), the options as buttons, a separate answer, and Decide. */
 /** Words with clock times held on one line ("07:00" never breaks into "07" / "00"). */
@@ -25,7 +25,7 @@ export default function Decision({ n, edit, titleOf, code = true }: { n: PNode; 
     const undoStatus: Op = n.status === 'idea' && !n.fields.status ? { op: 'set', node: n.id, field: 'status', value: null } : { op: 'status', node: n.id, value: n.status }
     edit(`${answered ? 'Changed the answer to' : 'Answered'} “${n.title}”: ${text.length > 60 ? text.slice(0, 57) + '…' : text}`,
       [{ op: 'set', node: n.id, field: 'answer', value: text }, { op: 'status', node: n.id, value: 'done' }],
-      { inverse: [{ op: 'set', node: n.id, field: 'answer', value: n.answer || null }, undoStatus] })
+      { inverse: [{ op: 'set', node: n.id, field: 'answer', value: n.answer || null }, undoStatus], ...(answered ? {} : { closeSheet: n.id }) })
   }
   return (
     <>
