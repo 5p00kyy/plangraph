@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Circle, CircleCheck, Copy } from 'lucide-react'
 import { gettingStarted, setGettingStartedDismissed, type GettingStarted as Doc, type GettingStep } from '../api'
-import { copyText, newer, offerFor, tickedWord } from '../getting-started'
+import { copyText, newer, offerFor, recheckAfter, tickedWord } from '../getting-started'
 
 /** The first-run checklist. Every tick comes from GET /api/getting-started (live checks on this machine); nothing here
  *  can be ticked by clicking. Shown over the app on first open (a modal) and as a tab in Settings (`embedded`).
@@ -67,6 +67,13 @@ export default function GettingStarted({ embedded = false, initial = null, onClo
     void load(true)
   }, [load])  // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => clearTimeout(timer.current), [])
+  // a gateway that is only starting is looked at again by itself, so the tick appears without pressing anything
+  const wait = recheckAfter(doc)
+  useEffect(() => {
+    if (wait === null) return
+    const t = setTimeout(() => void load(true), wait)
+    return () => clearTimeout(t)
+  }, [wait, doc, load])
   // the checks are about this machine, so look again when the owner comes back to the tab after fixing something
   useEffect(() => {
     const back = () => { if (document.visibilityState === 'visible') void load(true) }

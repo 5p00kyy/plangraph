@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { defaultHosted, hostedBlocked, hostedChoices, pickable, signInOnly, usable, type Provider } from '../src/providers'
+import { defaultHosted, hostedBlocked, hostedChoices, pickable, recheckDelay, signInOnly, usable, type Provider } from '../src/providers'
 
 const p = (id: string, over: Partial<Provider> = {}): Provider => ({ id, name: id, models: ['m'], ready: false, local: false, url: '', source: '', user: false, ...over })
 const catalogue: Provider[] = [p('openrouter'), p('anthropic'), p('deepseek', { ready: true }), p('lab', { user: true, ready: true, local: true, url: 'http://10.0.0.5:8080/v1' }),
@@ -38,4 +38,18 @@ test('the hosted form leaves out providers that cannot take a key here, and says
   assert.deepEqual(hostedChoices(list).map((x) => x.id), ['openrouter', 'deepseek', 'anthropic'])
   assert.deepEqual(signInOnly(list).map((x) => x.name), ['Nous Portal', 'AWS Bedrock'])
   assert.equal(defaultHosted(hostedChoices(list)), 'openrouter')
+})
+
+test('a gateway that is only starting is asked again by itself; one that is down or answering is not', () => {
+  assert.equal(recheckDelay({ starting: true, retry: 4 }), 4000)
+  assert.equal(recheckDelay({ starting: true }), 4000, 'a default when the server names none')
+  assert.equal(recheckDelay({ starting: false, retry: 4 }), null)
+  assert.equal(recheckDelay({}), null)
+  assert.equal(recheckDelay(null), null)
+})
+
+test('a starting gateway still blocks the hosted form, with no command to run', () => {
+  const gw = { up: false, starting: true, retry: 4, say: 'The Hermes gateway is starting.', fix: '' }
+  assert.equal(hostedBlocked(gw)?.starting, true)
+  assert.equal(hostedBlocked(gw)?.fix, '')
 })

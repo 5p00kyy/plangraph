@@ -1279,8 +1279,8 @@ def settings_agent():
 @app.get("/api/settings/providers")
 def settings_providers(refresh: bool = False):
     from . import agent_config
-    provs = _run(agent_config.providers, refresh)
-    return {"providers": provs, "gateway": _run(agent_config.gateway_state)}
+    provs, gw = _run(agent_config.providers_and_state, refresh)     # one check, so the list and its state agree
+    return {"providers": provs, "gateway": gw}
 
 
 @app.post("/api/settings/roles")

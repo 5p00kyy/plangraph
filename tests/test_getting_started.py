@@ -19,6 +19,8 @@ def client(env, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(service, "VAULT", tmp_path / "plans")   # no .plangraph-scratch marker: the runner may be on
     (tmp_path / "plans").mkdir()
     getting_started.forget()
+    from plangraph import agent_config
+    monkeypatch.setattr(agent_config, "_gateway_call", lambda *a, **k: {"providers": []})   # an answering gateway
     c = TestClient(api.app, client=("127.0.0.1", 50000))
     c.env = env
     return c

@@ -48,6 +48,17 @@ class GatewayRefused(ConfigError):
         self.code = code
 
 
+class GatewayNotAnswering(ConfigError):
+    """The gateway process is up (its pid file is live) but its socket does not answer: refused, timed out, or the
+    handshake failed. Right after `hermes gateway install` this is normal for up to a minute."""
+
+
+# How long a gateway process that is up but silent counts as "starting" before the form says it is stuck.
+STARTING_SECONDS = 120.0
+RETRY_SECONDS = 4
+_WAITING: dict = {}     # pid -> time.monotonic() when it was first seen up but not answering
+
+
 # Hosted providers Hermes lists but keeps no key slot for in the gateway (`model.save_key` answers "unknown provider"):
 # they are added like a server, at their own address. OpenRouter is the one that matters: Hermes finds its key by
 # special-casing the name, and a `providers:` entry with the key under HERMES_CUSTOM_<NAME>_API_KEY runs just as well.
@@ -80,7 +91,12 @@ def _gateway_call(method: str, params: dict, timeout: float = 30):
                         err = r["error"] or {}
                         raise GatewayRefused(f"Hermes refused {method}: {err.get('message')}", err.get("code"))
                     return r.get("result")
-    return asyncio.run(go())
+    try:
+        return asyncio.run(go())
+    except ConfigError:
+        raise           # the gateway answered, with an error: that is not "not answering"
+    except Exception as e:  # noqa: BLE001 - attach failed, refused, timed out, handshake failed...
+        raise GatewayNotAnswering(f"the Hermes gateway process is up but not answering ({type(e).__name__})") from None
 
 
 def providers(refresh: bool = False) -> list[dict]:
@@ -110,8 +126,15 @@ def _key_route(slug: str, name: str, auth: str, key_env: str, user: bool) -> tup
 
 def gateway_state(refresh: bool = False) -> dict:
     """{up, say, fix}: whether the catalogue came from the gateway. Saving a hosted key goes through it, so when it is
-    down the hosted form says so and shows the command that starts it."""
+    not answering the hosted form says why. Three failures are told apart: no gateway process (`fix` starts one), a
+    process that is up but not answering yet (`starting: true`, no command, `retry` seconds), and one that has been
+    silent for STARTING_SECONDS (`stalled: true`, `fix` restarts it)."""
     return _providers(refresh)[1]
+
+
+def providers_and_state(refresh: bool = False) -> tuple[list[dict], dict]:
+    """The catalogue and the gateway state from one check, so the two always agree. `refresh` never serves a kept answer."""
+    return _providers(refresh)
 
 
 def _gateway_down() -> dict:
@@ -124,9 +147,36 @@ def _gateway_down() -> dict:
                    "manager), then press Check again. If the gateway is already installed, `hermes gateway start` starts it."}
 
 
-def _providers(refresh: bool) -> tuple[list[dict], dict]:
+def _gateway_trouble(e: Exception) -> dict:
+    """What a failed gateway call means, in plain words: refused (it answered with an error), starting or stalled (the
+    process is up but silent), or down (no process)."""
+    if isinstance(e, GatewayRefused):
+        return {"up": False, "fix": "", "say": f"The Hermes gateway is running but refused to list its providers ({e}). "
+                "`hermes logs gateway` shows why."}
+    pid = registry._gateway_pid(registry.HERMES)
+    if pid is None:
+        _WAITING.clear()
+        return _gateway_down()
+    since = _WAITING.setdefault(pid, time.monotonic())
+    if time.monotonic() - since < STARTING_SECONDS:
+        return {"up": False, "starting": True, "fix": "", "retry": RETRY_SECONDS,
+                "say": "The Hermes gateway is starting. That can take a minute after it is installed. This checks "
+                       "again by itself every few seconds."}
+    return {"up": False, "stalled": True, "fix": "hermes gateway restart",
+            "say": "The Hermes gateway process is running but still isn't answering. Run this in a terminal, then press "
+                   "Check again. If it keeps happening, `hermes logs gateway` shows what the gateway says."}
+
+
+def gateway_answering(fresh: bool = False) -> dict:
+    """The gateway state for Getting started: the process being up is not enough, it has to answer. `fresh` skips the
+    kept answer (Check again) without asking Hermes to rebuild its catalogue."""
+    return _providers(False, fresh)[1]
+
+
+def _providers(refresh: bool, fresh: bool = False) -> tuple[list[dict], dict]:
     hit = _CACHE.get("providers")
-    if hit and not refresh and time.time() - hit[0] < (300 if hit[2]["up"] else 10):
+    # a failure is kept 10 s, but never a "starting" one: the point of that answer is that the next ask sees the change
+    if hit and not (refresh or fresh) and not hit[2].get("starting") and time.time() - hit[0] < (300 if hit[2]["up"] else 10):
         return hit[1], hit[2]
     out: list[dict] = []
     state: dict = {"up": True, "say": "", "fix": ""}
@@ -141,9 +191,9 @@ def _providers(refresh: bool) -> tuple[list[dict], dict]:
             row["how"], row["why"] = _key_route(row["id"], row["name"], p.get("auth_type") or "", p.get("key_env") or "",
                                                 row["user"])
             out.append(row)
-    except Exception:  # noqa: BLE001 - gateway down or old: fall back to the config file
+    except Exception as e:  # noqa: BLE001 - gateway down, starting or old: fall back to the config file
         out = []
-        state = _gateway_down()
+        state = _gateway_trouble(e)
         cfg = registry._yaml(registry.HERMES / "config.yaml")
         for n, d in registry._entries(cfg):
             url = registry._url(d)
@@ -152,6 +202,8 @@ def _providers(refresh: bool) -> tuple[list[dict], dict]:
             out.append({"id": n, "name": str(d.get("name") or n), "models": models, "ready": True,
                         "local": registry._is_local(url), "url": url if registry._is_local(url) else "",
                         "source": "config", "user": True, "how": "", "why": ""})
+    if state["up"]:
+        _WAITING.clear()
     _CACHE["providers"] = (time.time(), out, state)
     return out, state
 
