@@ -1,0 +1,1444 @@
+"""One service layer used by the HTTP API, the MCP server and the CLI."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+
+from . import journal, overlays as ov, system
+from . import context as cpack
+from .analysis import analyse, downstream
+from .model import WHOS, Plan, find_plans, load_plan, resolve_link, resolve_need, superseded_by
+from .ops import OpError, apply_ops, target_plans
+
+from . import settings as _settings  # noqa: E402
+VAULT = _settings.plans_dir()  # the plans folder: PLANGRAPH_VAULT, else Settings > General, else ~/plangraph
+
+
+MAX_SKILLS = 3
+LOOK_SKILL = "plangraph-look"
+
+
+def _meta_list(value: str) -> list[str]:
+    """A frontmatter list: `[a, b]` or a plain comma string -> [a, b]."""
+    v = (value or "").strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1]
+    return [x.strip().strip("\"'") for x in v.split(",") if x.strip()]
+
+
+def skills_for(plan, nid: str = "", extra: list[str] | None = None) -> list[str]:
+    """The skills to load on this node's worker card: the caller's explicit list first, then the
+    node's `skills::`, then the plan's `skills:` frontmatter. A plan with `preview:` always loads
+    plangraph-look first. Deduplicated, capped at MAX_SKILLS (the look skill counts toward the cap)."""
+    node = plan.nodes.get(nid)
+    wanted = list(extra or []) + (node.fl("skills") if node else []) + _meta_list(plan.meta.get("skills", ""))
+    out = [LOOK_SKILL] if str(plan.meta.get("preview") or "").strip() else []
+    for s in wanted:
+        if s and s not in out:
+            out.append(s)
+    return out[:MAX_SKILLS]
+
+
+def _safe_rel(path: str) -> str:
+    p = (VAULT / path).resolve()
+    if not str(p).startswith(str(VAULT.resolve()) + os.sep) or p.suffix != ".md":
+        raise ValueError(f"Plan path must be a .md file inside the vault (vault: {VAULT.resolve()})")
+    return str(p.relative_to(VAULT.resolve()))
+
+
+def _require_plan(path: str) -> str:
+    """_safe_rel plus a missing-file check: a missing plan (or a missing vault directory) raises
+    the same error, naming the resolved vault so a user pointing PLANGRAPH_VAULT at the wrong
+    place sees the exact path that was resolved. Writes that create a plan still use _safe_rel."""
+    rel = _safe_rel(path)
+    f = VAULT / rel
+    if not f.is_file():
+        raise ValueError(f"Plan file not found: {f.resolve()} (vault: {VAULT.resolve()})")
+    return rel
+
+
+def list_plans() -> list[dict]:
+    out = []
+    for p in find_plans(VAULT):
+        try:
+            v = view(p["path"], overlays=False)
+            s = v["summary"]
+            out.append({**p, "title": v["title"], "repo": str((v.get("meta") or {}).get("repo") or "").strip(),
+                        **{k: s[k] for k in ("leaves", "done", "ready", "errors", "warnings")}})
+        except Exception as e:  # a broken plan must not hide the others
+            out.append({**p, "error": str(e)})
+    return out
+
+
+def _repo(plan: Plan) -> str | None:
+    r = plan.meta.get("repo", "").strip()
+    return r or None
+
+
+def _plan_anchors(plan: Plan) -> list[str]:
+    """Every code:: anchor in the plan — the file set the co-change history scan covers."""
+    out: set[str] = set()
+    for n in plan.nodes.values():
+        out.update(a.rstrip("/") for a in n.fl("code") if a and a.rstrip("/"))
+    return sorted(out)
+
+
+NOT_STARTED = ("idea", "next")  # statuses before the work has begun: its files may simply not exist yet
+
+
+def _new_entries(node) -> set[str]:
+    """code:: entries the node marks `new::` — files the task will create, expected to be absent
+    until the work lands. Each `new::` line is a comma list (`a, b` or `[a, b]`)."""
+    out = set()
+    for v in node.fields.get("new", []):
+        out.update(x.rstrip("/") for x in _meta_list(v))
+    return out
+
+
+# ---- view cache ------------------------------------------------------------------------------------
+# One view costs ~0.6 s warm (a git call per repo question, the journal read whole, the analysis), and the web asks
+# for it on every poll, every sheet open and /api/node. The answer only changes when something it reads changes, so
+# it is kept under a key of: the plan's files, the plan's journal and autopilot.json (mtime and size), the Kanban
+# databases (and their -wal files, where an open card's state lands) and the repo's HEAD/index. A short ceiling
+# (_VIEW_TTL) bounds what the key cannot see (an edit in the working tree, a clock-driven line).
+_VIEW_TTL = 20.0
+# Off for library callers (the CLI, the factory loop, tests that fake Kanban in-process: a fake the key cannot see
+# would be served stale); the API server turns it on, where every change goes through a file the key watches.
+CACHE_VIEWS = False   # `python -m plangraph.api` sets it for the served process
+_VIEW_CACHE: dict[tuple[str, bool], dict] = {}
+_VIEW_CACHE_MAX = 160
+
+
+def _stamp(p: Path) -> tuple[int, int] | None:
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _view_key(rel: str, files: list[str], repo: str | None, overlays: bool = True) -> tuple:
+    parts = [str(VAULT), str(journal.journal_dir()), tuple(_stamp(VAULT / f) for f in files),
+             _stamp(journal.plan_file(rel)), _stamp(journal.journal_dir() / "autopilot.json")]
+    if overlays:   # a bare view never reads a board, so a card moving on any board must not drop it
+        kan = []
+        for _b, db in ov.kanban_dbs():
+            kan.append((str(db), _stamp(db), _stamp(Path(str(db) + "-wal"))))
+        parts.append(tuple(kan))
+    if repo:
+        g = Path(repo) / ".git"
+        parts.append((_stamp(g / "HEAD"), _stamp(g / "index"), _stamp(g / "refs" / "heads")))
+    return tuple(parts)
+
+
+def view(path: str, overlays: bool = True, shared: bool = False) -> dict:
+    """`_view` behind the cache above. The caller gets its own copy (needs.py and dispatch.py annotate nodes in
+    place); `shared=True` hands back the cached object itself, for a caller that only reads."""
+    import copy
+    rel = _require_plan(path)
+    if not CACHE_VIEWS:
+        return _view(rel, overlays)
+    own = (lambda x: x) if shared else copy.deepcopy
+    hit = _VIEW_CACHE.get((rel, overlays))
+    if hit is not None and time.monotonic() - hit["at"] < _VIEW_TTL:
+        if _view_key(rel, hit["files"], hit["repo"], overlays) == hit["key"]:
+            return own(hit["view"])
+    # the key is taken BEFORE the build: a change landing mid-build leaves a key that no longer matches,
+    # so the next read rebuilds instead of serving a view older than its key
+    plan_files = sorted(load_plan(VAULT, rel).files)
+    repo = _repo(load_plan(VAULT, rel)) if overlays else None
+    key = _view_key(rel, plan_files, repo, overlays)
+    out = _view(rel, overlays)
+    if sorted(out["files"]) != plan_files:
+        key = _view_key(rel, out["files"], repo, overlays)
+    _VIEW_CACHE[(rel, overlays)] = {"at": time.monotonic(), "view": out, "files": out["files"], "repo": repo,
+                                    "key": key}
+    # two entries per plan (bare for the list, full for the screen): room for every plan in a big vault,
+    # or the floor and the plan list evict each other's entries on every poll
+    if len(_VIEW_CACHE) > _VIEW_CACHE_MAX:
+        _VIEW_CACHE.pop(min(_VIEW_CACHE, key=lambda k: _VIEW_CACHE[k]["at"]))
+    return own(out)
+
+
+def _view(path: str, overlays: bool = True) -> dict:
+    """Everything a client needs to draw and reason about one plan."""
+    rel = _require_plan(path)
+    plan = load_plan(VAULT, rel)
+    repo = _repo(plan)
+    base = ov.plan_base_ref(plan.meta)  # worktrees:<base> plans land on base — the map and the
+    # anchors must describe that branch, not the checkout this plan happens to live in
+    host = ov.repo_host(plan.meta)  # repo_host: plans are mapped on that host — never on a local copy
+    cg = ov.code_graph(repo, host=host) if overlays and repo else None
+    an = analyse(plan, code_neighbours=cg.neighbours if cg else None,
+                 co_change=ov.co_change_callable(repo, _plan_anchors(plan)) if overlays and repo else None)
+
+    kan = ov.kanban_lookup([n.f("card") for n in plan.nodes.values() if n.f("card")]) if overlays else {}
+    gv = ov.git_overview(repo) if overlays and repo else None
+    plan_mtime = max((VAULT / f).stat().st_mtime for f in plan.files)
+
+    held: dict[str, dict] = {}
+    for w in an.waves:
+        for d in w["deferred"]:
+            if d["node"] not in held:
+                files = next((c["files"] for c in an.conflicts if {c["a"], c["b"]} == {d["node"], d.get("because")}), [])
+                held[d["node"]] = {"wave": w["index"], "because": d.get("because"), "reason": d.get("reason", "clash"),
+                                   "files": files}
+    wave_of = {x: w["index"] for w in an.waves for x in w["nodes"]}
+    nodes_out = []
+    has_repo = bool(repo)
+    for n in plan.walk():
+        d = {
+            "id": n.id, "title": n.title, "parent": n.parent, "children": n.children,
+            "depth": n.level - 1, "file": n.file, "line": n.line + 1,
+            "status": n.status, "eff": an.eff_status.get(n.id, n.status), "kind": n.kind,
+            "size": n.size, "owner": n.f("owner"),
+            "who": n.effective_who(has_repo), "who_explicit": bool(n.who_explicit),
+            "needs": n.fl("needs"), "code": n.fl("code"), "accept": n.fl("accept"),
+            "card": n.f("card"), "branch": n.f("branch"), "subplan": n.f("plan"),
+            "answer": n.answer, "option": n.fl("option"),
+            "options": n.options if n.kind == "decision" else [],
+            "fields": {k: v for k, v in n.fields.items()
+                       if k not in {"needs", "code", "accept", "card", "branch", "status", "kind", "size", "owner", "id", "plan", "answer", "option", "who"}},
+            "desc": n.desc, "progress": an.progress.get(n.id),
+            "ready": n.id in an.ready, "waiting_on": an.blocked_by.get(n.id, []),
+            "critical": n.id in an.critical, "slack": an.slack.get(n.id),
+            "wave": wave_of.get(n.id), "held": held.get(n.id) if n.id in an.ready else None,
+            "checks": [c for c in an.checks if c.get("node") == n.id],
+        }
+        live: dict = {}
+        if d["card"] and d["card"] in kan:
+            k = kan[d["card"]]
+            live["kanban"] = k
+            # While the card is open it owns the state: show the card's state, not the plan's status::.
+            # A finished card is "review" (your turn to check and accept); only landing writes status:: done,
+            # and only that unlocks downstream work.
+            if not n.children and ov.card_open(n.status, k) and ov.card_eff(k["status"]):
+                d["eff"] = ov.card_eff(k["status"])
+                d["ready"] = False
+                d["held"] = None
+                d["card_state"] = k["status"]
+                if k["status"] in ("done", "archived"):
+                    live["worker_done"] = True
+            live["drift"] = _card_drift(n.status, k["status"]) or None
+            if not live["drift"]:
+                del live["drift"]
+        elif d["card"] and overlays:
+            live["kanban"] = {"missing": True}
+        if repo and gv and d["branch"]:
+            live["git"] = ov.git_branch_state(repo, d["branch"], gv["main"])
+            if live["git"].get("merged") and n.status not in ("done", "dropped"):
+                live["drift"] = (live.get("drift", "") + "; " if live.get("drift") else "") + "Branch merged but task not done"
+        if repo and d["code"] and overlays:
+            # An absent anchor is expected, not a problem, two ways: the node has not started
+            # yet (idea/next — its files may simply not exist), or the entry carries the
+            # `new::` marker (a file the task creates). Everything else — an active, review,
+            # done or dropped node pointing at an absent, unmarked file — is a real missing
+            # anchor and must still be reported.
+            new = _new_entries(n)
+            missing = [a for a in d["code"]
+                       if not ov.anchor_exists_at(repo, a, base)
+                       and n.status not in NOT_STARTED
+                       and a.rstrip("/") not in new]
+            if missing:
+                live["missing_anchors"] = missing
+            if n.status not in ("done", "dropped"):
+                moved = ov.git_recent_changes(repo, d["code"], plan_mtime)
+                if moved:
+                    live["code_moved"] = moved
+        if live:
+            d["live"] = live
+        nodes_out.append(d)
+
+    for d in nodes_out:
+        d["plan"] = rel
+    if overlays:
+        try:
+            from . import factory
+            for nid, p in factory.pipelines(rel, plan, nodes_out, kan).items():
+                next(x for x in nodes_out if x["id"] == nid)["pipeline"] = p
+        except Exception as e:  # noqa: BLE001 - the view must never fail because the factory can't read state
+            nodes_out[0].setdefault("live", {})["factory_error"] = str(e)[:200]
+    try:
+        from . import pipeline as _pl
+        _pl.annotate(plan, nodes_out, an.conflicts)
+    except Exception as e:  # noqa: BLE001 - classes are advice for the screen; the view must never fail on them
+        nodes_out[0].setdefault("live", {})["send_error"] = str(e)[:200]
+    errors = sum(1 for c in an.checks if c["severity"] == "error")
+    warnings = sum(1 for c in an.checks if c["severity"] == "warn")
+    leaves = [x for x in nodes_out if not x["children"] and x["id"] != plan.root]
+    who_counts = {w: {"ready": 0, "total": 0} for w in WHOS}
+    for x in leaves:
+        c = who_counts.get(x["who"])
+        if c is not None and x["eff"] != "dropped":
+            c["total"] += 1
+            if x["ready"] and x["eff"] != "done":
+                c["ready"] += 1
+    out = {
+        "path": rel, "title": plan.title, "meta": plan.meta, "root": plan.root,
+        "vault": VAULT.name,   # Obsidian calls the plans folder by its own name: the web's "Open in Obsidian" link needs it
+        "superseded_by": superseded_by(plan.meta, VAULT, rel),
+        "base": plan.file_hashes(), "files": sorted(plan.files),
+        "nodes": nodes_out, "edges": an.edges,
+        "leaf_deps": {k: sorted(v) for k, v in an.deps.items()},
+        "critical": an.critical, "critical_weight": an.critical_weight,
+        "waves": an.waves, "conflicts": an.conflicts, "checks": an.checks, "cycles": an.cycles,
+        "repo": {"git": gv, "graph": ov.graph_freshness(repo, base) if overlays else None} if repo else None,
+        "summary": {
+            "leaves": len(leaves),
+            "done": sum(1 for x in leaves if x["eff"] in ("done", "dropped")),
+            "active": sum(1 for x in leaves if x["eff"] in ("active", "review")),
+            "ready": len(an.ready), "errors": errors, "warnings": warnings,
+            "waves": len(an.waves), "conflicts": len([c for c in an.conflicts if c["kind"] == "hard"]),
+        },
+        "who_counts": who_counts,
+        "generated": time.time(),
+    }
+    syst = system.load(plan)
+    if syst:
+        # The map's own repo: (resolved by system.load, falling back to the plan's repo:)
+        # is what its code:: globs are relative to — not the plan's repo when the two differ.
+        cov = None
+        if syst.repo:
+            files = system.repo_files(syst.repo)
+            cov = syst.coverage(files) if files is not None else None
+        out["system"] = {"components": [c.as_dict() for c in syst.components], "coverage": cov}
+    return out
+
+
+def _card_drift(plan_status: str, card_status: str) -> str:
+    """Only disagreements that mean someone's picture is wrong. While a card is open the plan's status::
+    is not written, so the plan lagging behind the card is normal and not reported. What is wrong: a plan
+    that says done while the card is not, and a card that was closed outside plangraph with the task unlanded."""
+    mapped = ov.KANBAN_TO_PLAN.get(card_status)
+    if not mapped:
+        return ""
+    if plan_status == "done" and mapped != "done":
+        return f"Plan says done but the ticket is {card_status}"
+    return ""
+
+
+def node_detail(path: str, nid: str) -> dict:
+    v = view(path, shared=True)
+    by = {n["id"]: n for n in v["nodes"]}
+    if nid not in by:
+        raise KeyError(nid)
+    n = by[nid]
+    out = {"node": n}
+    plan = load_plan(VAULT, v["path"])
+    repo = _repo(plan)
+    cg = ov.code_graph(repo, host=ov.repo_host(plan.meta))
+    if cg and n["code"]:
+        out["impact"] = cg.impact(n["code"])
+    leaves = plan.leaves(nid)
+    an_down = set()
+    for l in leaves:
+        an_down |= _trans(v["leaf_deps"], l)
+    out["downstream"] = sorted(an_down)
+    out["upstream"] = sorted({d for l in leaves for d in v["leaf_deps"].get(l, [])})
+    out["conflicts"] = [c for c in v["conflicts"] if c["a"] in leaves or c["b"] in leaves]
+    out["path_to_root"] = [{"id": a, "title": by[a]["title"]} for a in reversed(plan.ancestors(nid))]
+    return out
+
+
+def _trans(leaf_deps: dict[str, list[str]], start: str) -> set[str]:
+    rev: dict[str, set[str]] = {}
+    for k, ds in leaf_deps.items():
+        for d in ds:
+            rev.setdefault(d, set()).add(k)
+    seen, todo = set(), list(rev.get(start, ()))
+    while todo:
+        x = todo.pop()
+        if x not in seen:
+            seen.add(x)
+            todo.extend(rev.get(x, ()))
+    return seen
+
+
+def _status_writes(ops: list[dict]) -> list[tuple[str, object]]:
+    """(node, value) for every op that writes a node's status:: field."""
+    out = []
+    for op in ops:
+        if not isinstance(op, dict) or "node" not in op:
+            continue
+        if op.get("op") == "status" or (op.get("op") == "set" and op.get("field") == "status"):
+            out.append((op["node"], op.get("value")))
+    return out
+
+
+def _guard_status_writes(rel: str, ops: list[dict]) -> None:
+    """While a task has an open card the card owns its state: refuse to write status:: in the plan.
+    Landing (`done`) and dropping are the only writes allowed; clearing the card in the same batch (undo)
+    also releases the task."""
+    writes = [(nid, v) for nid, v in _status_writes(ops) if v not in ov.LANDED]
+    if not writes:
+        return
+    plan = load_plan(VAULT, rel)
+    released = {op.get("node") for op in ops if isinstance(op, dict) and op.get("op") == "set"
+                and op.get("field") == "card" and not op.get("value")}
+    for nid, value in writes:
+        n = plan.nodes.get(nid) or plan.nodes.get(resolve_need(plan, nid) or "")
+        card = n.f("card") if n else ""
+        if not n or not card or nid in released or n.id in released or n.status in ov.LANDED:
+            continue
+        if ov.card_open(n.status, ov.kanban_lookup([card]).get(card)):
+            raise OpError(f"'{n.id}' has an open ticket ({card}); its state comes from the ticket, so status:: is not "
+                          f"written (tried '{value}'). It becomes done when the work lands.")
+
+
+def apply(path: str, ops: list[dict], base: dict | None = None, dry_run: bool = False,
+          actor: str = "cli") -> dict:
+    rel = _require_plan(path)
+    _guard_status_writes(rel, ops)
+    before = view(rel, overlays=False)
+    others = target_plans(VAULT, rel, ops)  # plans a cross-plan move writes to
+    others_before = {o: view(o, overlays=False) for o in others} if not dry_run else {}
+    res = apply_ops(VAULT, rel, ops, base=base, dry_run=dry_run)
+    if not dry_run:
+        after = view(rel, overlays=False)
+        res["effects"] = effects(before, after)
+        res["base"] = after["base"]
+        # Durable history outside the vault. Best effort: a journal failure
+        # must never block the plan write (journal.record swallows its errors).
+        journal.record(rel, actor, ops, before, after, res)
+        for o, ob in others_before.items():  # the same apply, journaled in the other plan too
+            oa = view(o, overlays=False)
+            journal.record(o, actor, ops, ob, oa, {**res, "effects": effects(ob, oa)})
+        for r in (rel, *others):
+            refresh_canvas(r)
+    else:
+        # preview effects without writing
+        from .model import load_plan as _lp
+        from .ops import Editor
+        ed = Editor(VAULT, rel, base)
+        for op in ops:
+            ed.apply(op)
+        after_plan = ed.plan
+        cg = co = None
+        if after_plan.meta.get("repo"):
+            try:
+                cg = ov.code_graph(after_plan.meta["repo"], host=ov.repo_host(after_plan.meta))
+                co = ov.co_change_callable(after_plan.meta["repo"], _plan_anchors(after_plan))
+            except Exception:  # noqa: BLE001 - previews must not fail on a missing or broken graph
+                cg, co = None, None
+        an = analyse(after_plan, code_neighbours=cg.neighbours if cg else None,
+                     co_change=co)  # same analysis as the live view
+        res["effects"] = _effects_from(before, after_plan, an)
+    return res
+
+
+def _effects_from(before: dict, plan: Plan, an) -> dict:
+    after = {"nodes": [{"id": n.id, "title": n.title, "eff": an.eff_status.get(n.id)} for n in plan.walk()],
+             "critical": an.critical, "critical_weight": an.critical_weight, "ready": an.ready,
+             "waves": an.waves, "checks": an.checks}
+    return effects(before, after)
+
+
+def effects(before: dict, after: dict) -> dict:
+    """What an edit disturbed: the verification view AMBIPOM found missing."""
+    bn = {n["id"]: n for n in before["nodes"]}
+    an = {n["id"]: n for n in after["nodes"]}
+    added = sorted(set(an) - set(bn))
+    removed = sorted(set(bn) - set(an))
+    changed = sorted(k for k in set(an) & set(bn) if an[k].get("eff") != bn[k].get("eff"))
+    bready = {n["id"] for n in before["nodes"] if n.get("ready")} if before["nodes"] and "ready" in before["nodes"][0] else set()
+    aready = set(after.get("ready") or {n["id"] for n in after["nodes"] if n.get("ready")})
+    bchecks = {(c["code"], c.get("node")) for c in before["checks"]}
+    achecks = {(c["code"], c.get("node")) for c in after["checks"]}
+    return {
+        "added": added, "removed": removed,
+        "status_changed": [{"id": k, "from": bn[k].get("eff"), "to": an[k].get("eff")} for k in changed],
+        "newly_ready": sorted(aready - bready), "no_longer_ready": sorted(bready - aready),
+        "newly_ready_held": sorted(x for x in aready - bready
+                                   if any(d["node"] == x and d.get("because") for d in
+                                          ((after.get("waves") or [{}])[0].get("deferred") or []))),
+        "critical_before": before["critical"], "critical_after": after["critical"],
+        "critical_weight": [before["critical_weight"], after["critical_weight"]],
+        "waves": [len(before["waves"]), len(after["waves"])],
+        "new_checks": sorted(f"{c}:{n}" for c, n in achecks - bchecks),
+        "new_check_details": [c for c in after["checks"] if (c["code"], c.get("node")) in achecks - bchecks],
+        "cleared_checks": sorted(f"{c}:{n}" for c, n in bchecks - achecks),
+    }
+
+
+FENCE_MAX = 8  # other tasks named under "Do not touch"; the rest are one line
+DEFAULT_BRIEF_BUDGET = 7000  # characters; Hermes cuts a card body at 8 KiB from the END, so keep headroom
+
+
+def _brief_budget(plan) -> int:
+    """Per-brief character budget: `brief_budget:` in the plan frontmatter, else the default."""
+    try:
+        n = int(str(plan.meta.get("brief_budget", "")).strip().replace(",", "").replace("_", ""))
+    except ValueError:
+        return DEFAULT_BRIEF_BUDGET
+    return n if n > 0 else DEFAULT_BRIEF_BUDGET
+
+
+# Optional parts shed in this order when a brief is over budget (contract sections are never shed).
+# The context pack sheds after the file/interface lists (a worker can start from it) but before
+# AGENTS.md text and project context (general, not card-specific).
+_TRIM_STEPS = (("files", "short"), ("files", "drop"), ("sigs", "short"), ("sigs", "drop"),
+               ("pack", "short"), ("pack", "drop"),
+               ("agents", "pointer"), ("context", "short"), ("context", "drop"),
+               ("notes", "short"), ("notes", "drop"))
+_TRIM_NAMES = {"files": "tracked-file list", "sigs": "upstream interface lists", "pack": "context pack",
+               "agents": "AGENTS.md text", "context": "project context",
+               "notes": "upstream notes"}
+_TRIM_VERBS = {"short": "shortened", "drop": "dropped", "pointer": "replaced by a pointer"}
+
+
+def _wt_git(ws: str) -> dict:
+    """(head, branch) of a card worktree, for the brief line; '?'/'detached' when git cannot say."""
+    import subprocess
+    g = lambda *a: subprocess.run(["git", "-C", ws, *a], capture_output=True, text=True, timeout=10).stdout.strip()  # noqa: E731
+    return {"head": g("log", "-1", "--format=%h %s") or "?", "branch": g("branch", "--show-current") or "detached"}
+
+
+def brief(path: str, nid: str, probe: bool = False, ws: str = "") -> str:
+    """A worker brief for one leaf (or every leaf of a branch), derived from the plan + code graph.
+
+    `ws` (a per-card git worktree, workspace: worktrees:<base>) overrides the editing root: the brief
+    names the worktree, not `repo:`, and the starting point is gathered there.
+
+    Order: the contract and safety sections first (Goal ... Report), then the long optional parts
+    (starting point, project context, shared-with notes), because a reader that truncates the body
+    cuts from the end. Each leaf's brief is held to a character budget (`DEFAULT_BRIEF_BUDGET`, or
+    `brief_budget:` in the plan frontmatter) by shedding optional parts only."""
+    v = view(path)
+    by = {n["id"]: n for n in v["nodes"]}
+    if nid not in by:
+        raise KeyError(nid)
+    plan = load_plan(VAULT, v["path"])
+    repo = _repo(plan)
+    cg = ov.code_graph(repo, host=ov.repo_host(plan.meta))
+    leaves = plan.leaves(nid)
+    budget = _brief_budget(plan)
+    parts = []
+    for l in leaves:
+        n = by[l]
+        anc = " > ".join(by[a]["title"] for a in reversed(plan.ancestors(l)))
+        up = [by[d] for d in v["leaf_deps"].get(l, [])]
+        siblings_running = [c for c in v["conflicts"] if l in (c["a"], c["b"])]
+        where = ws.strip() or repo  # editing root: a per-card worktree when one was handed in
+        # ---- contract and safety: never trimmed ----
+        lines = [f"# Brief: {n['title']}", "", f"Plan: `{v['path']}` node `{l}` ({anc})"]
+        if repo:
+            g = (v.get("repo") or {}).get("git") or {}
+            agents_md = Path(repo) / "AGENTS.md"
+            big_agents = agents_md.is_file() and agents_md.stat().st_size >= 4000  # small ones are inlined below
+            if ws.strip():
+                wg = _wt_git(where or ".")
+                lines.append(f"Worktree: `{where}` (branch `{wg['branch']}`, HEAD `{wg['head']}`) is your own git "
+                             "worktree, already at the current tip of the plan repo. All edits and commands run here; "
+                             f"do not touch `{repo}` itself."
+                             + (" Read the repo's AGENTS.md first." if big_agents else ""))
+            else:
+                lines.append(f"Repo: `{repo}` at `{g.get('head', '?')}` on `{g.get('branch', '?')}`."
+                             + (" Read its AGENTS.md first." if big_agents else ""))
+        if n["desc"]:
+            lines += ["", "## Goal", n["desc"]]
+        lines += ["", "## Done when"]
+        lines += [f"- {a}" for a in n["accept"]] or ["- (no accept:: lines in the plan: STOP and ask for acceptance criteria)"]
+        owns = n["code"] or []
+        lines += ["", "## Owns (edit freely)"]
+        lines += [f"- `{a}`" for a in owns] or ["- No code:: anchors. Keep the change minimal and list every file you touch."]
+        if cg and owns:
+            imp = cg.impact(owns, depth=1)
+            if imp["dependents"]:
+                lines += ["", "## Callers to keep working (read, don't rewrite)"]
+                lines += [f"- `{f}`" for f in imp["dependents"][0][:12]]
+            if imp["unresolved"]:
+                lines += ["", f"Note: anchors not in the code graph: {', '.join(imp['unresolved'])}"]
+        # The context pack: per owned file, what it calls and who calls it (with signatures), plus
+        # the tests to keep green. Gathered once here (the graph read is the only cost); render()
+        # decides how much of it the budget allows. {} when the repo has no pinned graph.
+        packed = cpack.pack(where, owns, accept=n["accept"]) if where and owns else {}
+        if up:
+            lines += ["", "## Builds on (finished or required first)"]
+            lines += [f"- {u['title']} [{u['eff']}]" + (f": card {u['card']}" if u["card"] else "") for u in up]
+        # Everything another open, concurrently-runnable leaf owns is off limits.
+        mine = set(owns)
+        related = set(v["leaf_deps"].get(l, [])) | _trans(v["leaf_deps"], l)
+        fence = []
+        for o in v["nodes"]:
+            if o["id"] == l or o["children"] or o["id"] in related or o["eff"] in ("done", "dropped"):
+                continue
+            theirs = [c for c in o["code"] if c not in mine]
+            if theirs:
+                fence.append((o, theirs))
+        if fence:
+            # listing every open task's files (50+ lines) pushed the repo rules, interfaces
+            # and file list out of the brief budget, and a builder cannot act on most of it. Name only the work
+            # that could really meet this task: in flight, or in the same directory as a file it owns. The scope
+            # check fails anything outside Owns anyway, so the rest is one rule.
+            dirs = {str(Path(a).parent) for a in owns}
+            def near(o, theirs):
+                return o["eff"] in ("active", "review") or any(str(Path(t).parent) in dirs or t in mine for t in theirs)
+            close = [(o, t) for o, t in fence if near(o, t)]
+            lines += ["", "## Do not touch (owned by other open work)"]
+            for o, theirs in close[:FENCE_MAX]:
+                lines.append(f"- {', '.join('`' + t + '`' for t in theirs[:5])}: {o['title']}")
+            rest = len(fence) - min(len(close), FENCE_MAX)
+            if rest > 0:
+                lines.append(f"- and {rest} more open task{'s' if rest != 1 else ''}: any file not under Owns is off limits; "
+                             "the scope check fails the card if you edit one.")
+        decided = [by[a] for a in plan.ancestors(l)] + up
+        decisions = [d for d in v["nodes"] if d["kind"] == "decision" and d["eff"] == "done"
+                     and (d["id"] in v["leaf_deps"].get(l, []) or d["parent"] in [x["id"] for x in decided])]
+        if decisions:
+            lines += ["", "## Decisions already made (binding)"]
+            for d in decisions:
+                lines.append(f"- **{d['title']}**" + (f" (owner {d['owner']})" if d["owner"] else ""))
+                # The owner's answer is what binds; the question text only stands in for it on older plans.
+                quote = d["answer"] or d["desc"].strip()
+                lines += [f"  > {x}" for x in quote.splitlines()]
+        lines += ["", "## Rules",
+                  "- Do not edit or delete existing tests to make acceptance pass.",
+                  "- Only the plan engine changes status:: in the plan; report results, don't edit the plan file."]
+        if plan.meta.get("commit_on_accept", "").strip().lower() in ("true", "yes", "1"):
+            lines += ["- Do not commit. Leave your changes in the working tree; they are committed when the owner accepts the task.",
+                      ("- This worktree is yours alone: anything you change in it is merged when the owner accepts. "
+                       "Still keep the change inside Owns.") if ws.strip() else
+                      ("- Other workers may be editing other files in this same folder right now. Touch only the files under Owns."),
+                      "- When the acceptance lines pass, complete the card with a short summary (what changed, test output). "
+                      "Don't request review: the owner checks and accepts it in plangraph."]
+        lines += ["", "## Stop and report if", "- the acceptance lines can't be met without editing files outside Owns",
+                  "- a required upstream node turns out unfinished", "- the change needs a decision the plan doesn't record",
+                  "- a bound decision above looks wrong"]
+        lines += ["", "## Report", "Files changed; acceptance commands run and their output; open questions; "
+                  "anything that should become a new plan node.",
+                  "You may end the report with up to 3 `LESSON: <one line>` lines: durable, repo-specific facts "
+                  "this run taught you, nothing obvious."]
+        contract = "\n".join(lines)
+        # ---- optional, long: trimmed to fit the budget ----
+        gathered = _gather_starting_point(where, plan, up, probe) if where else None
+        try:   # upstream handoff notes: optional (trimmed under the budget), never a reason to fail a brief
+            from . import memory   # lazily: memory imports service
+            upnotes = memory.brief_section(v["path"], l, repo or None)
+        except Exception:  # noqa: BLE001
+            upnotes = None
+        root_desc = by[v["root"]]["desc"].strip() if v["root"] in by else ""
+        shared = []
+        hard = [c for c in siblings_running if c["kind"] == "hard"]
+        if hard:
+            shared += ["", "## Shared with other planned work",
+                       "The scheduler never runs these at the same time as you, so don't check Kanban for them. "
+                       "Keep your edits to these files additive so the other task can build on them."]
+            for c in hard:
+                o = by[c["b"] if c["a"] == l else c["a"]]
+                shared.append(f"- `{', '.join(c['files'][:4])}` also owned by **{o['title']}**")
+        # A plan with a preview: gets a look step, always the last thing in the brief (never trimmed).
+        look = _render_look(v["path"], l) if str(plan.meta.get("preview") or "").strip() else None
+
+        def render(mode: dict) -> str:
+            out = [contract]
+            pk = cpack.render_pack(where or "", packed, mode.get("pack", "full")) if packed else []
+            if pk:
+                out.append("\n".join(pk))
+            if gathered:
+                out.append("\n".join(_render_starting_point(gathered, mode)))
+            ctx = _render_context(root_desc, mode.get("context", "full"))
+            if ctx:
+                out.append("\n".join(ctx))
+            if shared:
+                out.append("\n".join(shared))
+            un = _render_notes(upnotes, mode.get("notes", "full"))
+            if un:
+                out.append(un)
+            if mode:  # the note counts toward the budget
+                shed = "; ".join(f"{_TRIM_NAMES[k]} {_TRIM_VERBS[m]}" for k, m in mode.items())
+                out.append(f"\n(Trimmed to fit the {budget}-character brief budget: {shed}.)")
+            if look:
+                out.append("\n".join(look))
+            return "\n".join(out)
+
+        def fitted(mode: dict) -> str:
+            return render(mode)
+
+        mode: dict = {}
+        text = fitted(mode)
+        for step in _TRIM_STEPS:
+            if len(text) <= budget:
+                break
+            mode = {**mode, step[0]: step[1]}
+            text = fitted(mode)
+        if len(text) > budget:  # contract sections alone exceed the budget: say so, never cut them
+            text += f"\n(Contract sections alone are {len(contract)} characters; raise `brief_budget:` in the plan.)"
+        parts.append(text)
+    return "\n\n---\n\n".join(parts)
+
+
+def _render_look(plan_path: str, nid: str) -> list[str]:
+    """The closing step for plans with `preview:`: the worker looks at the rendered page itself."""
+    return ["", "## Look at it",
+            f"- Run `plangraph see {plan_path} --node {nid}` to render the preview.",
+            "- Open the phone PNG and the desktop PNG it writes with your vision tool.",
+            "- Fix what looks wrong and look again (at most twice).",
+            "- End your report with a `Looked:` line: what you checked and the PNG paths."]
+
+
+def _render_notes(text: str | None, how: str) -> str:
+    """The `## Upstream notes` block (memory.brief_section); `how` is full | short | drop."""
+    if not text or how == "drop":
+        return ""
+    if how == "short" and len(text) > 600:
+        text = text[:600].rsplit(" ", 1)[0] + " …"
+    return "\n" + text
+
+
+def _render_context(root_desc: str, how: str) -> list[str]:
+    """Project context section; `how` is full | short | drop."""
+    if not root_desc or how == "drop":
+        return []
+    if how == "short" and len(root_desc) > 400:
+        root_desc = root_desc[:400].rsplit(" ", 1)[0] + " …"
+    return ["", "## Project context", root_desc]
+
+
+def refresh_canvas(path: str) -> bool:
+    """Bring an existing Plan.canvas back in step with the plan after a write. Never creates a canvas where
+    there was none, and never raises: the canvas is a view, a failure to redraw it must not fail the edit."""
+    try:
+        if not (VAULT / (path[:-3] + ".canvas")).is_file():
+            return False
+        export_canvas(path)
+        return True
+    except Exception:  # noqa: BLE001 - best effort, like the journal
+        return False
+
+
+def export_canvas(path: str, out: str | None = None) -> dict:
+    """Write an Obsidian JSON Canvas next to the plan (a view; regenerated, never edited back)."""
+    import json
+    v = view(path)
+    rel = v["path"]
+    out_rel = out or rel[:-3] + ".canvas"
+    by = {n["id"]: n for n in v["nodes"]}
+    colour = {"done": "4", "dropped": "0", "active": "6", "review": "6", "ready": "3", "blocked": "1",
+              "waiting": None, "next": "3", "idea": None}
+    # lay out top-level nodes left->right in the web's column order: a phase sits in the column of
+    # the earliest analysis wave any of its leaves is in (not the hand-rolled dependency depth); a
+    # phase with no open leaves (all done/blocked, hence in no wave) sits in column 0 before wave 1,
+    # left of the phases that need it. Columns are ranked so gaps in the wave indices leave no
+    # empty columns. A top-level phase with no needs-edge to or from any other top-level phase
+    # leaves the graph and sits in the 'Not linked to other work' lane under it, on the graph's
+    # columns (layout.ts).
+    root = by[v["root"]]
+    tops = root["children"]
+    lvl_needs = {t: set() for t in tops}
+    leaf_owner = {}
+    for t in tops:
+        for l in _leaves(by, t):
+            leaf_owner[l] = t
+    for l, ds in v["leaf_deps"].items():
+        if l in leaf_owner:
+            for d in ds:
+                if d in leaf_owner and leaf_owner[d] != leaf_owner[l]:
+                    lvl_needs[leaf_owner[l]].add(leaf_owner[d])
+    linked: set[str] = set()
+    for u, ds in lvl_needs.items():
+        if ds:
+            linked.add(u)
+            linked.update(ds)
+    # like the web, keep the lane only when at least one top-level card is left in the graph
+    lane = [t for t in tops if t not in linked] if linked else []
+    wave_of = {x: w["index"] for w in v["waves"] for x in w["nodes"]}
+    cols: dict[int, list[str]] = {}
+    for t in tops:
+        if t in lane:
+            continue
+        ws = [wave_of[l] for l in _leaves(by, t) if l in wave_of]
+        # a phase with no open leaves appears in no wave: seat it in column 0, before wave 1,
+        # left of the phases that need it -- never in the last wave column
+        cols.setdefault(min(ws) if ws else 0, []).append(t)
+    # rank the distinct column keys so gaps in the wave indices (e.g. first leaves in waves
+    # 1, 2 and 16) become adjacent columns, the way the web's compact wave columns do
+    col_rank = {c: i for i, c in enumerate(sorted(cols))}
+    cnodes, cedges = [], []
+    W, H, GAP = 300, 110, 30
+    COL_W = W + 160
+    LANE_GAP, LANE_NOTE_H, LANE_ROW_GAP = 34, 30, 14
+
+    def place(t: str, x: int, y: int) -> tuple[list[dict], int, int]:
+        """Draw one top-level phase (a group of children or a single card) at (x, y).
+        Returns the nodes drawn, the y of the first free line below it, and its bottom y."""
+        node = by[t]
+        label = f"**{node['title']}**"
+        p = node.get("progress") or {}
+        if p.get("total"):
+            label += f"\n{p['done']}/{p['total']} done"
+        out: list[dict] = []
+        kids = node["children"]
+        if kids:
+            gh = 70 + len(kids) * (H + 20)
+            out.append({"id": f"g-{t}", "type": "group", "x": x - 20, "y": y - 50, "width": W + 40,
+                        "height": gh + 20, "label": node["title"],
+                        **({"color": colour[node['eff']]} if colour.get(node["eff"]) else {})})
+            ky = y
+            for k in kids:
+                kn = by[k]
+                txt = f"**{kn['title']}**\n{kn['eff']}" + (f" · {kn['size']}" if kn["size"] else "")
+                if kn["children"]:
+                    txt += f"\n{len(_leaves(by, k))} sub-tasks"
+                out.append({"id": k, "type": "text", "x": x, "y": ky, "width": W, "height": H, "text": txt,
+                            **({"color": colour[kn['eff']]} if colour.get(kn["eff"]) else {})})
+                ky += H + 20
+            return out, y + gh + GAP + 40, y - 50 + gh + 20
+        out.append({"id": t, "type": "text", "x": x, "y": y, "width": W, "height": H,
+                    "text": label + f"\n{node['eff']}",
+                    **({"color": colour[node['eff']]} if colour.get(node["eff"]) else {})})
+        return out, y + H + GAP + 40, y + H
+
+    graph_bottom = 0
+    for c, ts in sorted(cols.items()):
+        y = 0
+        for t in ts:
+            drawn, y, bottom = place(t, col_rank[c] * COL_W, y)
+            cnodes.extend(drawn)
+            graph_bottom = max(graph_bottom, bottom)
+    if lane:
+        # the lane's cards sit on the graph's own columns (layout.ts)
+        lane_x = [col_rank[c] * COL_W for c in sorted(cols)] or [0]
+        lane_top = graph_bottom + LANE_GAP
+        cnodes.append({"id": "pg-lane", "type": "text", "x": lane_x[0], "y": lane_top, "width": W, "height": LANE_NOTE_H,
+                       "text": "**Not linked to other work**"})
+        row_y = lane_top + LANE_NOTE_H + LANE_ROW_GAP
+        row_bottom = 0
+        for i, t in enumerate(lane):
+            if i and i % len(lane_x) == 0:
+                row_y, row_bottom = row_bottom + LANE_ROW_GAP, 0
+            drawn, _, bottom = place(t, lane_x[i % len(lane_x)], row_y)
+            cnodes.extend(drawn)
+            row_bottom = max(row_bottom, bottom)
+    drawn = {n["id"] for n in cnodes}
+    seen = set()
+    for e in v["edges"]:
+        s, t = e["source"], e["target"]
+        s2 = s if s in drawn else (f"g-{s}" if f"g-{s}" in drawn else None)
+        t2 = t if t in drawn else (f"g-{t}" if f"g-{t}" in drawn else None)
+        if s2 and t2 and (s2, t2) not in seen:
+            seen.add((s2, t2))
+            cedges.append({"id": f"e{len(cedges)}", "fromNode": s2, "fromSide": "right", "toNode": t2, "toSide": "left"})
+    cnodes.append({"id": "pg-legend", "type": "text", "x": -380, "y": 0, "width": 320, "height": 220,
+                   "text": f"**{v['title']}**\nGenerated by plangraph from `{rel}`. Edit the markdown, not this canvas.\n\n"
+                           f"{v['summary']['done']}/{v['summary']['leaves']} done · {v['summary']['ready']} ready · "
+                           f"{v['summary']['waves']} rounds"})
+    cnodes.append({"id": "pg-source", "type": "file", "file": rel, "x": -380, "y": 260, "width": 320, "height": 400})
+    target = VAULT / out_rel
+    target.write_text(json.dumps({"nodes": cnodes, "edges": cedges}, indent=1))
+    return {"written": out_rel, "nodes": len(cnodes), "edges": len(cedges)}
+
+
+def _leaves(by: dict, nid: str) -> list[str]:
+    n = by[nid]
+    if not n["children"]:
+        return [nid]
+    out = []
+    for c in n["children"]:
+        out += _leaves(by, c)
+    return out
+
+
+def export_spec(path: str) -> str:
+    """Flatten the plan into an ordered spec: waves, each leaf with acceptance and anchors."""
+    v = view(path)
+    by = {n["id"]: n for n in v["nodes"]}
+    out = [f"# Spec: {v['title']}", "", f"Source: `{v['path']}`", ""]
+    root = by[v["root"]]
+    if root["desc"]:
+        out += [root["desc"], ""]
+    out += [f"{v['summary']['leaves']} leaves, {v['summary']['done']} done, critical path weight {v['critical_weight']}.", ""]
+    for w in v["waves"]:
+        out.append(f"## Wave {w['index']}")
+        for nid in w["nodes"]:
+            n = by[nid]
+            out.append(f"### {n['title']}  (`{nid}`)")
+            for a in n["accept"]:
+                out.append(f"- [ ] {a}")
+            if n["code"]:
+                out.append(f"- code: {', '.join('`' + c + '`' for c in n['code'])}")
+            if v["leaf_deps"].get(nid):
+                out.append(f"- after: {', '.join(by[d]['title'] for d in v['leaf_deps'][nid])}")
+        out.append("")
+    if v["checks"]:
+        out.append("## Open checks")
+        out += [f"- [{c['severity']}] {by.get(c.get('node'), {}).get('title', c.get('node'))}: {c['msg']}" for c in v["checks"]]
+    return "\n".join(out)
+
+
+def create_plan(path: str, title: str, goal: str = "", repo: str = "", project: str = "") -> dict:
+    rel = _safe_rel(path)
+    p = VAULT / rel
+    if p.exists():
+        raise FileExistsError(rel)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fm = ["---", "type: plan"] + ([f"project: {project}"] if project else []) + ([f"repo: {repo}"] if repo else []) + \
+         [f"updated: {time.strftime('%Y-%m-%d')}", "---", f"# {title}"]
+    if goal:
+        fm += ["", goal]
+    p.write_text("\n".join(fm) + "\n")
+    # what Settings > Plans and Roles say a new plan gets, written through ops (hash-guarded, journaled) so every route
+    # that makes a plan (New plan, `plangraph new`, the API, MCP) starts the same way; the plan's own lines win later
+    from . import settings as _settings
+    apply(rel, [{"op": "meta", "field": k, "value": str(v)} for k, v in _settings.plan_defaults(repo).items()
+                if str(v).strip()], actor="settings")
+    return {"created": rel}
+
+
+def refresh_code_graph(path: str) -> dict:
+    plan = load_plan(VAULT, _require_plan(path))
+    repo = _repo(plan)
+    if not repo:
+        return {"ok": False, "error": "Plan has no repo: in frontmatter"}
+    # A worktrees:<base> plan lands on base — the map must describe that branch, not the
+    # checkout it happens to live in. A repo_host: plan is mapped on that host, never on a
+    # stale local copy of the same path.
+    return ov.refresh_graph(repo, ref=ov.plan_base_ref(plan.meta), host=ov.repo_host(plan.meta))
+
+
+def subplan_path(path: str, nid: str) -> str | None:
+    plan = load_plan(VAULT, _require_plan(path))
+    n = plan.nodes.get(nid)
+    if n and n.f("plan"):
+        return resolve_link(n.f("plan"), VAULT, n.file)
+    return None
+
+
+_ = downstream  # re-exported for callers
+
+
+def _owning_plan(rel: str, nid: str) -> str:
+    """The plan file that owns `rel`: `rel` itself when it is a plan (`type: plan`), else the live plan that
+    includes it with `plan::` and has node `nid`. Accepting through a sub-plan file loaded the sub-plan alone,
+    without the parent's `repo:`/`commit_on_accept:`, so the work was marked done and never landed
+   ."""
+    try:
+        head = (VAULT / rel).read_text(encoding="utf-8")[:1200]
+    except OSError:
+        return rel
+    from .model import split_frontmatter
+    meta, _ = split_frontmatter(head + "\n---" if head.count("---") < 2 else head)
+    if head.startswith("---") and meta.get("type") == "plan":
+        return rel
+    stem = rel[:-3] if rel.endswith(".md") else rel
+    for p in find_plans(VAULT):
+        if p.get("superseded_by"):
+            continue
+        try:
+            text = (VAULT / p["path"]).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if f"[[{stem}]]" not in text and f"[[{stem}|" not in text:
+            continue
+        if nid in load_plan(VAULT, p["path"]).nodes:
+            return p["path"]
+    return rel
+
+
+def accept(path: str, nid: str, actor: str = "web") -> dict:
+    """Owner accepts finished work: mark the leaf done and, when the plan opts in with
+    `commit_on_accept: true`, commit just the files this node owns in the plan's repo."""
+    rel = _owning_plan(_require_plan(path), nid)
+    plan = load_plan(VAULT, rel)
+    n = plan.nodes.get(nid)
+    if not n:
+        raise KeyError(nid)
+    if n.children:
+        raise ValueError("Accept works on a single task, not a group")
+    card = n.f("card")
+    run_end = None
+    if card:  # journal the worker's finished run first, so review wait can be told from work time
+        journal.record_finished_runs(rel, {nid: card})
+        run_end = journal.last_run_end(rel, nid)
+    # Land the work FIRST and mark it done only once it is on the base branch: a task that is
+    # done while its branch is still unmerged looks finished and is not (the failure that
+    # `plangraph accept` twice left the work only on the card branch).
+    commit = commit_owned(rel, nid)
+    if isinstance(commit, dict):
+        raise ValueError(f"Not accepted: the work could not be landed, so {nid} stays as it was. "
+                         f"{commit.get('error') or 'the merge failed'}")
+    left = unmerged_branch(rel, nid)
+    if left:
+        raise ValueError(
+            f"Not accepted: the work for {nid} is on branch {left['branch']} ({left['ahead']} commit(s) not yet on "
+            f"{left['base']}) and this plan does not land it for you. Merge that branch into {left['base']} first, "
+            f"or set commit_on_accept: true on the plan, then accept again.")
+    res = apply(rel, [{"op": "status", "node": nid, "value": "done"}], actor=actor)
+    ev = journal.owner_action(rel, nid, "accept", actor=actor,
+                              latency_s=(time.time() - run_end) if run_end else None,
+                              commit=commit if isinstance(commit, str) else None, card=card or None)
+    if card:   # the handoff note: what this work left behind, from the worker's report
+        from . import memory   # lazily: memory imports service
+        memory.note_landing(ev, card)
+    # close the worker's card if it is parked waiting for review, so Kanban and the plan agree
+    if card and shutil.which("hermes"):  # without Hermes there is no card to close: accepting still works
+        k = ov.kanban_lookup([card]).get(card)
+        if k and k.get("status") in ("review", "blocked", "ready", "todo"):
+            import subprocess
+            subprocess.run(["hermes", "kanban", "--board", k["board"], "complete", card, "--result", "accepted in plangraph"],
+                           capture_output=True, text=True, timeout=60)
+    return {**res, "commit": commit}
+
+
+def _remove_card_worktree(repo: str, wt: str, base: str | None = None) -> None:
+    """Best-effort cleanup after landing: the worktree is pruned and its branch deleted, but ONLY when the branch's
+    work is already on `base` (default: the repo's HEAD). An unmerged branch is the only copy of the work, so it
+    is kept; the worktree directory goes either way."""
+    import subprocess
+    b = subprocess.run(["git", "-C", wt, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True,
+                       timeout=20).stdout.strip() if Path(wt).is_dir() else ""
+    subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", wt], capture_output=True, text=True, timeout=60)
+    subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True, text=True, timeout=60)
+    if b and b != "HEAD" and _commits_ahead(repo, b, base) == 0:
+        subprocess.run(["git", "-C", repo, "branch", "-D", b], capture_output=True, text=True, timeout=20)
+
+
+def _worktree_path_of_branch(repo: str, branch: str) -> str | None:
+    """The path of the worktree where `branch` is checked out (None if it isn't checked out
+    anywhere, including the repo's own checkout)."""
+    return ov.worktree_path_of_branch(repo, branch)
+
+
+def _git_out(repo: str, *a: str):
+    import subprocess
+    return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, timeout=120)
+
+
+def _plan_base(plan) -> str | None:
+    """The branch landed work belongs on: the base of `workspace: worktrees:<base>`, else None (the repo's own HEAD)."""
+    ws = (plan.meta.get("workspace") or "").strip()
+    return ws[len("worktrees:"):].strip() or None if ws.startswith("worktrees:") else None
+
+
+def _node_branch(repo: str, n, wt: str = "") -> str | None:
+    """The branch that holds this node's work, if one exists in `repo`: the card worktree's own branch, else
+    the node's `branch::`, else the branch the `worktree::` path names (plangraph/<plan-hash>/<node>)."""
+    if wt and Path(wt).is_dir():
+        b = _git_out(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if b and b != "HEAD":
+            return b
+    cands = [n.f("branch").strip()]
+    m = re.search(r"plangraph-worktrees/([^/]+)/([^/]+)/?$", wt or "")
+    if m:
+        cands.append(f"plangraph/{m.group(1)}/{m.group(2)}")
+    for c in cands:
+        if c and _git_out(repo, "rev-parse", "--verify", "-q", f"refs/heads/{c}").returncode == 0:
+            return c
+    return None
+
+
+def _commits_ahead(repo: str, branch: str, base: str | None) -> int | None:
+    """How many commits `branch` has that `base` (default: the repo's HEAD) does not; None when it cannot be told."""
+    r = _git_out(repo, "rev-list", "--count", f"{base or 'HEAD'}..{branch}")
+    return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else None   # None: unknown
+
+
+def unmerged_branch(rel: str, nid: str) -> dict | None:
+    """{'branch', 'base', 'ahead'} when this node's branch has commits that are not on the branch it lands on
+    (so the node must not be marked done yet); None when there is no such branch or it is fully merged."""
+    plan = load_plan(VAULT, rel)
+    n = plan.nodes[nid]
+    repo = _repo(plan)
+    if not repo or not Path(repo).is_dir():
+        return None
+    b = _node_branch(repo, n, n.f("worktree").strip())
+    if not b:
+        return None
+    base = _plan_base(plan) or _git_out(repo, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip() or None
+    if not base or b == base:
+        return None
+    ahead = _commits_ahead(repo, b, base)
+    return {"branch": b, "base": base, "ahead": ahead} if ahead else None
+
+
+def _merge_card_worktree(repo: str, wt: str, base: str | None = None, regen: dict | None = None) -> dict | None:
+    """Land the card worktree's branch onto `base` (see `_merge_branch`); the worktree and its branch are
+    removed on success, the worktree is kept for a rework on failure ({'error': ...})."""
+    b = _git_out(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if not b or b == "HEAD":
+        return {"error": "the task's working copy is not on a branch; cannot land it"}
+    return _merge_branch(repo, b, base, wt, regen)
+
+
+def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict | None = None) -> dict | None:
+    """Land branch `b` onto `base` (the plan's `workspace: worktrees:<base>` branch), wherever `base` lives: in the
+    worktree that has it checked out (refused when that worktree has uncommitted changes), or in place with a
+    fast-forward (`git fetch . <card>:<base>`) when it is not checked out anywhere. When `base` is the branch
+    the repo: checkout itself has out — or `base` is None — the merge happens in the repo, as before. On
+    conflict nothing is half-merged (merge aborted) and the card worktree (`wt`, when there is one) is kept for
+    a rework; returns {'error': ...} then. On success the worktree and the branch are removed. The branch the
+    repo: checkout has out is never touched when it differs from `base`."""
+    g = lambda *a: _git_out(*a)  # noqa: E731
+    where_ = wt or "the branch"
+    target = repo
+    if base and base != b:
+        where = _worktree_path_of_branch(repo, base)
+        if where is None:
+            r = g(repo, "fetch", ".", f"{b}:{base}")  # no '+': only a fast-forward moves the base
+            if r.returncode == 0:
+                _finish_card_branch(repo, wt, b, base)
+                return None
+            return {"error": f"landing {b} onto {base}: not a fast-forward, and {base} is not checked "
+                             f"out in any worktree; check out {base} and land the merge there: "
+                             + (r.stderr or r.stdout).strip()[-200:]}
+        if where != repo:
+            dirty = g(where, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+            if dirty:
+                return {"error": f"landing {b} onto {base}: {base} is checked out at {where} with "
+                                 f"uncommitted changes; commit or stash them there first, then land "
+                                 f"again: {dirty[:200]}"}
+            target = where
+    r = g(target, "merge", "--no-edit", b)
+    if r.returncode != 0 and _resolve_generated(target, regen):
+        r = g(target, "commit", "--no-edit")
+    if r.returncode != 0:
+        g(target, "merge", "--abort")
+        into = "the plan repo" if target == repo else f"{base} at {target}"
+        return {"error": f"landing {b}: merging into {into} conflicted; the work is kept at {where_}: "
+                         + (r.stderr or r.stdout).strip()[-200:]}
+    _finish_card_branch(repo, wt, b, base)
+    return None
+
+
+def _resolve_generated(target: str, regen: dict | None) -> bool:
+    """A merge that conflicted ONLY in generated paths (built bundles both sides rebuilt, e.g. web_dist): take our
+    side, rerun the plan's `rebuild:` command, stage the generated paths and report True so the merge can be
+    committed. Anything else (a conflict in a real source file, no rebuild command, the rebuild failing, a
+    conflict left after it) is False and the caller aborts the merge as before."""
+    import subprocess
+    if not regen or not regen.get("cmd") or not regen.get("paths"):
+        return False
+    gen = regen["paths"]
+    files = [x.strip() for x in _git_out(target, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if x.strip()]
+    if not files or not all(any(f == p or f.startswith(p.rstrip("/") + "/") for p in gen) for f in files):
+        return False
+    _git_out(target, "checkout", "--ours", "--", *files)
+    try:
+        r = subprocess.run(regen["cmd"], shell=True, cwd=target, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return False
+    if r.returncode != 0:
+        return False
+    _git_out(target, "add", "-A", "--", *gen)
+    return not _git_out(target, "diff", "--name-only", "--diff-filter=U").stdout.strip()
+
+
+def _regen_for(plan, repo: str) -> dict | None:
+    """The plan's `rebuild:` command and its generated paths, for `_resolve_generated`."""
+    cmd = str(plan.meta.get("rebuild") or "").strip()
+    if not cmd:
+        return None
+    from .analysis import generated_paths
+    paths = generated_paths(plan, repo)
+    return {"cmd": cmd, "paths": paths} if paths else None
+
+
+def _finish_card_branch(repo: str, wt: str, b: str, base: str | None = None) -> None:
+    """After a landing: remove the card worktree (when there is one), then the branch (only once it is on `base`)."""
+    if wt and Path(wt).is_dir():
+        _remove_card_worktree(repo, wt, base)
+    elif _commits_ahead(repo, b, base) == 0:
+        _git_out(repo, "branch", "-D", b)
+
+
+def _commit_message(title: str, rel: str, nid: str) -> str:
+    """A card's commit message: title, then `plangraph: <plan file name without folder or extension> node <id>`.
+    Never the plan's path: it lives in the owner's vault and commits may be published."""
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(rel).stem).strip("-.") or "plan"
+    return f"{title}\n\nplangraph: {stem} node {nid}"
+
+
+def commit_owned(rel: str, nid: str, ci_gate: bool = False):
+    """When the plan opts in (`commit_on_accept: true`), commit just the files this node owns.
+    With `workspace: worktrees:<base>` the commit happens in the card's own worktree and its
+    branch is then landed onto the base branch, wherever that branch lives: in the worktree
+    that has it checked out (refused while that worktree has uncommitted changes), in place by
+    fast-forward when it is not checked out anywhere, or in the repo itself when it is the
+    branch the repo: checkout has out. On conflict the worktree is kept and {'error': ...} is
+    returned. In every mode the worktree is cleaned up once its work is landed. Returns the
+    short sha, None (nothing to commit / not opted in) or {"error": ...}.
+
+    `ci_gate=True` (the factory's landing, not an owner's hand accept) refuses the merge while the plan's
+    `ci_check:` is red on the card merged onto the current integration branch (see `_land_card_branch`)."""
+    import subprocess
+    plan = load_plan(VAULT, rel)
+    from .verify import owned_and_checkout
+    n = plan.nodes[nid]
+    repo = _repo(plan)
+    if not (repo and plan.meta.get("commit_on_accept", "").strip().lower() in ("true", "yes", "1")):
+        return None
+    wt = n.f("worktree").strip()
+    per_card = bool(wt) and (plan.meta.get("workspace") or "").strip().startswith("worktrees:")
+    # commit where the workers built it: the card's own worktree, the plan's `workspace:` (a worktree),
+    # else the repo itself. Committing in `repo:` while workers use a worktree found no files and
+    # "landed" nothing.
+    # The files are the ones verify checked: `code::` a leaf inherits from its parent is owned too.
+    host = ov.repo_host(plan.meta)
+    if host:   # the checkout lives on another machine: commit there, over ssh
+        return _commit_owned_remote(host, repo, plan, n, rel, nid)
+    owned, where = owned_and_checkout(plan, nid)
+    where = where or repo
+    files = [f for f in owned if f and (Path(where) / f).exists()]
+    if per_card and files:   # the card's own worktree: its rebuilt output (`generated:`) lands with its source
+        from .analysis import generated_paths
+        files += [g for g in generated_paths(plan, repo) if g not in files and (Path(where) / g).exists()]
+    if not files:
+        return _land_card_branch(repo, wt, plan, ci_gate) if per_card else None
+    run = lambda *a: subprocess.run(["git", "-C", where, *a], capture_output=True, text=True, timeout=20)  # noqa: E731
+    run("add", "--", *files)
+    if run("diff", "--cached", "--quiet", "--", *files).returncode == 0:
+        # nothing NEW to commit: the builder may already have committed the work on the card branch,
+        # so it is still merged (it used to be thrown away with the worktree, or left unmerged)
+        return _land_card_branch(repo, wt, plan, ci_gate) if per_card else None
+    r = run("commit", "-m", _commit_message(n.title, rel, nid), "--", *files)
+    if r.returncode != 0:
+        return {"error": (r.stderr or r.stdout).strip()[-300:]}  # worktree kept: the work is still there
+    sha = run("rev-parse", "--short", "HEAD").stdout.strip()
+    if per_card:
+        err = _land_card_branch(repo, wt, plan, ci_gate)
+        if isinstance(err, dict):
+            return err
+    return sha
+
+
+def _commit_owned_remote(host: str, repo: str, plan, n, rel: str, nid: str):
+    """commit_owned for a `repo_host:` plan: the files this node owns are committed in the checkout on that host
+   . Only owned files are staged, so other tasks' work in the shared checkout is
+    left alone. Returns the short sha, None (nothing to commit) or {"error": ...}."""
+    import shlex
+    from .analysis import _anchors
+    from .verify import _norm_anchor
+    files = [f for f in (_norm_anchor(a) for a in _anchors(plan, nid)) if f]
+    if not files:
+        return None
+    q = " ".join(shlex.quote(f) for f in files)
+    msg = shlex.quote(_commit_message(n.title, rel, nid))
+    script = (f"cd {shlex.quote(repo)} && "
+              f"for f in {q}; do if [ -e \"$f\" ] || git ls-files --error-unmatch -- \"$f\" >/dev/null 2>&1; then git add -A -- \"$f\"; fi; done && "
+              f"if git diff --cached --quiet -- {q}; then echo NOTHING; "
+              f"else if git config user.email >/dev/null; then git commit -q -m {msg} -- {q}; else git -c user.name=plangraph -c user.email=plangraph@localhost commit -q -m {msg} -- {q}; fi && git rev-parse --short HEAD; fi")
+    try:
+        r = ov._remote(host, ["sh", "-c", shlex.quote(script)], timeout=60)
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
+    if r.returncode != 0:
+        return {"error": ov._remote_failure(host, r)[-300:]}
+    out = (r.stdout or "").strip().splitlines()
+    last = out[-1].strip() if out else ""
+    return None if (not last or last == "NOTHING") else last
+
+
+def _land_card_branch(repo: str, wt: str, plan, ci_gate: bool = False) -> dict | None:
+    """Merge the card worktree's branch onto the plan's base branch and clean up. {'error': ...} when it cannot
+    land (conflict, dirty base, no branch): the worktree and branch are kept and the caller must not call the work done.
+
+    `ci_gate` (the factory's landing): when the plan declares `ci_check:`, the project's own lint, typecheck and
+    tests first run on the card's branch merged onto the CURRENT integration tip (`cigate.check_merged`), and a red
+    run refuses the merge: {'error': <failing step and excerpt>, 'ci': <the run>, 'ci_base': <integration sha tested>}.
+    Nothing is merged, the worktree and branch stay for the rework."""
+    if not Path(wt).is_dir():   # the worktree is gone: whatever branch is left is judged by unmerged_branch
+        return None
+    from . import cigate
+    if ci_gate and cigate.declared(plan.meta):
+        b = _git_out(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        base = _plan_base(plan)
+        if b and b != "HEAD" and base and b != base:
+            res = cigate.check_merged(plan, repo, base, b, Path(wt).parent.name + "-" + Path(wt).name)
+            if res and not res.get("skipped") and res.get("ok") is not True:
+                return {"error": cigate.format_failure(res), "ci": res, "ci_base": res.get("base") or cigate.base_head(repo, base)}
+    return _merge_card_worktree(repo, wt, _plan_base(plan), _regen_for(plan, repo))
+
+
+def changes(path: str, nid: str, limit: int = 60000) -> dict:
+    """Uncommitted changes to the files a task owns (what a worker left for the owner to check),
+    plus `verify`: the newest journaled verify report for the node, when there is one."""
+    res = _changes(path, nid, limit)
+    last = latest_verify(_safe_rel(path), nid)
+    if last:
+        res["verify"] = last
+    return res
+
+
+def _changes(path: str, nid: str, limit: int) -> dict:
+    import subprocess
+    rel = _require_plan(path)
+    plan = load_plan(VAULT, rel)
+    n = plan.nodes.get(nid)
+    if not n:
+        raise KeyError(nid)
+    repo = _repo(plan)
+    if not repo:
+        return {"files": [], "diff": "", "note": "Plan has no repo: in frontmatter"}
+    owned = n.fl("code")
+    git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, timeout=20)  # noqa: E731
+    status = git("status", "--porcelain", "--untracked-files=all", "--", *owned).stdout if owned else ""
+    files, out = [], []
+    for line in status.splitlines():
+        code, f = line[:2], line[3:]
+        files.append({"file": f, "state": "new" if code == "??" else "changed"})
+        if code == "??":
+            out.append(git("diff", "--no-index", "--", "/dev/null", f).stdout)
+    if owned:
+        out.insert(0, git("diff", "HEAD", "--", *owned).stdout)
+    diff = "".join(out)
+    return {"files": files, "diff": diff[:limit], "truncated": len(diff) > limit}
+
+
+def latest_verify(rel: str, nid: str) -> dict | None:
+    """The report of the newest journaled `verify.result` for a node (None if never verified)."""
+    ev = [e for e in journal.read_entries(rel, kinds=["verify.result"]) if e.get("node") == nid]
+    if not ev:
+        return None
+    r = ev[-1].get("report")
+    return r if isinstance(r, dict) else {"ok": ev[-1].get("ok"), "at": ev[-1].get("time"),
+                                          "summary": ev[-1].get("summary"), "criteria": ev[-1].get("criteria") or []}
+
+
+def verify(path: str, nid: str, workspace: str | None = None, handoff: bool = False) -> dict:
+    """Run a node's acceptance criteria, scope/tamper/regression checks; journals verify.result.
+    `handoff=True` runs only the tests that touch the changed files (what the lane gate runs)."""
+    from . import verify as _verify
+    return _verify.run(path, nid, workspace, handoff=handoff)
+
+
+def _starting_point(repo: str, plan, v: dict, leaf: str, up: list[dict], probe: bool = False) -> list[str]:
+    """What a worker would otherwise spend its first minutes rediscovering: repo state, rules,
+    test command and baseline, file list, and the interfaces of finished upstream work.
+    Gathered when the brief is generated (at hand-off), so it is fresh for the worker."""
+    return _render_starting_point(_gather_starting_point(repo, plan, up, probe), {})
+
+
+def _gather_starting_point(repo: str, plan, up: list[dict], probe: bool = False) -> dict:
+    """Collect the starting-point facts once (the test baseline is slow); rendering decides how much to show."""
+    import re
+    import subprocess
+    git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, timeout=15).stdout.strip()  # noqa: E731
+    g = {"repo": repo, "head": git("log", "-1", "--format=%h %s"), "branch": git("branch", "--show-current"),
+         "dirty": [x for x in git("status", "--porcelain").splitlines() if x]}
+    test = plan.meta.get("test", "").strip()
+    g["test"] = None
+    if test and not probe:
+        g["test"] = f"- Test command: `{test}` (baseline is measured when the card is created)"
+    elif test:
+        try:
+            r = subprocess.run(test, shell=True, cwd=repo, capture_output=True, text=True, timeout=120)
+            # the same count-first, colour-stripped summary a first send records (dispatch._summary_keys): the
+            # old "last test-looking lines" pick read vitest's stderr log lines, so a rework card's baseline parsed
+            # as None pass and any later test edit looked like the passing count dropped
+            from .dispatch import _summary_keys
+            keys = _summary_keys(r.stdout, r.stderr)
+            g["test"] = f"- Test command: `{test}`. Baseline at hand-off: exit {r.returncode}; " + " / ".join(keys)
+        except subprocess.TimeoutExpired:
+            g["test"] = f"- Test command: `{test}` (the full suite is slow: don't run it; `plangraph verify` runs the tests near your change and the whole suite runs at landing)"
+    g["files"] = git("ls-files").splitlines()
+    agents = Path(repo) / "AGENTS.md"
+    g["agents"] = agents.read_text().strip() if agents.is_file() and agents.stat().st_size < 4000 else None
+    # interfaces the worker builds on: exported names from finished upstream code, so it needn't open them
+    sigs = []
+    for u in up:
+        if u["eff"] not in ("done", "review"):
+            continue
+        for f in u["code"]:
+            p = Path(repo) / f
+            if p.is_file() and "test" not in p.name and p.suffix in (".js", ".ts", ".mjs", ".py"):
+                ex = [x.strip() for x in p.read_text(errors="replace").splitlines()
+                      if x.startswith(("export ", "def ", "class ")) or x.startswith("async def ")]
+                if ex:
+                    sigs.append((f, u["title"], ex[:12]))
+    g["sigs"] = sigs
+    return g
+
+
+def _render_starting_point(g: dict, mode: dict) -> list[str]:
+    """Render gathered facts. mode: files = short|drop, sigs = short|drop, agents = pointer."""
+    out = ["", "## Starting point (checked at hand-off; trust it, don't re-discover)"]
+    out.append(f"- Repo `{g['repo']}`, branch `{g['branch']}`, HEAD {g['head']}.")
+    if g["dirty"]:
+        out.append("- Uncommitted right now (other tasks' work in progress, leave alone): "
+                   + ", ".join(f"`{x[3:]}`" for x in g["dirty"][:12]))
+    if g["test"]:
+        out.append(g["test"])
+    files = g["files"]
+    if files:
+        how = mode.get("files")
+        if how == "drop":
+            out.append(f"- Tracked files ({len(files)}): list left out to fit the brief budget; run `git ls-files`.")
+        else:
+            k = 10 if how == "short" else 40
+            out.append(f"- Tracked files ({len(files)}): " + ", ".join(f"`{f}`" for f in files[:k]) + (" …" if len(files) > k else ""))
+    if g["agents"]:
+        if mode.get("agents") == "pointer":
+            out += ["", "Read AGENTS.md in the repo first (its text was left out to fit the brief budget)."]
+        else:
+            out += ["", "### Repo rules (AGENTS.md, in full)", g["agents"]]
+    if g["sigs"] and mode.get("sigs") != "drop":
+        k = 4 if mode.get("sigs") == "short" else 12
+        out += ["", "### Interfaces you build on (from finished tasks)"]
+        for f, t, ex in g["sigs"]:
+            out.append(f"- `{f}` ({t}):")
+            out += [f"  - `{x.rstrip('{').strip()}`" for x in ex[:k]]
+    out.append("")
+    out.append("Open a file only if you will edit it or call something not listed above.")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- proposals --
+# A proposal is a previewed, all-or-nothing set of ops (plangraph/proposals.py), kept beside the journal.
+# These wrappers import lazily: proposals.py itself uses this module.
+def needs_proposal(path: str, ops: list[dict], source: str = "", actor: str = "") -> list[str]:
+    """Why `ops` must be proposed rather than applied directly (reopens finished work, crosses plans, or comes
+    from a model draft); [] means a direct `apply` is fine."""
+    from . import proposals
+    return proposals.needs_proposal(path, ops, source=source, actor=actor)
+
+
+def apply_or_propose(path: str, ops: list[dict], base: dict | None = None, actor: str = "cli", source: str = "",
+                     reason: str = "") -> dict:
+    """The one entry point for callers that may not know whether an edit is safe to write straight away.
+    Returns {\"applied\": True, \"result\": apply(...)} when no gate fires, else stores a proposal and returns
+    {\"applied\": False, \"proposal\": {...}, \"gates\": [...]} without touching the plan."""
+    from . import proposals
+    gates = proposals.needs_proposal(path, ops, source=source, actor=actor)
+    if not gates:
+        return {"applied": True, "result": apply(path, ops, base=base, actor=actor)}
+    p = proposals.create(path, ops, reason=reason, actor=actor, source=source or "manual", base=base)
+    return {"applied": False, "proposal": p, "gates": gates}
+
+
+def propose(path: str, ops: list[dict], reason: str = "", actor: str = "cli", source: str = "manual",
+            base: dict | None = None) -> dict:
+    from . import proposals
+    return proposals.create(path, ops, reason=reason, actor=actor, source=source, base=base)
+
+
+def propose_draft(path: str, draft: dict, request: str = "", node: str | None = None, hint: str = "",
+                  actor: str = "planner-draft") -> dict:
+    from . import proposals
+    return proposals.create_from_draft(path, draft, request=request, node=node, hint=hint, actor=actor)
+
+
+def proposals_list(path: str, status: str | None = None) -> dict:
+    from . import proposals
+    return {"items": proposals.list_proposals(path, status), "counts": proposals.counts(path)}
+
+
+def proposal_get(path: str, pid: str) -> dict:
+    from . import proposals
+    return proposals.get(path, pid)
+
+
+def proposal_preview(path: str, pid: str) -> dict:
+    from . import proposals
+    return proposals.preview(path, pid)
+
+
+def proposal_accept(path: str, pid: str, actor: str = "web", override: bool = False, note: str = "") -> dict:
+    from . import proposals
+    return proposals.accept(path, pid, actor=actor, override=override, note=note)
+
+
+def proposal_drop(path: str, pid: str, reason: str, actor: str = "web") -> dict:
+    from . import proposals
+    return proposals.drop(path, pid, reason, actor=actor)

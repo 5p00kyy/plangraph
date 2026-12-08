@@ -1,0 +1,22 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>full screen canvas</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #112; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #score { position: fixed; top: 8px; left: 8px; color: #fff; font: 20px sans-serif }
+  #hidden { display: none }
+</style>
+<canvas id="game"></canvas>
+<div id="score">0</div>
+<div id="hidden">secret</div>
+<script>
+  const c = document.getElementById('game')
+  // backing store follows the screen shape, so the picture is never stretched
+  c.width = innerWidth * devicePixelRatio
+  c.height = innerHeight * devicePixelRatio
+  const g = c.getContext('2d')
+  g.fillStyle = '#123'; g.fillRect(0, 0, c.width, c.height)
+  g.fillStyle = '#fc0'; g.fillRect(c.width / 4, c.height / 4, c.width / 2, c.height / 2)
+  c.addEventListener('contextmenu', e => e.preventDefault())
+</script>

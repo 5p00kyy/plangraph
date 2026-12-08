@@ -1,0 +1,14 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stretched canvas</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  /* a 4:3 backing store forced over the whole screen */
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="game" width="640" height="480"></canvas>
+<script>
+  const g = document.getElementById('game').getContext('2d')
+  g.fillStyle = '#a62'; g.fillRect(0, 0, 640, 480)
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(320, 240, 100, 0, 7); g.fill()
+</script>

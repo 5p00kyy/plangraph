@@ -1,0 +1,22 @@
+{
+  "builder": {
+    "file": "builder.md",
+    "version": 1,
+    "sha256": "6cd83c712c4e7e734d6b2c6ba54ac5585796bbfa313fb698eb175250559eda7c"
+  },
+  "reviewer": {
+    "file": "reviewer.md",
+    "version": 1,
+    "sha256": "a19fae2c18c81c62f93b17b3c3c01d18bf77b451098c4a6e07b2f542ef4434c3"
+  },
+  "planner": {
+    "file": "planner.md",
+    "version": 2,
+    "sha256": "f06f8cbf543c79c083b696d5b8b9cdfd954704c08579a19ccac6494bdd3e1219"
+  },
+  "reviewer_light": {
+    "file": "reviewer_light.md",
+    "version": 1,
+    "sha256": "6962e15e72c47e3f06c05f6d15d699b15e1f939233921b6f3d556cc38169b5e1"
+  }
+}

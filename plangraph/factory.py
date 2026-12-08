@@ -1,0 +1,2685 @@
+"""The factory loop: build -> verify -> review -> policy -> land (or rework, or stop).
+
+Everything here is deterministic code over live sources (plan files, Kanban, git, the journal).
+Models only appear as the workers on the cards it creates. `tick()` is an idempotent state
+machine: calling it twice in a row does nothing the second time.
+
+Journal events this module writes (all carry `card` = the builder card of that round):
+  verify.result      (role factory)        decision.made     (with review_card)
+  review.verdict     (from the review card's result text)
+  factory.landed     {commit, tier}        factory.undone    {commit, revert}
+  factory.rework     {old_card, card, reason_by, round, fixes}   reason_by: checks | reviewer | owner
+  factory.checks_added {card, checks}   (ADD-CHECK lines from the lead, appended to the node as accept::)
+  factory.review_retry {card, review_card, old_card}   a review answer with no verdict line gets one fresh review
+  factory.lead_approved {card, lead_card, lines}   (the lead answered a Send back note with `approve`: no rework)
+  (a rework from a Send back also carries owner_note, lead_restated and lead_card)
+
+Mode comes from plan frontmatter `autonomy: off|shadow|auto` (default off). In shadow the loop
+verifies, reviews and decides but never lands or reworks: every decision goes to the owner.
+Red checks (no tamper, no scope violation) go back to the builder by themselves, up to `retries:` times
+(default 3), without a review. The same failing checks twice in a row go to the reviewer once as a
+diagnose request. The reviewer's `changes` verdict carries numbered fixes (and maybe ADD-CHECK lines) that
+the loop routes to a builder, up to `lead_rounds:` verdicts (default 2). Tamper and scope reds always stop.
+Send back with a note (autonomy shadow or auto) goes to a lead first, not to a builder: the lead card (flagged
+`from_owner`, never counted as a lead round) restates the problem, adds failing checks and numbers the fixes; the
+next tick appends the checks and sends the fixes to a builder. A lead that answers with `approve` says there is
+nothing to fix: no builder card, and the work goes back to the owner to accept. With autonomy off there is no loop
+to read the lead, so the note goes straight to a builder.
+  factory.skipped    {reason}   a tick that found the plan's lock held (see `tick`)
+Pause ("Stop the line") lives in <journal dir>/autopilot.json: `paused` is false, true / "sending" (Stop sending: no new
+cards, running work finishes) or "now" (Stop now, lane plans: open cards parked with `schedule`, their recorded workers
+terminated once the spawn fingerprint matches, never `block`; resume unblocks what it parked, listed under `parked`).
+  factory.paused {level}    factory.resumed {unblocked, failed}    factory.stopped_now {cards, failed, left}
+
+Lane flow (`flow: lane`, see `_tick_lane`) is the reconciler: one pass per tick over a plan whose tasks each have ONE
+Kanban card that runs build, review and rework itself. It sends ready tasks, reassigns review cards that sit with
+the wrong profile, lands an approved `done` (verify on the exact worktree state, policy, merge, `status:: done`) and
+raises what needs the owner. Its journal events (all carry `card`):
+  verify.result      {landing: true, fingerprint, head}   the verify run on the approved state
+  factory.reassigned {from_profile, to}                   a review card handed to the plan's reviewer
+  factory.raised     {what, event, reason}                blocked | gave_up | routed_to_triage | crashed (event = the
+                                                          Kanban event id), self_review | wrong_reviewer | unreviewed
+                                                          (event = the completed event id): once per event
+  decision.made      {card, event, fingerprint, ...}      policy.decide on the verified approved state
+  factory.round_cap  {rounds, cap, blocked, error?, reason}  the reviewer asked for changes more than `max_rounds:`
+                                                          times (default 2); `blocked` says whether the card was stopped
+  factory.land_failed {error}                             the merge or the plan write failed; never retried
+  factory.sent_back   {note, from_status, rounds, did}    the owner's Send back on the card (`_lane_send_back`): the note went onto the
+                                                          card as a comment and the card went back to its builder, no new card.
+                                                          `rounds` = changes_requested events so far; the round cap counts from there.
+                                                          did: sent back | commented | answered; an `answered` (a card stopped in triage)
+                                                          carries needs_promote + question: the answer is on the card, the card still
+                                                          needs promoting in Kanban (no model-free triage -> todo verb)
+  factory.pre_switch  {cards, nodes, reason}              cards created before the plan went `flow: lane` (their `card.dispatched`
+                                                          carries no `flow: lane`): the reconciler never judges them (no card switches
+                                                          flow mid-build) - they wait on an old-flow decision, listed once per distinct set
+  review.answered     {reviewer, event, verdict, light}   who answered a hand-off: the reviewer's profile (from the Kanban run),
+                                                          the hand-off event id, verdict approve | changes, light = answered by a profile
+                                                          other than the plan's main reviewer; once per event, both kinds
+
+Stall check (`_stall_check`, both flows): a running builder that changes nothing in its card worktree for
+`stall_minutes()` is parked and the task re-sent; `PLANGRAPH_STALL_MINUTES` or Settings `limits.stall_minutes` sets it (default 30). Its events:
+  card.progress       {state}                             the card worktree state (`_tree_fingerprint` id) when it last changed;
+                                                          the stall clock measures "unchanged since" from the newest one
+  card.stalled        {minutes, state, blocked}           a running builder changed nothing for the limit: parked with `schedule`
+                                                          and re-sent (blocked false), or - after STALL_LIMIT stalls - `block`ed
+                                                          for the owner (blocked true)
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import journal, overlays as ov
+from .model import slugify
+from . import service as svc
+
+PAUSE_LEVELS = ("sending", "now")
+FINISHED_CARD = ("done", "review")          # a worker has handed the card back
+RUNNING_CARD = ("running", "ready", "todo", "scheduled", "triage")
+HUMAN_KINDS = ("decision", "gate", "milestone")
+
+# ------------------------------------------------------------------ quiet loop --
+# Failure mode: `factory run --every 30` printed "ticked, 0 action(s)" for over an
+# hour while the journal took no heartbeats and four finished cards went unjudged until
+# a manual `--once`. The process's per-tick view had no work and its own heartbeats
+# never reached the journal (journal writes failed in that process, or its journal dir
+# was elsewhere) - and nothing could tell, because `journal.emit` swallows failures and
+# the runner ignores the return: the loop's one liveness signal died silently. Two
+# guards, both process-local (this state never leaves the running process):
+#
+#   1. `BlindKanbanError` - a kanban read that fails to return a card the journal proves
+#      the factory itself made (`card.dispatched`), or that carries board-level
+#      `_errors`, is a fault, not an empty board: the tick raises it, so the runner's
+#      `factory.error` line names the broken board instead of the pass "succeeding"
+#      with zero visible cards.
+#   2. quiet exit - only a tick driven by the factory runner (the `factory run` loop,
+#      the sole writer of `factory.heartbeat`) may end the process: before each pass it
+#      re-reads the plan's own beat from the journal, and >=2 consecutive *completed*
+#      ticks without a new beat, under a beat stale per needs.py's threshold, with the
+#      last completed pass quiet (no work), raise SystemExit(QUIET_EXIT_CODE=3). A pass
+#      that raised - a blind read or anything else - did not owe a beat (the runner
+#      writes the heartbeat only after a successful tick), so it resets the streak and
+#      never trips the exit: one plan with unreadable cards stays loud (a
+#      `factory.error` line every pass) and never takes the other plans down. The web
+#      API, the autopilot loop and one-shot `factory tick`/`--once` call `factory.tick`
+#      without the runner on the stack: they can tick a stale plan as often as they
+#      like and never take their process down (a stopped runner is not the web
+#      server's failure).
+
+QUIET_EXIT_CODE = 3           # 1 = tick error, 2 = busy lock; 3 = the loop gave up proving itself
+_QUIET: dict[str, dict] = {}  # rel -> {"ticks", "missed", "hb_seen", "quiet"}
+
+
+def _runner_driven() -> bool:
+    """Whether this tick is driven by the factory runner (`plangraph factory run`).
+
+    The runner is the only writer of `factory.heartbeat` and the only caller whose
+    process may exit when the beat goes stale; the web API and the one-shot CLI call
+    `factory.tick` directly, without the runner, and must keep running whatever a stale
+    beat says. The check reads the current thread's stack: a tick called from
+    `runner.tick_plan` carries that frame."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_name == "tick_plan" and (frame.f_globals.get("__name__") or "").endswith(".runner"):
+            return True
+        frame = frame.f_back
+    return False
+
+
+# ------------------------------------------------------------------ state --
+def _state_file() -> Path:
+    return journal.journal_dir() / "autopilot.json"
+
+
+def _read_state() -> dict:
+    try:
+        return json.loads(_state_file().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def autopilot(path: str) -> dict:
+    rel = svc._safe_rel(path)
+    plan = svc.load_plan(svc.VAULT, rel)
+    out = {"mode": mode_of(plan.meta), "paused": bool(_read_state().get(rel, {}).get("paused"))}
+    if flow_of(plan.meta) == "lane":
+        out["flow"] = "lane"     # additive: only lane plans carry it (the runner ticks them whatever their mode)
+    if pause_level(rel) == "now":
+        out["pause"] = "now"     # additive: absent for Stop sending and for the old boolean pause
+    return out
+
+
+def is_paused(rel: str) -> bool:
+    """Whether the owner paused this plan's factory (rel is the plan's vault-relative path)."""
+    return bool(_read_state().get(rel, {}).get("paused"))
+
+
+def pause_level(rel: str) -> str | None:
+    """None | "sending" | "now". The stored `paused` is a bool (the old format, read as "sending") or the level name."""
+    v = _read_state().get(rel, {}).get("paused")
+    return "now" if v == "now" else "sending" if v else None
+
+
+def set_paused(path: str, paused) -> dict:
+    """`True`/`"sending"`: Stop sending (the reconciler creates no cards; running work finishes). `"now"`: also park every
+    open card and stop its workers (lane plans only, see `_stop_now`). `False`: resume (parked cards are unblocked)."""
+    rel = svc._safe_rel(path)
+    if isinstance(paused, str):
+        if paused not in PAUSE_LEVELS:
+            raise ValueError(f"unknown pause level {paused!r}: use one of {', '.join(PAUSE_LEVELS)}")
+        value = paused
+    else:
+        value = bool(paused)
+    plan = svc.load_plan(svc.VAULT, rel)
+    if value == "now" and flow_of(plan.meta) != "lane":
+        raise ValueError("Stop now needs a plan set to flow: lane")
+    st = _read_state()
+    st.setdefault(rel, {})["paused"] = value
+    _write_state(st)
+    journal.emit("factory.paused" if value else "factory.resumed", rel, "web", **({"level": value if isinstance(value, str) else "sending"} if value else {}))
+    out = autopilot(rel)
+    if value == "now":
+        res = _stop_now(rel, plan, wait=_STOP_LOCK_WAIT, actor="web")
+        out.update({"parked": res["parked"], "stop_now": res})
+    elif not value:
+        res = _resume_parked(rel, plan)
+        if res["unblocked"] or res["failed"]:
+            out["resumed"] = res
+            journal.emit("factory.resumed", rel, "web", unblocked=res["unblocked"], failed=res["failed"])
+    return out
+
+
+def _write_state(st: dict) -> None:
+    f = _state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, indent=1))
+    tmp.replace(f)
+
+
+def mode_of(meta: dict) -> str:
+    m = str((meta or {}).get("autonomy") or "off").strip().lower()
+    return m if m in ("off", "shadow", "auto") else "off"
+
+
+# ------------------------------------------------------------- journal index --
+class Index:
+    """One pass over the plan's journal, keyed the way the loop asks questions."""
+
+    def __init__(self, rel: str):
+        self.rel = rel
+        self.verify: dict[str, dict] = {}      # builder card -> latest verify.result
+        self.review_card: dict[str, dict] = {}  # builder card -> latest review card.dispatched
+        self.verdict: dict[str, dict] = {}     # review card -> review.verdict
+        self.decision: dict[str, dict] = {}    # review card (or builder card for red verify) -> decision.made
+        self.landed: dict[str, dict] = {}      # node -> latest factory.landed / owner accept with commit
+        self.undone: dict[str, float] = {}     # node -> ts of latest undo
+        self.rounds: dict[str, int] = {}       # node -> builder rounds dispatched by plangraph
+        self.reworks: dict[str, int] = {}      # node -> rework cards created
+        self.rework_cards: set[str] = set()
+        self.checks_from: dict[str, str] = {}  # card made by a checks rework -> the card it replaced
+        self.last_ts: dict[str, float] = {}    # node -> latest event ts
+        self.builder_of: dict[str, dict] = {}  # builder card -> its card.dispatched
+        self.owner_lead: dict[str, dict] = {}  # builder card -> latest lead card.dispatched asked for by the owner
+        self.node_reviews: dict[str, list[dict]] = {}  # node -> every review card.dispatched, in journal order
+        self.tick_reviews: set[str] = set()    # review cards the tick dispatched itself (`by_tick`)
+        self.lead_done: set[str] = set()       # owner lead cards whose fixes have gone to a builder
+        self.acts: dict[str, list[dict]] = {}  # node -> landings, undos and reworks, in journal order
+        self.review_retry: dict[str, int] = {}  # builder card -> retries of its review re-dispatched
+        self.retried: set[str] = set()         # review cards an unreadable answer replaced with a fresh one
+        self.raised: dict[str, dict] = {}      # lane: card -> {kanban event id: factory.raised}
+        self.capped: dict[str, int] = {}       # lane: card -> most rounds a factory.round_cap was recorded at
+        self.land_failed: dict[str, dict] = {}  # lane: card -> latest factory.land_failed
+        self.sent_back: dict[str, int] = {}    # lane: card -> changes_requested count at the owner's latest Send back
+        # the reviewer a card was handed to is FROZEN in the journal at dispatch (card.dispatched.reviewer):
+        # editing `reviewer:` or `reviewer_light:` mid-flight does not re-route cards already in flight - they
+        # stay with the profile their card body named, and an answer by another profile raises (wrong_reviewer)
+        self.lane_reviewer: dict[str, str] = {}  # lane: builder card -> the reviewer its card.dispatched named (the light profile for T0 work, else the plan's)
+        self.review_answered: dict[str, set] = {}  # lane: card -> the hand-off event ids its review.answered covered (approve and changes answers)
+        self.lead_approved: dict[str, dict] = {}  # owner lead card -> factory.lead_approved (nothing to fix)
+        self.pre_switch: dict | None = None   # lane: latest factory.pre_switch (the set of pre-switch cards listed so far)
+        self.progress: dict[str, dict] = {}   # card -> latest card.progress (the worktree state its stall clock runs from)
+        self.stalls: dict[str, int] = {}      # node -> card.stalled count (the re-send limit)
+        for i, e in enumerate(journal.read_entries(rel)):
+            e["_i"] = i                       # journal order: two events in the same second still compare
+            k, nid, ts = journal.kind_of(e), e.get("node"), float(e.get("ts") or 0)
+            if nid:
+                self.last_ts[nid] = max(self.last_ts.get(nid, 0), ts)
+            card = e.get("card")
+            if k == "card.dispatched":
+                if e.get("from_owner"):
+                    if nid:
+                        self.node_reviews.setdefault(nid, []).append(e)
+                    if e.get("for_card") and card:
+                        self.owner_lead[e["for_card"]] = e
+                elif e.get("role") == "review":
+                    if nid:
+                        self.node_reviews.setdefault(nid, []).append(e)
+                    if e.get("by_tick") and card:
+                        self.tick_reviews.add(card)
+                    # a review card belongs to the first build it reviewed; an idempotent re-dispatch that handed
+                    # back the same card for a later build must not count as that build's review
+                    if e.get("reviews_card") and not any(x.get("card") == card and x.get("reviews_card") != e["reviews_card"]
+                                                         for x in self.review_card.values()):
+                        self.review_card[e["reviews_card"]] = e
+                elif card:
+                    self.builder_of[card] = e
+                    self.rounds[nid] = self.rounds.get(nid, 0) + 1
+                    if e.get("reviewer"):
+                        self.lane_reviewer[card] = e["reviewer"]   # the reviewer this card was handed to (light for T0, else the plan's)
+            elif k == "verify.result" and card:
+                self.verify[card] = e
+            elif k == "review.verdict" and card:
+                self.verdict[card] = e  # a later re-read of the same review card supersedes the earlier one
+            elif k == "decision.made" and (e.get("review_card") or card):
+                self.decision[e.get("review_card") or card] = e
+            elif k == "factory.landed" or (k == "owner.action" and e.get("action") == "accept" and e.get("commit")):
+                self.landed[nid] = e
+                if nid:
+                    self.acts.setdefault(nid, []).append({"i": i, "kind": "landed"})
+            elif k == "factory.undone":
+                self.undone[nid] = ts
+                if nid:
+                    self.acts.setdefault(nid, []).append({"i": i, "kind": "undone"})
+            elif k == "factory.lead_approved" and e.get("lead_card"):
+                self.lead_approved[e["lead_card"]] = e
+                self.lead_done.add(e["lead_card"])   # the lead answered: nothing more to send to a builder
+            elif k == "factory.rework":
+                self.reworks[nid] = self.reworks.get(nid, 0) + 1
+                if nid:
+                    self.acts.setdefault(nid, []).append({"i": i, "kind": "rework", "lead_card": e.get("lead_card") or ""})
+                if e.get("lead_card"):
+                    self.lead_done.add(e["lead_card"])
+                if card:
+                    self.rework_cards.add(card)
+                    if e.get("reason_by") == "checks" and e.get("old_card"):
+                        self.checks_from[card] = e["old_card"]
+            elif k == "factory.review_retry" and card:
+                self.review_retry[card] = self.review_retry.get(card, 0) + 1
+                if e.get("old_card"):
+                    self.retried.add(e["old_card"])
+            elif k == "factory.raised" and card:
+                self.raised.setdefault(card, {})[e.get("event")] = e
+            elif k == "factory.round_cap" and card:
+                self.capped[card] = max(self.capped.get(card, 0), int(e.get("rounds") or 0))
+            elif k == "factory.land_failed" and card:
+                self.land_failed[card] = e
+            elif k == "factory.sent_back" and card:
+                self.sent_back[card] = int(e.get("rounds") or 0)
+            elif k == "review.answered" and card:
+                self.review_answered.setdefault(card, set()).add(int(e.get("event") or 0))
+            elif k == "factory.pre_switch":
+                self.pre_switch = e            # the latest listing wins: it carries the set listed so far
+            elif k == "card.progress" and card:
+                self.progress[card] = e        # the last worktree state we saw this card in
+            elif k == "card.stalled" and nid:
+                self.stalls[nid] = self.stalls.get(nid, 0) + 1
+
+    def streak(self, card: str) -> int:
+        """Automatic check-fix reworks in a row that led to this builder card."""
+        n, seen = 0, {card}
+        while card in self.checks_from and self.checks_from[card] not in seen:
+            card = self.checks_from[card]
+            seen.add(card)
+            n += 1
+        return n
+
+    def pending_lead(self, card: str, nid: str = "") -> dict | None:
+        """The owner-requested lead card for this builder card, while its fixes have not gone to a builder.
+
+        The `for_card` key first, then the newest lead card the node still owes an answer for: an owner's note
+        (or a hand `dispatch_review(owner_note=...)`) names the build they had in hand, which is not always the
+        card the plan points at. Keying on the plan's `card::` alone lost those answers.
+        """
+        cands = [self.owner_lead.get(card)] + (list(reversed(self.node_reviews.get(nid, []))) if nid else [])
+        for e in cands:
+            if e and e.get("from_owner") and e.get("card") and e["card"] not in self.lead_done \
+                    and not self.acted_since(e, nid):
+                return e
+        return None
+
+    def acted_since(self, e: dict, nid: str = "") -> bool:
+        """Has the node been acted on since this review card was sent, outside the tick?
+
+        A hand or owner-note review can be answered without the tick: the owner applies its fixes by hand (a
+        `factory.rework` no lead card was named on), accepts the work (`factory.landed`), or undoes it. Sending
+        those same fixes again would be a duplicate builder card. A rework
+        that names a lead card answers *that* lead, not this one: a second unread lead still waits its turn.
+        """
+        here = int(e.get("_i", -1))
+        for a in self.acts.get(e.get("node") or nid, []):
+            if a["i"] <= here:
+                continue
+            if a["kind"] == "rework" and a.get("lead_card"):
+                continue
+            return True
+        return False
+
+    def unread_reviews(self, nid: str) -> list[dict]:
+        """Every review card the journal made for this node that the tick has not answered yet, oldest first.
+
+        A review card created outside the tick (an owner note, a hand `dispatch_review`, the web's send to review)
+        is the tick's business as much as one it dispatched itself.
+        """
+        return [e for e in self.node_reviews.get(nid, [])
+                if e.get("card") and not self.answered(e["card"])]
+
+    def answered(self, rc: str) -> bool:
+        """A review card the tick has read and acted on: a decision was made from it, or its fixes went out."""
+        return rc in self.decision or rc in self.lead_done or rc in self.retried
+
+    def review_for(self, card: str, nid: str = "") -> dict | None:
+        """The review card to read for this build.
+
+        1. the card the journal keyed to this build, 2. any review card made for this build outside the tick (a
+        hand `dispatch_review`, the web's send to review), 3. the oldest review card for *another* build that was
+        dispatched outside the tick and is finished and still unread: that is the verdict nobody acted on
+       . A card the
+        tick made itself for an older build is never read here: a rework has superseded that build, so its verdict
+        is about work that is already gone. A card for an older build that is still running never shadows the
+        build in front of us either.
+        """
+        e = self.review_card.get(card)
+        if e is not None and not self.answered(e.get("card") or ""):
+            return e
+        mine, other = [], []
+        for x in self.node_reviews.get(nid, []) if nid else []:
+            rc = x.get("card")
+            if not rc or self.answered(rc):
+                continue
+            if x.get("reviews_card") == card:
+                mine.append(x)             # a review of this build, hand-made or the tick's own
+            elif (x.get("from_owner") or rc not in self.tick_reviews) and not self.acted_since(x, nid):
+                other.append(x)            # a review of another build, made outside the tick, nobody has acted on
+        if mine:
+            return mine[0]
+        for x in other:
+            if (ov.kanban_lookup([x["card"]]).get(x["card"]) or {}).get("status") in FINISHED_CARD:
+                return x
+        return e
+
+    def report(self, card: str) -> dict | None:
+        e = self.verify.get(card)
+        return (e.get("report") if isinstance(e.get("report"), dict) else
+                {"ok": e.get("ok"), "summary": e.get("summary")}) if e else None
+
+
+def _policy():
+    from . import policy
+    return policy
+
+
+def _memory():
+    from . import memory   # lazily: memory imports service
+    return memory
+
+
+def _iso(ts: float | None) -> str | None:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(ts)) if ts else None
+
+
+def card_text(card: str) -> str:
+    """Full result text of a card (the review verdict), read-only. kanban_lookup trims to 300 chars."""
+    for _board, db in ov.kanban_dbs():
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            r = con.execute("select result from tasks where id=?", (card,)).fetchone()
+            if r is None:
+                con.close()
+                continue
+            text = r[0] or ""
+            # `result` is often just the first line ("VERDICT: approve"); the run summary holds the evidence.
+            s = con.execute("select summary from task_runs where task_id=? and summary is not null and summary != '' "
+                            "order by id desc limit 1", (card,)).fetchone()
+            full = (s[0] if s else "") or ""
+            if len(full.strip()) > len(text.strip()):
+                text = full
+            con.close()
+            return text
+        except sqlite3.Error:
+            continue
+    return ""
+
+
+def card_probes(card: str) -> int | None:
+    """Commands the card's last worker session ran (`overlays.session_probes`), via the run's
+    `worker_session_id`. None when unknown (an older run, a pruned session): the text count stands."""
+    for _board, db in ov.kanban_dbs():
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            try:
+                r = con.execute("select profile, metadata from task_runs where task_id=? order by id desc limit 1",
+                                (card,)).fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        if r is None:
+            continue
+        try:
+            meta = json.loads(r[1] or "{}")
+        except (TypeError, ValueError):
+            return None
+        sid = meta.get("worker_session_id") if isinstance(meta, dict) else None
+        return ov.session_probes(str(r[0] or ""), str(sid or "")) if sid else None
+    return None
+
+
+def with_session_probes(rv: dict, card: str) -> dict:
+    """A verdict whose text shows no command gets the reviewer's real command count from its session
+    (`ran`). Never lowers a text count; `ran` is journalled either way so replay and metrics can see it."""
+    ran = card_probes(card)
+    rv["ran"] = ran
+    if ran and not rv.get("probes"):
+        rv["probes"] = ran
+        rv["probes_from"] = "session"
+    return rv
+
+
+def _shots(ix: Index, card: str) -> list[str]:
+    """PNG files the last build, its screen run and the lead reported for this build (that exist), newest sources last."""
+    from . import shots
+    found: list[str] = []
+    e = ix.verify.get(card) or {}
+    re_ = ix.review_card.get(card)
+    lead = ix.owner_lead.get(card)
+    for src in (e.get("shots") or [], shots.screen_pngs(e.get("report")),
+                (ix.verdict.get((re_ or {}).get("card")) or {}).get("shots") or [],
+                (ix.verdict.get((lead or {}).get("card")) or {}).get("shots") or []):
+        found += [x for x in src if isinstance(x, str) and x not in found and shots.is_png(x)]
+    return found[:shots.MAX_SHOTS]
+
+
+# -------------------------------------------------------------- pipeline --
+def flow_of(meta: dict) -> str:
+    """`flow: lane` in plan frontmatter opts the plan into the same-card review lane; anything else is the old flow."""
+    return "lane" if str((meta or {}).get("flow") or "").strip().lower() == "lane" else "old"
+
+
+def pipelines(rel: str, plan, nodes: list[dict], kan: dict) -> dict[str, dict]:
+    """Factory state per leaf, for service.view. Old flow: only for plans with autonomy shadow/auto. Lane flow: always
+    (the stage is read off the card, so it needs no autonomy mode)."""
+    if flow_of(plan.meta) == "lane":
+        return _lane_pipelines(rel, plan, nodes, kan)
+    if mode_of(plan.meta) == "off":
+        return {}
+    ix = Index(rel)
+    review_cards = [e["card"] for e in list(ix.review_card.values()) + list(ix.owner_lead.values()) if e.get("card")]
+    rk = ov.kanban_lookup(review_cards) if review_cards else {}
+    out = {}
+    for d in nodes:
+        if d["children"] or d["id"] == plan.root or d.get("kind") in HUMAN_KINDS:
+            continue
+        out[d["id"]] = _stage(d, ix, kan, rk, auto=mode_of(plan.meta) == "auto")
+    return out
+
+
+def _stage(d: dict, ix: Index, kan: dict, rk: dict, auto: bool = False) -> dict:
+    nid, card = d["id"], d.get("card")
+    p = {"stage": "planned", "tier": None, "reasons": [], "summary": None, "verify": None, "review": None,
+         "commit": None, "landed_at": None, "since": _iso(ix.last_ts.get(nid))}
+    land = ix.landed.get(nid)
+    if land and ix.undone.get(nid, 0) < float(land.get("ts") or 0):
+        p.update(commit=land.get("commit"), landed_at=land.get("time"), tier=land.get("tier"))
+    if d["status"] in ("done", "dropped"):
+        p["stage"] = "landed"
+        p["summary"] = (land or {}).get("summary")
+        return p
+    if not card:
+        return p
+    k = kan.get(card) or {}
+    st = k.get("status")
+    rework = card in ix.rework_cards
+    if not k:
+        p.update(stage="building", reasons=["its ticket isn't visible on any board"])
+        return p
+    if st in ("todo", "ready", "scheduled", "triage"):  # ticket exists but no worker has it yet (lane busy)
+        p.update(stage="queued", reasons=["waiting for a free worker" + (" (second try)" if rework else "")])
+        return p
+    if st in RUNNING_CARD:
+        p["stage"] = "rework" if rework else "building"
+        return p
+    if st == "blocked":
+        lr = k.get("last_run") or {}
+        if lr.get("outcome") or lr.get("status"):
+            p.update(stage="stopped", tier="T3", reasons=[f"the worker stopped: {(lr.get('summary') or lr.get('outcome') or 'see the ticket')[:STOP_CAP]}"])
+        else:
+            p["stage"] = "queued"
+        return p
+    if st not in FINISHED_CARD:
+        p["stage"] = "building"
+        return p
+    lead = ix.pending_lead(card, nid)
+    if lead:   # the owner sent it back: a lead is turning the note into checks and fixes
+        p.update(stage="reviewing", reasons=["a lead is turning your note into checks and fixes" if (rk.get(lead["card"]) or {}).get("status") == "running"
+                                              else "your note is waiting for a lead"])
+        return p
+    appr = ix.lead_approved.get((ix.owner_lead.get(card) or {}).get("card") or "")
+    if appr:  # the lead read the owner's note and approved: nothing to fix, so the work is the owner's to accept
+        rep0 = ix.report(card) or {}
+        p.update(verify=rep0 or None, summary=rep0.get("summary"), shots=_shots(ix, card), stage="reviewing", tier="T2",
+                 reasons=["a lead read your note and found nothing to fix: accept it or send it back"])
+        p["review"] = {"verdict": "approve", "lines": appr.get("lines") or [], "card": appr.get("lead_card") or "",
+                       "model": ""}
+        return p
+    rep = ix.report(card)
+    if not rep:
+        p["stage"] = "verifying"
+        return p
+    p.update(verify=rep, summary=rep.get("summary"))
+    p["shots"] = _shots(ix, card)
+    dec_red = ix.decision.get(card)
+    re_ = ix.review_card.get(card)
+    if rep.get("ok") is False and not (re_ and re_.get("diagnose")):
+        if auto and not dec_red and _policy().checks_only_red(rep):
+            p.update(stage="rework", reasons=["checks failed; it goes back to the builder"])
+            return p
+        p.update(stage="stopped", tier=(dec_red or {}).get("tier", "T3"),
+                 reasons=(dec_red or {}).get("reasons") or ["checks failed"])
+        return p
+    if not re_:
+        p["stage"] = "reviewing"
+        p["reasons"] = ["checks passed; waiting for a reviewer"]
+        return p
+    rc = re_["card"]
+    v = ix.verdict.get(rc)
+    if not v:
+        p["stage"] = "reviewing"
+        p["reasons"] = ["a reviewer is reading it" if (rk.get(rc) or {}).get("status") == "running" else "waiting for a reviewer"]
+        return p
+    p["review"] = {"verdict": v.get("verdict"), "lines": v.get("lines") or [], "card": rc, "model": v.get("model") or ""}
+    dec = ix.decision.get(rc)
+    if not dec:
+        p["stage"] = "reviewing"
+        return p
+    p.update(tier=dec.get("tier"), reasons=dec.get("reasons") or [])
+    act = dec.get("action")
+    # an unreadable review verdict (no VERDICT: line, already retried once) is a visible stop for the owner,
+    # not a silent wait
+    p["stage"] = ("stopped" if act == "stop" or dec.get("tier") == "T3" or dec.get("verdict") == "unknown"
+                  else "rework" if act == "rework" else "reviewing")
+    return p
+
+
+# ----------------------------------------------------------- lane flow stage --
+# Lane flow keeps one card per task for its whole life: build, review and rework are runs on it. The stage is read
+# from the card's status, its lifecycle events (review_requested / changes_requested / completed / blocked ...) and
+# its runs, never from the journal. Output is the same dict as `_stage` (the UI reads `stage`), plus two additive keys:
+#   lane_stage  building | checking | reviewing | changes asked | approved | stopped   (planned/queued/landed otherwise)
+#   round       1 for the first build, +1 for every time the reviewer asked for changes
+# `stage` stays inside the UI's Stage type: changes asked -> rework (building lane), approved -> verifying (checking
+# lane: the landing step re-runs the checks on the approved commit before it merges).
+_LANE_STOPS = ("blocked", "gave_up", "routed_to_triage", "crashed")
+HELD_WORDS = "queued, not started: press Start"
+HELD_REASON = "initial_status"   # the block Kanban records on a card created held (`--initial-status blocked`)
+ROUND_CAP = "round cap"   # starts the block reason the reconciler gives a card that used up its review rounds
+STOP_CAP = 2000          # a stop reason is kept whole: it is the question the owner is asked, cut anywhere it loses the options
+
+
+def _is_held(k: dict, evs: list[dict]) -> bool:
+    """A card sent held and not started yet: Kanban status `blocked`, no run ever, and its only stop event is the\n    creation-time `initial_status` block. That is a queued task waiting for Start, not a stopped worker."""
+    if k.get("status") != "blocked":
+        return False
+    lr = k.get("last_run") or {}
+    if lr.get("outcome") or lr.get("status"):
+        return False
+    stops = [e for e in evs if e["kind"] in _LANE_STOPS]
+    return all(e["kind"] == "blocked" and (e.get("reason") or "").strip() == HELD_REASON for e in stops)
+
+
+def _is_lane_card(ix: Index, card: str) -> bool:
+    """Whether the lane reconciler judges this card.
+
+    `dispatch` tags `card.dispatched` with `flow: lane` only when the plan was already `flow: lane` at
+    dispatch time, so a tagged card was created in lane flow. A card whose dispatch event carries no tag
+    was created while the plan ran the old flow - no card switches flow mid-build (the Hermes-native
+    rule), so the lane never judges it: it is listed as pre-switch instead and keeps its old-flow life.
+    A card with no `card.dispatched` at all was made outside plangraph's dispatch (the owner's own cards
+    on a plan that has been lane all along) and is judged as it always has been."""
+    e = ix.builder_of.get(card)
+    if e is None:
+        return True
+    return str(e.get("flow") or "").strip().lower() == "lane"
+
+
+def _lane_pre_switch(rel: str, nodes: list, ix: Index) -> list[dict]:
+    """The plan's cards that were created while it ran the old flow (see `_is_lane_card`).
+
+    They wait on an old-flow decision; the pass lists them once per distinct set as
+    `factory.pre_switch` so the owner sees what is still waiting from before the switch. A changed set
+    lists again, an unchanged one never repeats, and an emptied set (every card resolved) lists nothing."""
+    if not nodes:
+        return []
+    cards = [n.f("card") for n in nodes]
+    if ix.pre_switch and {c for c in ix.pre_switch.get("cards") or []} == set(cards):
+        return []
+    reason = ("from before the switch: created while the plan ran the old flow; they wait on an old-flow "
+              "decision, the factory does not judge them")
+    e = journal.emit("factory.pre_switch", rel, "factory", None, cards=cards, nodes=[n.id for n in nodes], reason=reason)
+    if e:
+        ix.pre_switch = e
+    return [{"node": None, "did": "pre-switch listed", "cards": cards, "nodes": [n.id for n in nodes], "reason": reason}]
+
+
+def _lane_pipelines(rel: str, plan, nodes: list[dict], kan: dict) -> dict[str, dict]:
+    ix = Index(rel)
+    board = (plan.meta.get("board") or "").strip()
+    cards = sorted({d["card"] for d in nodes if d.get("card")})
+    by_card: dict[str, list[dict]] = {}
+    for e in (ov.card_events(board, cards) if board and cards else []):
+        by_card.setdefault(e["card"], []).append(e)
+    ctx = {"board": board, "events": by_card, "reviewer": (plan.meta.get("reviewer") or "").strip()}
+    out = {}
+    for d in nodes:
+        if d["children"] or d["id"] == plan.root or d.get("kind") in HUMAN_KINDS:
+            continue
+        out[d["id"]] = _lane_stage(d, ix, kan, ctx)
+    return out
+
+
+def _first_line(text: str, limit: int = 140) -> str:
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()[:limit]
+    return ""
+
+
+def _lane_stage(d: dict, ix: Index, kan: dict, ctx: dict) -> dict:
+    nid, card = d["id"], d.get("card")
+    p = {"stage": "planned", "tier": None, "reasons": [], "summary": None, "verify": None, "review": None,
+         "commit": None, "landed_at": None, "since": _iso(ix.last_ts.get(nid)), "lane_stage": "planned", "round": 1}
+    land = ix.landed.get(nid)
+    if land and ix.undone.get(nid, 0) < float(land.get("ts") or 0):
+        p.update(commit=land.get("commit"), landed_at=land.get("time"), tier=land.get("tier"))
+    if d["status"] in ("done", "dropped"):
+        p.update(stage="landed", lane_stage="landed", summary=(land or {}).get("summary"))
+        return p
+    if not card:
+        return p
+
+    def put(stage: str, lane_stage: str, *reasons: str, tier: str | None = None) -> dict:
+        p.update(stage=stage, lane_stage=lane_stage, reasons=[r for r in reasons if r], tier=tier)
+        return p
+
+    k = kan.get(card) or {}
+    st = k.get("status")
+    evs = ctx["events"].get(card, [])
+    if evs:
+        p["since"] = _iso(evs[-1]["at"]) or p["since"]
+    asked = [e for e in evs if e["kind"] == "changes_requested"]
+    life = [e for e in evs if e["kind"] in ("review_requested", "changes_requested", "completed")]
+    last = life[-1] if life else None
+    p["round"] = len(asked) + 1
+    again = " (second try)" if asked else ""
+    if not _is_lane_card(ix, card):
+        # created before the plan went `flow: lane`: it keeps its old-flow life and never wears a stop the
+        # lane reconciler would have fabricated (no card switches flow mid-build); the owner decides
+        st = k.get("status")
+        why = ("pre-switch: created before the plan went `flow: lane`; it waits on an old-flow decision, "
+               "the factory does not judge it")
+        if not k:
+            return put("queued", "pre-switch", why + "; its ticket isn't visible on any board")
+        if st in ("review", "done"):
+            return put("reviewing", "pre-switch", why)
+        if st == "running":
+            return put("building", "pre-switch", why)
+        if _is_held(k, evs):
+            return put("queued", "pre-switch", why, HELD_WORDS)
+        if st in ("blocked", "triage"):
+            stop = next((e for e in reversed(evs) if e["kind"] in _LANE_STOPS), None)
+            lr = k.get("last_run") or {}
+            if stop:
+                return put("stopped", "pre-switch", "pre-switch, and the worker stopped: "
+                           + (stop.get("reason") or stop["kind"].replace("_", " "))[:STOP_CAP])
+            if lr.get("outcome") or lr.get("status"):
+                return put("stopped", "pre-switch", "pre-switch, and the worker stopped: "
+                           + (lr.get("summary") or lr.get("outcome") or "see the ticket")[:STOP_CAP])
+        return put("queued", "pre-switch", why)
+    if not k:
+        return put("building", "building", "its ticket isn't visible on any board")
+    if last and last["kind"] == "changes_requested" and st in ("running", "ready", "todo", "scheduled", "triage"):
+        p["review"] = {"verdict": "changes", "lines": [l.strip() for l in last["reason"].splitlines() if l.strip()],
+                       "card": card, "model": ""}
+    if _is_held(k, evs):                 # sent held: queued until the owner presses Start, not a problem
+        return put("queued", "building", HELD_WORDS)
+    if st == "blocked" or (st == "triage" and any(e["kind"] == "routed_to_triage" for e in evs)):
+        stop = next((e for e in reversed(evs) if e["kind"] in _LANE_STOPS), None)
+        lr = k.get("last_run") or {}
+        if stop:
+            why = stop["reason"] or stop["kind"].replace("_", " ")
+            if why.startswith(ROUND_CAP):   # our own block: say it as it is, the worker did not stop
+                return put("stopped", "stopped", why[:STOP_CAP], tier="T3")
+            return put("stopped", "stopped", f"the worker stopped: {why[:STOP_CAP]}", tier="T3")
+        if lr.get("outcome") or lr.get("status"):
+            return put("stopped", "stopped", f"the worker stopped: {(lr.get('summary') or lr.get('outcome') or 'see the ticket')[:STOP_CAP]}", tier="T3")
+        return put("queued", "building", "held until it is sent")
+    if st in ("todo", "ready", "scheduled", "triage"):
+        if last and last["kind"] == "changes_requested":
+            return put("rework", "changes asked", "the reviewer asked for changes: " + (_first_line(last["reason"]) or "see the ticket"),
+                       "waiting for the builder to pick it up again")
+        return put("queued", "building", "waiting for a free worker" + again)
+    if st == "running":
+        if last and last["kind"] == "review_requested":     # the builder's run ended in review_requested: a running card is the reviewer's run
+            return put("reviewing", "reviewing", "a reviewer is reading it")
+        if last and last["kind"] == "changes_requested":
+            return put("rework", "changes asked", "the reviewer asked for changes: " + (_first_line(last["reason"]) or "see the ticket"),
+                       "the builder is fixing them")
+        return put("building", "building")
+    if st == "review":
+        who = (k.get("assignee") or "").strip()
+        want = ix.lane_reviewer.get(card) or ctx["reviewer"]
+        wrong = want and who and who != want
+        return put("reviewing", "reviewing", f"waiting for the reviewer; it is assigned to {who}, not {want}" if wrong
+                   else "waiting for a reviewer")
+    if st == "done":
+        # approved = the card was completed straight after a review request (a reviewer's run ends in kanban_complete);
+        # a completed that follows changes_requested, or no review at all, is a build handed back without review
+        approved = bool(last and last["kind"] == "completed" and len(life) > 1 and life[-2]["kind"] == "review_requested")
+        eid = last["id"] if last else 0
+        stuck = ix.raised.get(card, {}).get(eid)           # self-review / unreviewed: raised by the reconciler
+        if stuck:
+            return put("stopped", "stopped", stuck.get("reason") or "it needs your look", tier="T3")
+        lf = ix.land_failed.get(card)
+        if approved and lf and lf.get("event") == eid:
+            return put("stopped", "stopped", "landing failed: " + str(lf.get("error") or "see the journal")[:200], tier="T3")
+        rep = ix.report(card)
+        if (ix.verify.get(card) or {}).get("landing") and (ix.verify[card].get("event") != eid):
+            rep = None                                       # a report on an earlier hand-off, not this one
+        if approved:
+            runs = ov.card_runs(ctx["board"], card) if ctx["board"] else []
+            done_run = next((r for r in reversed(runs) if r["outcome"] == "completed"), {})
+            lines = [l.strip() for l in (done_run.get("summary") or last.get("summary") or "").splitlines() if l.strip()]
+            p["review"] = {"verdict": "approve", "lines": lines, "card": card,
+                           "model": str((done_run.get("metadata") or {}).get("model") or "")}
+        if rep:
+            p.update(verify=rep, summary=rep.get("summary"), shots=_shots(ix, card))
+            if rep.get("ok") is False:
+                return put("stopped", "stopped", "checks failed" + (" on the approved commit" if approved else ""), tier="T3")
+        if approved:
+            dec = ix.decision.get(card)
+            if rep and dec and dec.get("event") == eid:     # policy has looked at the verified commit
+                reasons = list(dec.get("reasons") or [])
+                if dec.get("action") == "stop" or dec.get("tier") == "T3":
+                    return put("stopped", "stopped", *(reasons or ["policy stopped it"]), tier=dec.get("tier") or "T3")
+                return put("reviewing", "approved", *reasons, tier=dec.get("tier"))
+            return put("verifying", "approved", "approved by the reviewer; its tests run once more before it lands")
+        return put("verifying", "checking", "built, no reviewer asked yet; its tests run next")
+    return put("building", "building")
+
+
+def _retry_review(rel: str, n, card: str, rc: str, ix: Index, rep: dict) -> dict:
+    """Re-dispatch a review whose answer had no verdict line - once per build: a fresh card with its own
+    idempotency key and the same parent, so the reviewer looks at the build again (journal:
+    `factory.review_retry`). -> {"card": tid} on success, else {"errors": [..]} and the factory stops
+    the node for the owner instead of waiting silently."""
+    from . import dispatch, registry
+    plan = svc.load_plan(svc.VAULT, rel)
+    board = (plan.meta.get("board") or "").strip()
+    reviewer = (plan.meta.get("reviewer") or _plan_default("roles.reviewer", "reviewer") or "reviewer").strip()
+    if not board:
+        return {"errors": ["the plan has no board: the review cannot be re-sent"]}
+    if ix.review_retry.get(card, 0):
+        return {"errors": [f"the review for this build has already been re-sent once ({rc})"]}
+    problems = list(registry.check(reviewer, board))
+    if problems:
+        return {"errors": problems}
+    body = dispatch.review_brief(rel, n.id, verify=rep, builder=card)
+    args = ["--board", board, "create", f"Review: {n.title} (retry)", "--body-file", "-",
+            "--assignee", reviewer, "--idempotency-key", f"plangraph:{rel}:{n.id}:review-retry:{card}",
+            "--created-by", "plangraph", "--json", "--parent", card]
+    try:
+        r = dispatch._hermes(*args, input=body)
+    except subprocess.TimeoutExpired:
+        return {"errors": ["hermes kanban create timed out"]}
+    if r.returncode != 0:
+        return {"errors": [(r.stderr or r.stdout).strip()[-300:]]}
+    try:
+        data = json.loads(r.stdout)
+        tid = data.get("id") or data.get("task", {}).get("id") or data.get("task_id")
+    except json.JSONDecodeError:
+        m = re.search(r"\bt_[0-9a-f]{6,}\b", r.stdout)
+        tid = m.group(0) if m else None
+    if not tid:
+        return {"errors": [f"no task id in output: {r.stdout[:200]}"]}
+    head, grev = dispatch._repo_state(rel)
+    journal.card_dispatched(rel, n.id, tid, pack_hash=hashlib.sha256(body.encode()).hexdigest()[:16],
+                            graph_rev=grev, head=head, profile=reviewer, board=board,
+                            baseline=dispatch._baseline(body), parents=[card],
+                            role="review", reviews_card=card, by_tick=True)
+    journal.emit("factory.review_retry", rel, "factory", n.id, card=card, review_card=tid, old_card=rc,
+                 reason="the reviewer's answer had no verdict line")
+    return {"card": tid}
+
+
+ESCALATION_NOTES = {
+    "review_retry": ("## Why you are asked again\nA reviewer approved this build without running anything. An approval "
+                     "only counts when it is backed by commands you ran: run the acceptance checks and at least one "
+                     "probe of your own (show each command and its exit code), then give your VERDICT."),
+    "heavy_review": ("## Why you are asked\nYou are the senior reviewer. This build passed its checks and a first "
+                     "review, but it is higher risk (it touches widely used files or a lot of the system), so it "
+                     "needs a careful second look before it lands. Run the acceptance checks and probes of your own "
+                     "(show each command and its exit code), look for what could break elsewhere, then give your "
+                     "VERDICT."),
+}
+
+
+def _escalate_review(rel: str, n, card: str, rc: str, rep: dict, step: str, meta: dict) -> dict:
+    """Ask the next step of the ladder instead of the owner: one fresh review card for this
+    build, to the same reviewer (`review_retry`) or the plan's `reviewer_heavy:` (`heavy_review`). Its own
+    idempotency key, so Kanban never hands back the first review. -> {"card": tid} or {"errors": [..]}."""
+    from . import dispatch, registry
+    board = (meta.get("board") or "").strip()
+    who = ((meta.get("reviewer_heavy") if step == "heavy_review" else meta.get("reviewer")) or "").strip()
+    if not board or not who:
+        return {"errors": [f"the plan names no {'reviewer_heavy' if step == 'heavy_review' else 'reviewer'}"]}
+    problems = list(registry.check(who, board))
+    if problems:
+        return {"errors": problems}
+    body = dispatch.review_brief(rel, n.id, verify=rep, builder=card) + "\n\n" + ESCALATION_NOTES[step] + "\n"
+    title = f"Review: {n.title} ({'senior review' if step == 'heavy_review' else 'run the checks'})"
+    args = ["--board", board, "create", title, "--body-file", "-", "--assignee", who,
+            "--idempotency-key", f"plangraph:{rel}:{n.id}:{step}:{card}", "--created-by", "plangraph", "--json",
+            "--parent", card]
+    try:
+        r = dispatch._hermes(*args, input=body)
+    except subprocess.TimeoutExpired:
+        return {"errors": ["hermes kanban create timed out"]}
+    if r.returncode != 0:
+        return {"errors": [(r.stderr or r.stdout).strip()[-300:]]}
+    try:
+        data = json.loads(r.stdout)
+        tid = data.get("id") or data.get("task", {}).get("id") or data.get("task_id")
+    except json.JSONDecodeError:
+        m = re.search(r"\bt_[0-9a-f]{6,}\b", r.stdout)
+        tid = m.group(0) if m else None
+    if not tid or tid == rc:
+        return {"errors": [f"no new task id in output: {r.stdout[:200]}"]}
+    head, grev = dispatch._repo_state(rel)
+    journal.card_dispatched(rel, n.id, tid, pack_hash=hashlib.sha256(body.encode()).hexdigest()[:16],
+                            graph_rev=grev, head=head, profile=who, board=board, baseline=dispatch._baseline(body),
+                            parents=[card], role="review", reviews_card=card, by_tick=True, escalation=step,
+                            escalated_from=rc)
+    return {"card": tid}
+
+
+# ------------------------------------------------------------ lane reconciler --
+LANE_HANDOFFS = ("review_requested", "changes_requested", "completed")
+DEFAULT_MAX_ROUNDS = 2
+
+
+def _rebuild_generated(plan, wt: str) -> bool:
+    """Run the plan's `rebuild:` in the card worktree before the landing check, so built output (`generated:`,
+    e.g. plangraph's web_dist) matches the card's source and lands with it. Without this a card that changed
+    the web source landed a stale bundle and the next card's landing failed `test_web_dist`.
+    True when the rebuild ran clean; a failed rebuild is left for the checks to report."""
+    cmd = str(plan.meta.get("rebuild") or "").strip()
+    if not cmd or not wt or not os.path.isdir(wt):
+        return False
+    try:
+        r = subprocess.run(cmd, shell=True, cwd=wt, capture_output=True, text=True, errors="replace", timeout=600)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0
+
+
+def _tree_fingerprint(wt: str) -> dict:
+    """{id, head} of a card worktree's exact state: HEAD, every uncommitted change and every untracked file's
+    bytes. Builders leave their work uncommitted (landing commits it), so the HEAD sha alone would not name
+    what the reviewer approved. Same state, same id; an empty id when there is no worktree."""
+    if not wt or not os.path.isdir(wt):
+        return {"id": "", "head": ""}
+
+    def git(*a: str) -> str:
+        r = subprocess.run(["git", "-C", wt, *a], capture_output=True, text=True, errors="replace", timeout=60)
+        return r.stdout if r.returncode == 0 else ""
+    head = git("rev-parse", "HEAD").strip()
+    h = hashlib.sha256()
+    h.update(head.encode())
+    h.update(git("diff", "HEAD").encode())
+    for f in sorted(x for x in git("ls-files", "--others", "--exclude-standard", "-z").split("\0") if x):
+        h.update(f.encode())
+        try:
+            h.update(Path(wt, f).read_bytes())
+        except OSError:
+            pass
+    return {"id": h.hexdigest()[:16], "head": head[:12]}
+
+
+def _kanban(board: str, *args: str) -> tuple[bool, str]:
+    """One `hermes kanban` verb through dispatch (the only writer): (ok, error text)."""
+    from . import dispatch
+    try:
+        r = dispatch._hermes("--board", board, *args)
+    except Exception as e:  # noqa: BLE001 - a missing hermes or a timeout is a failed verb, not a crashed tick
+        return False, f"{type(e).__name__}: {e}"
+    return r.returncode == 0, (r.stderr or r.stdout or "").strip()[-300:]
+
+
+# --------------------------------------------------------------- stall check --
+# A builder can loop: re-reading the same files and changing nothing for hours while its Kanban heartbeat stays
+# healthy, so nothing else in the factory notices. The worktree's exact state (`_tree_fingerprint`) is the honest progress signal: a card that wrote
+# anything has a new id, so a card whose id has not moved is making no progress however busy it looks.
+STALL_MINUTES = 30   # default minutes of no worktree change after which a running builder is parked and re-sent
+STALL_LIMIT = 2      # a node that has stalled this many times is blocked for the owner instead of re-sent
+
+
+def stall_minutes() -> float:
+    """Minutes of no worktree change after which the factory parks a running builder and re-sends the task.
+    `PLANGRAPH_STALL_MINUTES` wins (a value that is not a number falls through; zero or negative turns the check
+    off), then Settings `limits.stall_minutes`, then the module default (`STALL_MINUTES`, 30)."""
+    raw = os.environ.get("PLANGRAPH_STALL_MINUTES", "").strip()
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    try:
+        from . import settings
+        return float(settings.get("limits.stall_minutes"))
+    except Exception:  # noqa: BLE001
+        return float(STALL_MINUTES)
+
+
+def _stall_check(rel: str, plan) -> list[dict]:
+    """Park a running builder whose card worktree has changed nothing for `stall_minutes()`.
+
+    The card worktree's exact state (`_tree_fingerprint`) is journaled as `card.progress` the moment it differs
+    from the last state on record, so "unchanged since" survives a factory restart - the journal is the only state
+    that crosses processes, and a card's healthy Kanban heartbeat says nothing about whether it is making progress.
+    A running card whose state has stood still past the limit is commented, stopped with `schedule` (the verb the
+    pause path uses on a running card; `block` would orphan the worker), its `card::` is cleared through ops and
+    `card.stalled` is journaled - the next tick's normal dispatch re-sends the task with a fresh card, which is
+    what breaks the loop. Once a node has stalled `STALL_LIMIT` times it is `block`ed for the owner instead, so a
+    task that keeps stalling stops burning workers and asks for a person (the round cap's move). Only cards that
+    have a worktree with a real state id are judged; a card that wrote anything resets its clock. The clock starts
+    the first time a state is seen (at or after the card's own start), so a just-dispatched card can never be
+    judged, and a card that keeps writing keeps resetting it.
+    """
+    limit = stall_minutes()
+    if limit <= 0:
+        return []
+    board = (plan.meta.get("board") or "").strip()
+    if not board:
+        return []
+    nodes = [n for n in plan.nodes.values() if not n.children and n.id != plan.root and n.kind not in HUMAN_KINDS
+             and n.f("card") and n.f("worktree").strip() and n.status not in ("done", "dropped")]
+    if not nodes:
+        return []
+    kan = ov.kanban_lookup([n.f("card") for n in nodes])
+    ix = Index(rel)
+    actions: list[dict] = []
+    now = time.time()
+    for n in nodes:
+        card = n.f("card")
+        k = kan.get(card)
+        if not isinstance(k, dict) or k.get("status") != "running":
+            continue
+        fp = _tree_fingerprint(n.f("worktree").strip())["id"]
+        if not fp:
+            continue                                       # no worktree, or not a git tree: nothing to watch
+        last = ix.progress.get(card)
+        if last and last.get("state") == fp:
+            since = float(last.get("ts") or 0)             # the state has stood still since we last saw it
+        else:                                              # the state moved (or we first look): start the clock now
+            since = now
+            journal.emit("card.progress", rel, "factory", n.id, card=card, state=fp, ts=since)
+        minutes = max(0.0, (now - since) / 60.0)
+        if minutes < limit:
+            continue
+        this_stall = ix.stalls.get(n.id, 0) + 1
+        if this_stall >= STALL_LIMIT:
+            actions.append(_stall_block(rel, n, card, board, minutes, fp, this_stall - 1))
+        else:
+            actions.append(_stall_park(rel, n, card, board, minutes, fp))
+    return actions
+
+
+def _stall_park(rel: str, n, card: str, board: str, minutes: float, state: str) -> dict:
+    """Park a stalled card and clear its `card::` so the next tick sends the task again with a fresh card."""
+    mins = int(minutes)
+    _kanban(board, "comment", card, f"NO PROGRESS: this card's worktree has not changed in {mins} minutes. A "
+            "builder re-reading files in a loop leaves the worktree exactly as it found it, so the factory is "
+            "stopping this card and sending the task to a fresh builder.", "--author", "plangraph")
+    ok, err = _kanban(board, "schedule", card, f"no progress for {mins} minutes")
+    if not ok:
+        journal.emit("card.stalled", rel, "factory", n.id, card=card, minutes=mins, state=state, blocked=False, error=err)
+        return {"node": n.id, "did": "stall park failed", "card": card, "minutes": mins, "errors": [err]}
+    try:
+        svc.apply(rel, [{"op": "set", "node": n.id, "field": "card", "value": ""}], actor="factory")
+    except Exception as e:  # noqa: BLE001 - a parked card must not keep a `card::` the plan no longer means
+        journal.emit("card.stalled", rel, "factory", n.id, card=card, minutes=mins, state=state, blocked=False,
+                     error=f"{type(e).__name__}: {e}")
+        return {"node": n.id, "did": "stall clear failed", "card": card, "minutes": mins, "errors": [str(e)[:200]]}
+    journal.emit("card.stalled", rel, "factory", n.id, card=card, minutes=mins, state=state, blocked=False)
+    return {"node": n.id, "did": "stalled", "card": card, "minutes": mins, "blocked": False}
+
+
+def _stall_block(rel: str, n, card: str, board: str, minutes: float, state: str, prior: int) -> dict:
+    """A node that keeps stalling: stop the card for the owner instead of re-sending the task yet again."""
+    mins = int(minutes)
+    reason = (f"no progress: its worktree has not changed in {mins} minutes and the task has already been "
+              f"re-sent {prior} time(s); it needs your decision before another worker takes it")
+    _kanban(board, "comment", card, "NO PROGRESS: " + reason, "--author", "plangraph")
+    ok, err = _kanban(board, "block", "--kind", "needs_input", card, reason)
+    journal.emit("card.stalled", rel, "factory", n.id, card=card, minutes=mins, state=state, blocked=ok, reason=reason,
+                 **({} if ok else {"error": err}))
+    return {"node": n.id, "did": "stall blocked" if ok else "stall block failed", "card": card, "minutes": mins,
+            "blocked": ok, **({} if ok else {"errors": [err]})}
+
+
+def _tick_lane(rel: str, plan, mode: str) -> dict:
+    """The reconciler's pass for a `flow: lane` plan. Idempotent: every step journals what it did and checks
+    that journal (and the card's own events) before doing it again.
+
+    Per open card, by its Kanban state: `review` assigned to anyone but its card's reviewer (the light profile for
+    T0 work, else the plan's) is reassigned; a stop
+    (blocked, gave_up, triage-routed) is raised once per Kanban event; a `ready` card whose reviewer has asked for
+    changes more than `max_rounds:` times (default 2) is blocked for the owner; a `done` card that a reviewer
+    approved gets its checks re-run on the exact worktree state, a policy decision and, in auto mode, the merge
+    and `status:: done`. Every review answer is journaled as `review.answered` (the answering profile from the
+    Kanban run, the hand-off event, verdict approve | changes, the light flag) - once per event, both kinds, as a
+    side effect with no action. A `done` card nobody reviewed, or one the builder approved itself, is raised,
+    never landed. Cards made while the plan ran the old flow (their `card.dispatched` carries no `flow: lane`) are
+    never judged; the open set is listed once per distinct set as `factory.pre_switch`. Then, in auto mode,
+    ready tasks are sent. Autonomy `off` keeps to the housekeeping (reassign,
+    raise, round cap); `shadow` also verifies and decides but never lands or sends.
+    The reviewer a card was handed to is frozen in the journal at dispatch (see `Index.lane_reviewer`): editing
+    `reviewer:` or `reviewer_light:` mid-flight does not re-route cards already in flight."""
+    from . import policy
+    board = (plan.meta.get("board") or "").strip()
+    reviewer = (plan.meta.get("reviewer") or "").strip()
+    cap = policy.meta_int(plan.meta, "max_rounds", int(_plan_default("plans.max_rounds", DEFAULT_MAX_ROUNDS)))
+    actions: list[dict] = []
+    nodes = [n for n in plan.nodes.values() if not n.children and n.id != plan.root and n.kind not in HUMAN_KINDS
+             and n.f("card") and n.status not in ("done", "dropped")]
+    cards = [n.f("card") for n in nodes]
+    kan = ov.kanban_lookup(cards) if cards else {}
+    events: dict[str, list[dict]] = {}
+    for e in (ov.card_events(board, cards) if board and cards else []):
+        events.setdefault(e["card"], []).append(e)
+    ix = Index(rel)
+    _kanban_blind(rel, ix, kan, cards)
+    pre_nodes: list = []
+    for n in nodes:
+        card = n.f("card")
+        if not _is_lane_card(ix, card):
+            pre_nodes.append(n)                    # made before the switch: the lane never judges it
+            continue
+        k = kan.get(card)
+        if not isinstance(k, dict) or k.get("missing"):
+            continue
+        st, evs = k.get("status"), events.get(card, [])
+        # the reviewer this card was handed to at dispatch (its card.dispatched), else the plan's
+        want = ix.lane_reviewer.get(card) or reviewer
+        _lane_answered_changes(rel, n, card, evs, ix, board, reviewer)   # journal which reviewer asked for changes (once per event)
+        if st == "review" and want and (k.get("assignee") or "").strip() != want:
+            actions.append(_lane_reassign(rel, n, card, board, want, (k.get("assignee") or "").strip()))
+        elif st in ("blocked", "triage"):
+            actions += _lane_raise_stop(rel, n, card, evs, ix, k)
+        elif st == "ready":
+            actions += _lane_round_cap(rel, n, card, board, evs, ix, cap)
+        elif st == "done":
+            actions += _lane_done(rel, plan, n, k, evs, ix, mode, board, reviewer)
+    actions += _lane_pre_switch(rel, pre_nodes, ix)
+    actions += _lane_harvest(rel, plan)
+    if mode == "auto":
+        actions += _lane_send(rel)
+    return {"mode": mode, "paused": False, "actions": actions}
+
+
+def _lane_harvest(rel: str, plan) -> list[dict]:
+    """`finding:` comments and strangers' cards on the plan's board become inbox items, once each (see harvest.py).
+    A failure here must never stop the rest of the pass."""
+    from . import harvest
+    try:
+        return harvest.harvest(rel, plan)
+    except Exception as e:  # noqa: BLE001
+        return [{"node": None, "did": "harvest failed", "errors": [f"{type(e).__name__}: {e}"[:300]]}]
+
+
+def _lane_reassign(rel: str, n, card: str, board: str, reviewer: str, who: str) -> dict:
+    """A card in `review` sitting with the builder (it named no reviewer) or with nobody goes to its card's
+    reviewer (the light profile for T0 work, else the plan's).
+    `assign` refuses only a card a worker is running; a card in review is not running."""
+    ok, err = _kanban(board, "assign", card, reviewer)
+    if not ok:
+        return {"node": n.id, "did": "reassign failed", "card": card, "errors": [err]}
+    journal.emit("factory.reassigned", rel, "factory", n.id, card=card, from_profile=who, to=reviewer)
+    return {"node": n.id, "did": "reassigned", "card": card, "to": reviewer}
+
+
+def _lane_raise_stop(rel: str, n, card: str, evs: list[dict], ix: Index, k: dict) -> list[dict]:
+    """A blocked / gave_up / triage-routed card is the owner's: journal it once per Kanban event (the stage and
+    the pulse read it off the card). Our own round-cap block is already recorded as such."""
+    stop = next((e for e in reversed(evs) if e["kind"] in _LANE_STOPS), None)
+    if not stop or _is_held(k, evs) or stop["id"] in ix.raised.get(card, {}) or (stop["reason"] or "").startswith(ROUND_CAP):
+        return []
+    reason = stop["reason"] or stop["kind"].replace("_", " ")
+    journal.emit("factory.raised", rel, "factory", n.id, card=card, what=stop["kind"], event=stop["id"], reason=reason[:STOP_CAP])
+    ix.raised.setdefault(card, {})[stop["id"]] = {"kind": stop["kind"], "reason": reason}
+    return [{"node": n.id, "did": "raised", "card": card, "kind": stop["kind"], "reason": reason[:STOP_CAP]}]
+
+
+def _lane_round_cap(rel: str, n, card: str, board: str, evs: list[dict], ix: Index, cap: int) -> list[dict]:
+    """The reviewer has asked for changes more than `cap` times and the card is back in `ready` (a worker has not
+    claimed it): block it for the owner, once for these rounds. Never a running card (blocking would orphan its
+    worker) and never one in `review` (Kanban cannot block it; its next verdict is an approval or one more ask,
+    and the ask lands it here)."""
+    rounds = sum(1 for e in evs if e["kind"] == "changes_requested")
+    counted = rounds - min(ix.sent_back.get(card, 0), rounds)    # an owner Send back starts the count again
+    if counted <= cap or ix.capped.get(card, 0) >= rounds:
+        return []
+    now = ov.kanban_lookup([card]).get(card) or {}    # a worker may have claimed it since the pass began
+    if now.get("status") != "ready":
+        return []
+    reason = (f"{ROUND_CAP}: the reviewer has asked for changes {counted} times (the cap is {cap}); "
+              "it needs your decision before the builder tries again")
+    ok, err = _kanban(board, "block", "--kind", "needs_input", card, reason)
+    journal.emit("factory.round_cap", rel, "factory", n.id, card=card, rounds=rounds, counted=counted, cap=cap, blocked=ok,
+                 reason=reason, **({} if ok else {"error": err}))
+    ix.capped[card] = rounds
+    return [{"node": n.id, "did": "round cap", "card": card, "rounds": rounds, "cap": cap, "blocked": ok,
+             **({} if ok else {"errors": [err]})}]
+
+
+def _lane_answered_changes(rel: str, n, card: str, evs: list[dict], ix: Index, board: str, reviewer: str) -> None:
+    """Journal `review.answered` for the card's latest `changes_requested` hand-off: the goal is "journal which
+    reviewer answered" and a changes ask is an answer too (on a T0 card it is the light profile's, and those
+    rounds are what `reviewer_light:` is being tried on). The answering profile comes from the Kanban run
+    (`ov.card_runs`); the event is the changes_requested Kanban event id. Once per event (idempotent), and the
+    journal is the observable - like the approval path, this adds no action, so a tick still reports nothing.
+    A run not visible yet (no profile) is journaled by a later tick."""
+    last = next((e for e in reversed(evs) if e["kind"] == "changes_requested"), None)
+    if not last or last["id"] in ix.review_answered.get(card, ()):
+        return
+    runs = ov.card_runs(board, card) if board else []
+    chg = next((r for r in reversed(runs) if r.get("outcome") == "changes_requested"), {}) or {}
+    who = str(chg.get("profile") or "").strip()
+    if not who:
+        return                                             # the answering run is not visible yet: the next tick journals it
+    journal.emit("review.answered", rel, "factory", n.id, card=card, reviewer=who, event=last["id"],
+                 verdict="changes", light=bool(who and reviewer and who != reviewer))
+    ix.review_answered.setdefault(card, set()).add(last["id"])
+
+
+def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str, board: str, reviewer: str) -> list[dict]:
+    from . import policy, risk, verify
+    card = n.f("card")
+    life = [e for e in evs if e["kind"] in LANE_HANDOFFS]
+    last = life[-1] if life else None
+    eid = last["id"] if last else 0
+    approved = bool(last and last["kind"] == "completed" and len(life) > 1 and life[-2]["kind"] == "review_requested")
+    if eid in ix.raised.get(card, {}):
+        return []
+
+    def raise_(kind: str, why: str) -> list[dict]:
+        journal.emit("factory.raised", rel, "factory", n.id, card=card, what=kind, event=eid, reason=why)
+        return [{"node": n.id, "did": "raised", "card": card, "kind": kind, "reason": why}]
+
+    if not approved:
+        return raise_("unreviewed", "the work was handed over without a review; nothing lands until a reviewer approves it")
+    runs = ov.card_runs(board, card) if board else []
+    done_run = next((r for r in reversed(runs) if r["outcome"] == "completed"), {})
+    who = (done_run.get("profile") or k.get("assignee") or "").strip()
+    builder = (life[-2].get("implementer") or plan.meta.get("assignee") or "").strip()
+    # the reviewer this card was handed to at dispatch (the light profile for T0 work, else the plan's);
+    # a card made before its dispatch journaled a reviewer is judged by the plan's
+    expected = ix.lane_reviewer.get(card) or reviewer
+    if who and who == builder:
+        return raise_("self_review", f"{who} approved its own work; the reviewer ({expected}) has not looked at it")
+    if expected and who and who != expected:
+        return raise_("wrong_reviewer", f"approved by {who}, not this task's reviewer ({expected})")
+    if eid not in ix.review_answered.get(card, ()):
+        # journal which reviewer answered this hand-off (the light profile's T0 answers are the point of
+        # reviewer_light:), once per hand-off event
+        journal.emit("review.answered", rel, "factory", n.id, card=card, reviewer=who, event=eid,
+                     verdict="approve", light=bool(who and reviewer and who != reviewer))
+        ix.review_answered.setdefault(card, set()).add(eid)
+    if mode == "off":
+        return []
+    wt = n.f("worktree").strip()
+    fp = _tree_fingerprint(wt)
+    lf = ix.land_failed.get(card)
+    if lf and lf.get("event") == eid and lf.get("fingerprint") == fp["id"] and not _ci_base_moved(plan, lf):
+        return []                                         # landing failed on exactly this state: the owner changes it first
+    actions: list[dict] = []
+    prev = ix.verify.get(card) or {}
+    if prev.get("landing") and prev.get("event") == eid and prev.get("fingerprint") == fp["id"]:
+        rep = ix.report(card) or {}
+    else:                                                  # 1. the checks, on the state that was approved
+        if _rebuild_generated(plan, wt):
+            fp = _tree_fingerprint(wt)                     # built output is part of what lands
+        try:
+            rep = verify.run(rel, n.id, journal_result=False)
+        except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as e:
+            rep = {"ok": False, "summary": f"could not verify: {e}", "criteria": [], "manual": [],
+                   "scope": {"ok": True}, "tamper": {"ok": True}, "regression": {"ok": None}}
+        e = journal.verify_result(rel, n.id, rep["ok"], criteria=rep.get("criteria") or [],
+                                  scope_violations=(rep.get("scope") or {}).get("outside") or [],
+                                  tamper=(rep.get("tamper") or {}).get("ok") is False,
+                                  regression=(rep.get("regression") or {}).get("ok") is False,
+                                  summary=rep.get("summary"), report=rep, card=card, actor="factory", landing=True,
+                                  event=eid, fingerprint=fp["id"], head=fp["head"])
+        ix.verify[card] = e or {"report": rep, "landing": True, "event": eid, "fingerprint": fp["id"]}
+        actions.append({"node": n.id, "did": "verified", "card": card, "ok": rep["ok"], "summary": rep.get("summary")})
+    if rep.get("ok") is False:
+        return actions                                     # red on the approved state: the stage stops it for the owner
+    lines = [l.strip() for l in (done_run.get("summary") or last.get("summary") or "").splitlines() if l.strip()]
+    review = {"verdict": "approve", "lines": lines, "card": card,
+              "probes": sum(1 for l in lines if policy._COMMAND_LINE.search(l))}
+    dec = ix.decision.get(card) or {}
+    if dec.get("event") == eid and dec.get("fingerprint") == fp["id"] and dec.get("mode") == mode:
+        d = {"tier": dec.get("tier"), "action": dec.get("action"), "reasons": dec.get("reasons") or []}
+    else:                                                  # 2. policy
+        node = dict(next((x for x in svc.view(rel, overlays=False)["nodes"] if x["id"] == n.id), {"id": n.id}))
+        node["plan"] = rel
+        try:
+            node["risk"] = risk.score(rel, n.id)
+        except Exception:  # noqa: BLE001 - no risk means the policy caps the tier, never lands blind
+            node["risk"] = None
+        d = policy.decide(node, rep, review, plan.meta, record=False)
+        journal.decision_made(rel, n.id, tier=d["tier"], action=d["action"], mode=d["mode"], would=d["would"],
+                              reasons=d["reasons"], card=card, event=eid, fingerprint=fp["id"],
+                              risk=(node["risk"] or {}).get("score"), verdict="approve", actor="factory")
+        actions.append({"node": n.id, "did": "decided", "card": card, "tier": d["tier"], "action": d["action"],
+                        "would": d["would"]})
+    if mode == "auto" and d["action"] in ("land", "digest"):   # 3. merge, then status
+        actions.append(_lane_land(rel, n, card, d, rep, eid, wt))
+    return actions
+
+
+def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str) -> dict:
+    """Commit the node's files in the card worktree and merge them onto the base branch (service.commit_owned),
+    and only then write `status:: done`. A failure at either step is journaled against the exact worktree state
+    and not retried until that state changes."""
+    def fail(msg: str, **more) -> dict:
+        keep = 3000 if more.get("ci") else 300      # a CI failure's excerpt is the point: keep enough to act on
+        journal.emit("factory.land_failed", rel, "factory", n.id, card=card, event=eid,
+                     fingerprint=_tree_fingerprint(wt)["id"], error=msg[:keep], **more)
+        return {"node": n.id, "did": "land failed", "card": card, "errors": [msg[:300]], **more}
+    try:
+        commit = svc.commit_owned(rel, n.id, ci_gate=True)
+    except Exception as e:  # noqa: BLE001
+        return fail(f"{type(e).__name__}: {e}")
+    if isinstance(commit, dict) and commit.get("ci"):
+        return _ci_refused(rel, n, card, commit, fail)
+    if isinstance(commit, dict):
+        return fail(commit.get("error") or "the merge failed")
+    sha = commit if isinstance(commit, str) else None
+    try:
+        svc.apply(rel, [{"op": "status", "node": n.id, "value": "done"}], actor="factory")
+    except Exception as e:  # noqa: BLE001
+        return fail(f"merged{' as ' + sha if sha else ''}, but the plan could not be updated: {e}")
+    why = safe_word(d)
+    ev = journal.emit("factory.landed", rel, "factory", n.id, card=card, commit=sha, tier=d["tier"], why=why,
+                      summary=rep.get("summary"), verdict="approve", event=eid)
+    _memory().note_landing(ev, card)
+    _refresh_after_landing(rel)
+    return {"node": n.id, "did": "landed", "card": card, "commit": sha, "tier": d["tier"], "why": why}
+
+
+def _ci_base_moved(plan, lf: dict) -> bool:
+    """A landing the CI check refused is tried again when the integration branch has moved since (the red may have
+    been the other side's, and the merge result is new), never for the same card state on the same tip."""
+    if not lf.get("ci") or not lf.get("ci_base"):
+        return False
+    from . import cigate
+    base = svc._plan_base(plan)
+    return bool(base) and cigate.base_head(str(plan.meta.get("repo") or ""), base) not in ("", lf["ci_base"])
+
+
+def _ci_refused(rel: str, n, card: str, commit: dict, fail) -> dict:
+    """The project's CI check was red on the card merged onto the integration branch: nothing was merged. The failing
+    step and its output go onto the card as a comment (the builder's own thread, read on any later run) and into
+    `factory.land_failed`, which stops the card for the owner like any refused landing. Kanban has no verb that
+    reopens a finished card, so the hand-off gate (verify.gate) is where a builder fixes this in-session."""
+    plan = svc.load_plan(svc.VAULT, rel)
+    board = (plan.meta.get("board") or "").strip()
+    text = ("CI CHECK RED AT LANDING: nothing was merged into the integration branch.\n"
+            f"Tested: this card's branch merged onto integration {commit.get('ci_base') or '?'}.\n\n"
+            + str(commit.get("error") or "")[:3000])
+    if board and card:
+        _kanban(board, "comment", card, text, "--author", "plangraph")
+    return fail(str(commit.get("error") or "CI check red"), ci=True, ci_base=commit.get("ci_base"))
+
+
+SAFE_WORDS = {"T0": "checked", "T1": "watched"}
+
+
+def safe_word(d: dict) -> str:
+    """One plain word for why landed work was safe, for the digest line.
+
+    `checked` - its checks passed, the reviewer approved and its risk was low (the usual case);
+    `sampled` - it landed with the one-in-five audit sample on it;
+    `watched` - it landed with the digest's eye on it anyway (a middle risk score, or no risk score yet).
+    It is the digest's whole explanation, so it never grows into a sentence."""
+    d = d or {}
+    if any("audit sample" in str(r) for r in d.get("reasons") or []):
+        return "sampled"
+    return SAFE_WORDS.get(str(d.get("tier")), "watched")
+
+
+def _lane_send(rel: str) -> list[dict]:
+    """auto mode: send every ready task that has no card yet. Unlike the old flow this does not wait for the tasks
+    already in flight: Kanban's own caps pace the builders, and plan_cards holds back a task that shares code with one
+    in flight. Tasks too big for one builder are left to the pulse (needs.split_items), not reported here."""
+    from . import dispatch, registry
+    plan = svc.load_plan(svc.VAULT, rel)
+    if str(plan.meta.get("autosend", "true")).strip().lower() in ("false", "no", "0"):
+        return []
+    board, assignee = (plan.meta.get("board") or "").strip(), (plan.meta.get("assignee") or "").strip()
+    if not (board and assignee):
+        return []
+    v = svc.view(rel)
+    ready = [d["id"] for d in v["nodes"] if d["ready"] and not d["card"] and not d["children"] and d["id"] != v["root"]
+             and d["kind"] not in HUMAN_KINDS]
+    if not ready:
+        return []
+    try:
+        prev = dispatch.dispatch(rel, board, assignee, nodes=ready, dry_run=True, auto=True)
+    except registry.HermesMissing as e:
+        return [{"node": None, "did": "send refused", "errors": [str(e)]}]
+    if prev.get("refused"):
+        return [{"node": None, "did": "send refused", "errors": [e["error"] for e in prev.get("errors") or []]}]
+    out: list[dict] = [{"node": c["node"], "did": "send refused", "errors": [m["msg"] for m in c["accept_problems"]]}
+                       for c in prev.get("cards") or [] if c.get("accept_problems") and not c.get("refused")]
+    todo = [c["node"] for c in prev.get("cards") or [] if not c.get("skip") and not c.get("accept_problems")]
+    if not todo:
+        return out
+    r = dispatch.dispatch(rel, board, assignee, nodes=todo, dry_run=False, hold=False, auto=True)
+    journal.emit("factory.sent", rel, "factory", None, nodes=[c["node"] for c in r.get("created") or []],
+                 errors=r.get("errors") or [])
+    return out + [{"node": c["node"], "did": "sent", "card": c["card"]} for c in r.get("created") or []] + \
+        [{"node": e.get("node"), "did": "send failed", "errors": [e.get("error")]} for e in r.get("errors") or []]
+
+
+# ------------------------------------------------------------------ pause --
+# Stop sending: `_tick` returns before the reconciler runs, so no card is created and running work finishes.
+# Stop now (lane plans): every open card is parked with `schedule` (never `block`: a second block of the same kind
+# routes to triage), THEN its recorded workers are terminated, in this order:
+#   1. the submitter (tasks/task_runs.worker_pid, spawn fingerprint in worker_started_at): TERM, 5 s, KILL;
+#      its gateway-owned agent exits with it within ~1 s, because it watches the run's pid;
+#   2. the agent (the `worker_bound` event's pid), only if it is still alive after 2 s and its command line is
+#      `agent.managed_worker`: the same TERM/KILL. (If only `schedule` ran, the dispatcher's reaper later nulls the
+#      run's pid and the agent is orphaned for good, so the kill must follow the park straight away.)
+# A pid is signalled only when the live process fingerprint equals the recorded one. A recycled pid is left alone (the
+# worker is gone), a worker with no verified fingerprint is never signalled and is reported in `left`.
+# Resume = `unblock` of the cards Stop now parked (and only while they are still `scheduled`). Their list lives in
+# autopilot.json under `parked`.
+_STOP_LOCK_WAIT = 15.0        # seconds set_paused("now") waits for a running tick to finish
+_TERM_WAIT, _TERM_STEP, _AGENT_WAIT = 5.0, 0.5, 2.0
+_PARK_STATES = ("todo", "ready", "running")   # review/blocked/triage have no worker to stop and keep their meaning
+_AGENT_CMD = "agent.managed_worker"
+
+
+class _Proc:
+    """The only reader of /proc and the only caller of os.kill in this module; tests swap it for a fake table."""
+
+    @staticmethod
+    def _stat(pid: int) -> list[str] | None:
+        try:
+            tail = Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError, ValueError):
+            return None
+        return tail
+
+    def alive(self, pid: int) -> bool:
+        st = self._stat(pid)
+        return st is not None and st[0] != "Z"
+
+    def fingerprint(self, pid: int) -> str | None:
+        """`<boot id>:<pid 1 start>|<start ticks>`: the form Hermes records at spawn."""
+        st = self._stat(pid)
+        if st is None or len(st) < 20:
+            return None
+        boot = pid1 = ""
+        try:
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        except OSError:
+            pass
+        try:
+            pid1 = Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError):
+            pass
+        return f"{boot}:{pid1}|{st[19]}" if (boot or pid1) else f"|{st[19]}"
+
+    def cmdline(self, pid: int) -> str:
+        try:
+            return Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            return ""
+
+    def signal(self, pid: int, sig) -> None:
+        if int(pid) <= 1:
+            raise ValueError(f"refusing to signal pid {pid}")
+        os.kill(int(pid), sig)
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+_PROC = _Proc()
+
+
+def _fp_state(pid: int, recorded) -> str:
+    """match | recycled | unverified. No recorded fingerprint (legacy or failed capture) is never permission to signal."""
+    if recorded is None or str(recorded).strip() in ("", "unverified"):
+        return "unverified"
+    live = _PROC.fingerprint(pid)
+    if live is None:
+        return "recycled"
+    rec = str(recorded).strip()
+    if "|" in rec:
+        return "match" if live == rec else "recycled"
+    return "match" if live.rsplit("|", 1)[-1] == rec else "recycled"      # integer form: start ticks only
+
+
+def _worker_gone(pid: int, recorded) -> bool:
+    return not _PROC.alive(pid) or _fp_state(pid, recorded) == "recycled"
+
+
+def _card_workers(board: str, card: str) -> list[dict]:
+    """The pids of the card's running run, read BEFORE the card is parked: the submitter (run row) and the agent
+    (latest `worker_bound` event of that run). Read-only."""
+    db = ov._board_db(board)
+    if db is None:
+        return []
+    try:
+        con = ov._ro(db)
+        try:
+            run = con.execute("select id,worker_pid,worker_started_at from task_runs where task_id=? and status='running' "
+                              "order by id desc limit 1", (card,)).fetchone()
+            bound = con.execute("select payload from task_events where task_id=? and run_id=? and kind='worker_bound' "
+                                "order by id desc limit 1", (card, run[0])).fetchone() if run else None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+    out: list[dict] = []
+    if run and run[1]:
+        out.append({"role": "submitter", "pid": int(run[1]), "fp": run[2]})
+    b = ov._json_obj(bound[0]) if bound else {}
+    try:
+        apid = int(b.get("pid") or 0)
+    except (TypeError, ValueError):
+        apid = 0
+    if apid > 0 and apid not in {w["pid"] for w in out}:
+        out.append({"role": "agent", "pid": apid, "fp": b.get("started_at")})
+    return out
+
+
+def _stop_worker(w: dict) -> dict:
+    """Terminate one recorded worker if (and only if) it still is the process Hermes spawned."""
+    pid, fp, res = w["pid"], w.get("fp"), {"role": w["role"], "pid": w["pid"]}
+    if not _PROC.alive(pid):
+        return {**res, "result": "gone"}
+    state = _fp_state(pid, fp)
+    if state == "recycled":
+        return {**res, "result": "recycled"}
+    if state == "unverified":
+        return {**res, "result": "refused", "reason": "no verified fingerprint: not signalled"}
+    if w["role"] == "agent" and _AGENT_CMD not in _PROC.cmdline(pid):
+        return {**res, "result": "refused", "reason": f"not a {_AGENT_CMD} process: not signalled"}
+    try:
+        _PROC.signal(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return {**res, "result": "gone"}
+    except OSError as e:
+        return {**res, "result": "refused", "reason": f"{type(e).__name__}: {e}"}
+    for _ in range(int(_TERM_WAIT / _TERM_STEP)):
+        if _worker_gone(pid, fp):
+            return {**res, "result": "terminated"}
+        _PROC.sleep(_TERM_STEP)
+    try:
+        _PROC.signal(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError as e:
+        return {**res, "result": "refused", "reason": f"{type(e).__name__}: {e}"}
+    if _worker_gone(pid, fp):
+        return {**res, "result": "killed"}
+    return {**res, "result": "survived", "reason": "still alive after SIGKILL"}
+
+
+def _stop_workers(workers: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for w in workers:
+        if w["role"] == "agent" and out and out[0]["result"] in ("terminated", "killed"):
+            for _ in range(int(_AGENT_WAIT / _TERM_STEP)):      # it normally exits with its submitter
+                if _worker_gone(w["pid"], w.get("fp")):
+                    break
+                _PROC.sleep(_TERM_STEP)
+        out.append(_stop_worker(w))
+    return out
+
+
+def _is_left(r: dict) -> bool:
+    return r["result"] in ("refused", "survived")
+
+
+def _open_cards(plan) -> list:
+    """The plan's tasks whose card could have a worker (same selection as the reconciler)."""
+    return [n for n in plan.nodes.values() if not n.children and n.id != plan.root and n.kind not in HUMAN_KINDS
+            and n.f("card") and n.status not in ("done", "dropped")]
+
+
+def _park_and_stop(rel: str, plan) -> dict:
+    """Park every open card that is todo/ready/running with `schedule`, then stop its workers. Idempotent: a card
+    already `scheduled` is skipped; a card that comes back ready (a late send, a rework) is parked again. A failed
+    `schedule` kills nothing (a kill on a running card books a crash and respawns it). Needs the plan lock."""
+    board = (plan.meta.get("board") or "").strip()
+    nodes = _open_cards(plan)
+    kan = ov.kanban_lookup([n.f("card") for n in nodes]) if nodes else {}
+    st = _read_state()
+    parked: dict = dict(st.get(rel, {}).get("parked") or {})
+    out: dict = {"parked": [], "failed": [], "left": [], "cards": []}
+    for n in nodes:
+        card = n.f("card")
+        k = kan.get(card)
+        if not isinstance(k, dict) or k.get("missing") or k.get("status") not in _PARK_STATES:
+            continue
+        workers = _card_workers(board, card) if board else []
+        ok, err = _kanban(board, "schedule", card, "plangraph paused")
+        if not ok:
+            out["failed"].append({"card": card, "node": n.id, "error": err})
+            continue
+        results = _stop_workers(workers)
+        left = [{**r, "card": card} for r in results if _is_left(r)]
+        parked[card] = {"node": n.id, "at": time.time(), "left": left}
+        out["parked"].append(card)
+        out["left"] += left
+        out["cards"].append({"card": card, "node": n.id, "workers": results})
+    # a worker left standing earlier that has since died (or whose pid was reused) is no longer news
+    for card, rec in parked.items():
+        keep = [w for w in rec.get("left") or [] if not _worker_gone(w["pid"], _recorded_fp(w))]
+        if card not in out["parked"]:
+            rec["left"] = keep
+            out["left"] += keep
+    st.setdefault(rel, {})
+    if parked:
+        st[rel]["parked"] = parked
+    else:
+        st[rel].pop("parked", None)
+    _write_state(st)
+    if out["cards"] or out["failed"]:
+        journal.emit("factory.stopped_now", rel, "factory", cards=out["cards"], failed=out["failed"], left=out["left"])
+    return out
+
+
+def _recorded_fp(w: dict):
+    """A refused worker stays listed only while it could be the process we meant: no fingerprint means no way to tell."""
+    return w.get("fp") if w.get("fp") is not None else "unverified"
+
+
+def _stop_now(rel: str, plan, wait: float, actor: str = "web") -> dict:
+    """Stop now from the owner: take the plan's tick lock (waiting up to `wait` seconds), park and stop. If a tick
+    is still running afterwards the pause is already recorded, and the next tick (`_tick_stop_now`) does the parking."""
+    lock = _lock_file(rel)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a") as fh:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    return {"parked": [], "failed": [], "left": [], "cards": [],
+                            "deferred": "a check is still running: the next one parks the open tasks"}
+                time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        try:
+            return _park_and_stop(rel, plan)
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _tick_stop_now(rel: str, plan, mode: str) -> dict:
+    """What a tick does while the plan is stopped now: park whatever came back to todo/ready/running, nothing else."""
+    res = _park_and_stop(rel, plan)
+    actions = [{"node": c["node"], "did": "parked", "card": c["card"]} for c in res["cards"]]
+    actions += [{"node": None, "did": "park failed", "card": f["card"], "errors": [f["error"]]} for f in res["failed"]]
+    return {"mode": mode, "paused": True, "pause": "now", "actions": actions}
+
+
+def _resume_parked(rel: str, plan) -> dict:
+    """`unblock` every card Stop now parked that is still `scheduled`; a card someone already moved is just forgotten."""
+    st = _read_state()
+    parked = dict(st.get(rel, {}).get("parked") or {})
+    out: dict = {"unblocked": [], "failed": []}
+    if not parked:
+        return out
+    board = (plan.meta.get("board") or "").strip()
+    kan = ov.kanban_lookup(list(parked))
+    for card in list(parked):
+        k = kan.get(card)
+        if not isinstance(k, dict) or k.get("missing") or k.get("status") != "scheduled":
+            del parked[card]
+            continue
+        ok, err = _kanban(board, "unblock", card)
+        if ok:
+            out["unblocked"].append(card)
+            del parked[card]
+        else:
+            out["failed"].append({"card": card, "error": err})
+    if parked:
+        st[rel]["parked"] = parked
+    else:
+        st[rel].pop("parked", None)
+    _write_state(st)
+    return out
+
+
+# ------------------------------------------------------------------ tick --
+_KEEP_RE = re.compile(r"^\s*(?:[-*]\s*)?KEEP:\s*(.+?)\s*$", re.I)
+
+
+def keep_lessons(text: str) -> list[str]:
+    """The reviewer's `KEEP: <lesson>` lines (max 3): the lessons this run proved worth merging.
+    Everything the reviewer did not mark KEEP is dropped silently."""
+    return [m.group(1) for line in (text or "").splitlines() if (m := _KEEP_RE.match(line))][:3]
+
+
+SKIPPED_BUSY = "another tick is running"
+
+
+def _lock_file(rel: str) -> Path:
+    """One lock per plan, next to its journal: <journal dir>/<plan slug>.lock."""
+    return journal.journal_dir() / f"{slugify(rel)}.lock"
+
+
+class BlindKanbanError(RuntimeError):
+    """A kanban read the tick depends on came back blind for a card the factory itself made.
+
+    `overlays.kanban_lookup` swallows per-board failures into `"_errors"` and skips those
+    boards, so a broken board reads as an empty board and the pass "succeeds" with zero
+    visible cards.
+    Raising turns that shape into the runner's `factory.error` line - loud - instead of
+    another silent quiet pass."""
+
+
+def _kanban_blind(rel: str, ix: Index, kan: dict, cards: list[str]) -> None:
+    """Raise `BlindKanbanError` when the pass's kanban read is blind for work it proves exists.
+
+    Only cards the journal proves the factory made (`card.dispatched`, i.e. in
+    `ix.builder_of`) count: a card the owner set by hand has no dispatch entry, so its
+    absence may be legitimate. Board-level failures (`kan["_errors"]`) blind everything
+    on those boards and always raise."""
+    errs = kan.get("_errors") if isinstance(kan, dict) else None
+    if errs:
+        raise BlindKanbanError(
+            "kanban blind: board reads failed - "
+            + "; ".join(f"{b}: {e}" for b, e in sorted(errs.items())[:5]))
+    missing = [c for c in cards if c and c in ix.builder_of and c not in kan]
+    if missing:
+        more = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
+        raise BlindKanbanError(
+            "kanban blind: the journal says this factory made " + ", ".join(missing[:5]) + more
+            + " but the kanban lookup returned none of them - a board read failed")
+
+
+def _quiet_watchdog(rel: str) -> None:
+    """Exit with `QUIET_EXIT_CODE` when the runner loop can no longer prove the plan is checked.
+
+    Fires only when ALL hold, each read fresh from the journal on this pass: the tick is
+    runner-driven (see `_runner_driven` - the web API, the autopilot loop and one-shot
+    `factory tick`/`--once` call `factory.tick` without the runner and never exit the
+    process this way); the plan has a heartbeat (a plan that never beat has nothing to
+    go stale - `needs.py` agrees); this process has completed >=2 ticks on the plan (a
+    one-shot pass never exits); >=2 consecutive ticks since the newest beat was observed
+    (a healthy loop lands one beat per pass, so it never accumulates; a beat landing
+    between ticks resets the count); the last *completed* pass was quiet - no work (a
+    loop that is doing work stays up: its work is visible in the runner's stdout and on
+    the board); and the newest beat is older than needs.py's stale threshold. A pass
+    that raised - a blind-kanban error or anything else - did not owe a beat (the runner
+    writes the heartbeat only after a successful tick), so `_note_tick` resets the
+    streak: one plan with unreadable cards stays loud and never trips the exit."""
+    if not _runner_driven():
+        return
+    st = _QUIET.get(rel)
+    if not st:
+        return
+    from . import needs
+    hb = needs.last_heartbeat(rel)
+    if not hb:
+        st["missed"] = 0
+        return
+    ts = float(hb["ts"])
+    if ts > st["hb_seen"]:
+        st["hb_seen"], st["missed"] = ts, 0       # a beat we haven't seen: the loop can still write
+        return
+    st["missed"] += 1
+    if st["ticks"] < 2 or st["missed"] < 2 or not st["quiet"]:
+        return
+    now = time.time()
+    every = float(hb.get("every") or needs.DEFAULT_EVERY_S)
+    limit = max(needs.STALE_FLOOR_S, needs.STALE_TICKS * every)
+    if now - ts <= limit:
+        return
+    reason = (f"the loop's own heartbeat went stale: {st['missed']} ticks in a row with no new beat, "
+              f"the last beat is {int(now - ts)}s old (stale after {int(limit)}s) and the passes were "
+              f"quiet - the loop can no longer prove the plan is being checked")
+    try:
+        journal.emit("factory.quiet", rel, "factory", reason=reason)
+    except Exception:  # noqa: BLE001  a dead journal must not block the exit
+        pass
+    print(f"factory: {rel}: {reason}; exiting {QUIET_EXIT_CODE}", file=sys.stderr)
+    raise SystemExit(QUIET_EXIT_CODE)
+
+
+def _note_tick(rel: str, exc: BaseException | None, res: dict | None) -> None:
+    """One completed (non-skipped) tick: count it and mark whether the pass was audible.
+
+    A quiet pass is one that completed with no actions; a pass with actions is audible,
+    so a loop that is doing work stays up even if its journal writes die. A tick that
+    raised did not owe a beat (the runner writes the heartbeat only after a successful
+    tick), so it is not a miss: it resets the streak and is never marked quiet - one
+    plan with unreadable cards stays loud (its `factory.error` line every pass) and
+    never trips the exit or takes the other plans down. The first tick on a plan
+    baselines `hb_seen` at the newest beat already on disk, so the runner's first beat
+    after this pass is what the next tick looks for."""
+    from . import needs
+    st = _QUIET.setdefault(rel, {"ticks": 0, "missed": 0, "hb_seen": 0.0, "quiet": True})
+    if st["ticks"] == 0:
+        hb = needs.last_heartbeat(rel)
+        st["hb_seen"] = float(hb["ts"]) if hb else 0.0
+    st["ticks"] += 1
+    if exc is not None:
+        st["missed"] = 0
+        st["quiet"] = False
+    else:
+        st["quiet"] = not (res and res.get("actions"))
+
+
+# ------------------------------------------------------- code map freshness --
+# The map only ever refreshed when dispatch sent a card, so landings and owner merges
+# (which no card sends) left it stale between dispatches and relink/clash/risk ran on an old
+# picture. After each tick, start the same background refresh dispatch uses when the plan has
+# a local repo and its map is behind its base ref: the journal carries the outcome
+# (graph.refreshed / graph.refresh_failed), one refresh per repo at a time, and the tick never
+# blocks on it.
+def _refresh_map(rel: str) -> bool:
+    """Start the plan's repo code-map refresh in the background if the map is stale or missing.
+
+    Reuses dispatch's helper, which owns the switch (auto-off under the pytest harness), the
+    due-check (``overlays.graph_rev`` behind the plan's base ref), the "local repo only" check
+    and the one-refresh-per-repo guard. Never raises and never blocks the tick: any failure
+    here is swallowed - a refresh must never get in the way of the loop."""
+    try:
+        plan = svc.load_plan(svc.VAULT, rel)
+        repo = svc._repo(plan)
+        if not repo:
+            return False
+        from . import dispatch
+        return bool(dispatch.kickoff_map_refresh(rel, repo, plan))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def tick(path: str) -> dict:
+    """Move every finished build one step along, one tick per plan at a time.
+
+    The plan's lock (flock, non-blocking) covers the runner, the API and the CLI alike: a second caller gets
+    {"skipped": "another tick is running"}, journals one `factory.skipped` and does nothing else. The OS drops
+    the lock if the holder dies, so a crashed tick can never wedge the plan.
+
+    Before the pass, the quiet watchdog may end the process (`QUIET_EXIT_CODE`) - but only
+    from a tick driven by the factory runner, when the plan's own heartbeat is stale and
+    the recent passes were quiet (see `_quiet_watchdog`); API and one-shot callers never
+    exit this way.
+    """
+    rel = svc._safe_rel(path)
+    lock = _lock_file(rel)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            journal.emit("factory.skipped", rel, "factory", reason=SKIPPED_BUSY)
+            return {"skipped": SKIPPED_BUSY}
+        try:
+            _quiet_watchdog(rel)
+            try:
+                res = _tick(rel)
+            except BaseException as exc:
+                _note_tick(rel, exc, None)
+                raise
+            _note_tick(rel, None, res)
+            _refresh_map(rel)          # background map refresh after the tick: never blocks or fails it
+            return res
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _tick(path: str) -> dict:
+    """Move every finished build one step along. Idempotent; journals what it does."""
+    from . import dispatch, policy, risk, shots, verify
+    rel = svc._safe_rel(path)
+    plan = svc.load_plan(svc.VAULT, rel)
+    mode = mode_of(plan.meta)
+    st = autopilot(rel)
+    if st["paused"]:
+        if st.get("pause") == "now":
+            return _tick_stop_now(rel, plan, mode)
+        return {"mode": mode, "paused": True, "actions": []}
+    if flow_of(plan.meta) == "lane":   # opt-in per plan; the old flow below is untouched
+        out = _tick_lane(rel, plan, mode)
+        if mode != "off":              # parking a card is an action; with autonomy off the owner is driving
+            out["actions"] = out["actions"] + _stall_check(rel, plan)
+        return out
+    if mode == "off":
+        return {"mode": mode, "paused": False, "actions": [], "note": "autonomy is off for this plan"}
+    board = (plan.meta.get("board") or "").strip()
+    reviewer = (plan.meta.get("reviewer") or _plan_default("roles.reviewer", "reviewer") or "reviewer").strip()
+    actions: list[dict] = []
+    ix = Index(rel)
+    leaves = [n for n in plan.nodes.values() if not n.children and n.id != plan.root
+              and n.kind not in HUMAN_KINDS and n.status not in ("done", "dropped")
+              and (n.f("card") or ix.unread_reviews(n.id))]
+    kan = ov.kanban_lookup([n.f("card") for n in leaves if n.f("card")])
+    _kanban_blind(rel, ix, kan, [n.f("card") for n in leaves if n.f("card")])
+    view_nodes = None
+    for n in leaves:
+        card = n.f("card")
+        k = kan.get(card) or {}
+        if ix.pending_lead(card, n.id):  # the owner sent it back: nothing else moves until the lead has answered
+            actions += _owner_lead(rel, plan, n, card, ix)
+            continue
+        if k.get("status") not in FINISHED_CARD:
+            continue
+        rep = ix.report(card)
+        if rep is not None:   # a report journaled under older rules is read under today's (declared edits, generated:)
+            from . import findings as fnd
+            rep = fnd.restate(rep, fnd.globs_of(plan.meta.get("generated"), n.fl("generated")))
+        if rep is None:  # 1. checks
+            try:
+                rep = verify.run(rel, n.id, journal_result=False)
+            except (ValueError, KeyError) as e:
+                rep = {"ok": False, "summary": f"could not verify: {e}", "criteria": [], "manual": [],
+                       "scope": {"ok": True}, "tamper": {"ok": True}, "regression": {"ok": None}}
+            journal.verify_result(rel, n.id, rep["ok"], criteria=rep.get("criteria") or [],
+                                  scope_violations=(rep.get("scope") or {}).get("outside") or [],
+                                  tamper=(rep.get("tamper") or {}).get("ok") is False,
+                                  regression=(rep.get("regression") or {}).get("ok") is False,
+                                  summary=rep.get("summary"), report=rep, card=card, actor="factory",
+                                  shots=shots.png_paths(card_text(card), plan.meta.get("repo", "")))
+            actions.append({"node": n.id, "did": "verified", "ok": rep["ok"], "summary": rep.get("summary")})
+        if rep.get("ok") is False and not (ix.review_card.get(card) or {}).get("diagnose"):
+            # red: never spend a review on broken work, except one diagnose request for a repeated failure.
+            # A verify newer than the stop (a recheck) is decided again: still red goes back to the builder or
+            # stops again; green falls through to the review below.
+            d0 = ix.decision.get(card)
+            if d0 is None or float(d0.get("ts") or 0) < float((ix.verify.get(card) or {}).get("ts") or 0):
+                actions += _red(rel, plan, n, card, rep, ix, mode, board, reviewer)
+            continue
+        re_ = ix.review_for(card, n.id)   # the journal's review for this build, else one made outside the tick
+        if not re_:  # 2. independent review
+            if not board:
+                actions.append({"node": n.id, "did": "waiting", "why": "plan has no board: for review cards"})
+                continue
+            r = dispatch.dispatch_review(rel, n.id, board, assignee=reviewer, builder_card=card, dry_run=False,
+                                         hold=False, verify=rep, by_tick=True)
+            actions.append({"node": n.id, "did": "review requested", "card": (r.get("created") or {}).get("card"),
+                            "errors": r.get("errors")})
+            continue
+        rc = re_["card"]
+        v0 = ix.verdict.get(rc) or {}
+        if rc not in ix.verdict or (not v0.get("probes") and not v0.get("evidence_checked")):
+            # 3. read the verdict once the reviewer hands the card back (re-read once if the
+            # recorded verdict shows no evidence: `result` is often just the verdict line)
+            rk = ov.kanban_lookup([rc]).get(rc) or {}
+            if rk.get("status") not in FINISHED_CARD:
+                continue
+            rtxt = card_text(rc)
+            rv = with_session_probes(policy.parse_verdict(rtxt, card=rc), rc)
+            journal.emit("review.verdict", rel, "reviewer", n.id, verdict=rv["verdict"], card=rc, builds_card=card,
+                         lines=rv["lines"][:20], probes=rv["probes"], ran=rv["ran"], parsed=rv["parsed"],
+                         evidence_checked=True,
+                         fixes=rv["fixes"][:20], add_checks=rv["add_checks"],
+                         shots=shots.png_paths(rtxt, plan.meta.get("repo", "")),
+                         summary="\n".join(rv["lines"][:6])[:500])
+            # lessons the reviewer kept (KEEP: lines): collected now, merged into repo notes is a later task
+            for lesson in keep_lessons(rtxt):
+                journal.emit("lesson.proposed", rel, "reviewer", n.id, lesson=lesson, card=rc)
+            ix.verdict[rc] = {"verdict": rv["verdict"], "lines": rv["lines"], "probes": rv["probes"],
+                               "fixes": rv["fixes"], "add_checks": rv["add_checks"],
+                               "shots": shots.png_paths(rtxt, plan.meta.get("repo", "")),
+                               "ts": time.time(), "evidence_checked": True}
+            actions.append({"node": n.id, "did": "review read", "verdict": rv["verdict"]})
+            if rv["verdict"] == "unknown":
+                # no VERDICT: line: offer one retry (a fresh review card); if the retry is unreadable too,
+                # the decision below stops it for the owner - never a silent wait
+                retried = _retry_review(rel, n, card, rc, ix, rep)
+                if retried.get("card"):
+                    actions.append({"node": n.id, "did": "review re-sent", "card": retried["card"], "old_card": rc})
+                    continue
+                actions.append({"node": n.id, "did": "review unreadable",
+                                "errors": retried.get("errors") or ["no more review retries"]})
+        dec = ix.decision.get(rc)
+        # decide again when newer evidence exists: a newer verdict, or a newer verify (a recheck after a rule fix
+        # or a hand fix). Before only a newer verdict counted, so a held card could never come off by
+        # itself and most accepts were someone rerunning checks by hand.
+        if dec and float(dec.get("ts") or 0) >= max(float(ix.verdict[rc].get("ts") or 0),
+                                                     float((ix.verify.get(card) or {}).get("ts") or 0)):
+            continue
+        if dec and dec.get("action") == "escalate":
+            continue   # already handed to a stronger step: its own review card answers next
+        v = ix.verdict[rc]
+        review = {"verdict": v.get("verdict"), "lines": v.get("lines") or [], "probes": v.get("probes"), "card": rc,
+                  "fixes": v.get("fixes") or [], "add_checks": v.get("add_checks") or [],
+                  "diagnose": bool(re_.get("diagnose")),
+                  "retried": re_.get("escalation") == "review_retry",
+                  "heavy": re_.get("escalation") == "heavy_review"}
+        if view_nodes is None:
+            view_nodes = {x["id"]: x for x in svc.view(rel, overlays=False)["nodes"]}
+        node = dict(view_nodes.get(n.id) or {"id": n.id})
+        node["plan"] = rel
+        try:
+            node["risk"] = risk.score(rel, n.id)
+        except Exception:  # noqa: BLE001 - no risk means the policy caps the tier, never lands blind
+            node["risk"] = None
+        d = policy.decide(node, rep, review, plan.meta, record=False)
+        if re_.get("reviews_card") and re_.get("reviews_card") != card and d["action"] in ("land", "digest"):
+            # a review card that names a different build than the plan's card was read (that is how a hand-made
+            # review gets its fixes sent), but it is not a licence to land this card: the owner decides.
+            d = {**d, "action": "you", "would": d["action"],
+                 "reasons": list(d["reasons"]) + ["the review names a different build than this task's own ticket"]}
+        if mode == "auto" and d.get("escalate") and d["action"] == "you":
+            # every reason for this hold is one a stronger machine step can clear: ask it before the owner
+            esc = _escalate_review(rel, n, card, rc, rep, d["escalate"], plan.meta)
+            if esc.get("card"):
+                journal.decision_made(rel, n.id, tier=d["tier"], action="escalate", mode=d["mode"], would=d["would"],
+                                      reasons=d["reasons"], card=card, review_card=rc, escalate=d["escalate"],
+                                      escalated_to=esc["card"], risk=(node["risk"] or {}).get("score"),
+                                      verdict=review["verdict"], actor="factory")
+                actions.append({"node": n.id, "did": "escalated", "step": d["escalate"], "card": esc["card"]})
+                continue
+            d = {**d, "reasons": list(d["reasons"]) + [f"could not ask the {d['escalate'].replace('_', ' ')}: "
+                                                         + "; ".join(esc.get("errors") or ["unknown error"])[:160]]}
+        journal.decision_made(rel, n.id, tier=d["tier"], action=d["action"], mode=d["mode"], would=d["would"],
+                              reasons=d["reasons"], card=card, review_card=rc, risk=(node["risk"] or {}).get("score"),
+                              verdict=review["verdict"], actor="factory", **_finding_fields(d))
+        actions.append({"node": n.id, "did": "decided", "tier": d["tier"], "action": d["action"], "would": d["would"]})
+        if d["action"] in ("land", "digest"):  # 4. auto mode only (decide returns "you" otherwise)
+            actions.append(_land(rel, n.id, card, d, rep, review))
+        elif d["action"] == "rework":
+            actions += _lead_rework(rel, n.id, review)
+    if mode == "auto" and not actions:
+        actions += _send_next(rel, plan, kan)
+    actions += _stall_check(rel, plan)   # a running builder that changed nothing is parked (mode is shadow/auto here)
+    return {"mode": mode, "paused": False, "actions": actions}
+
+
+FIX_OUTPUT_LINES = 40
+
+
+def failure_output(rep: dict, limit: int = FIX_OUTPUT_LINES) -> list[str]:
+    """The most useful `limit` lines of a red report: each failing check's name and exit, then the end of its
+    output (where the error usually is), with the budget shared between the failing checks."""
+    bad = [c for c in rep.get("criteria") or [] if c.get("ok") is False]
+    rg = rep.get("regression") or {}
+    out: list[str] = []
+    per = max(3, (limit - 2 * len(bad)) // max(len(bad), 1))
+    for c in bad:
+        head = str(c.get("source_line") or c.get("cmd") or c.get("kind"))[:160]
+        out.append(f"FAILED: {head}" + (f" (exit {c['exit']})" if c.get("exit") is not None else ""))
+        tail = [ln.rstrip()[:200] for ln in str(c.get("out_tail") or "").splitlines() if ln.strip()]
+        out += ["    " + ln for ln in tail[-per:]]
+    if rg.get("ok") is False:
+        b, nw = rg.get("baseline") or {}, rg.get("now") or {}
+        out.append(f"FAILED: the test suite (`{rg.get('cmd')}`) is worse than before: baseline {b.get('passed')} pass / "
+                   f"{b.get('failed')} fail, now {nw.get('passed')} pass / {nw.get('failed')} fail")
+    if not out:
+        out.append("FAILED: " + str(rep.get("summary") or "checks failed"))
+    return out[:limit]
+
+
+def _finding_fields(d: dict, extra: str = "") -> dict:
+    """What a journaled hold says about its findings: their codes and whether a rerun alone could clear it
+    (`recheck`). A stop with an extra reason of its own (retries used up) is not offered a recheck."""
+    out: dict = {}
+    if d.get("findings"):
+        out["findings"] = [{"code": f["code"], "clearable_by": f["clearable_by"]} for f in d["findings"]]
+    if d.get("recheck") and not extra:
+        out["recheck"] = True
+    return out
+
+
+def _stop_red(rel: str, n, card: str, rep: dict, plan, extra: str = "") -> list[dict]:
+    from . import policy
+    d = policy.decide({"id": n.id, "plan": rel, "kind": n.kind, "code": n.fl("code"), "accept": n.fl("accept")},
+                      rep, None, plan.meta, record=False)
+    reasons = d["reasons"] + ([extra] if extra else [])
+    journal.decision_made(rel, n.id, tier=d["tier"], action=d["action"], mode=d["mode"], would=d["would"],
+                          reasons=reasons, card=card, actor="factory", **_finding_fields(d, extra))
+    return [{"node": n.id, "did": "stopped", "reasons": reasons[:2] if not extra else [extra] + reasons[:1]}]
+
+
+def _red(rel: str, plan, n, card: str, rep: dict, ix: Index, mode: str, board: str, reviewer: str) -> list[dict]:
+    """A red build. Failed checks only (auto mode): back to the builder with the failing output, up to `retries:`
+    times; the same failing checks twice in a row go to the reviewer once to diagnose. Tamper, scope, regression
+    and anything outside auto mode stop here as before."""
+    from . import dispatch, policy
+    if mode != "auto" or not policy.checks_only_red(rep):
+        return _stop_red(rel, n, card, rep, plan)
+    retries = policy.meta_int(plan.meta, "retries", 3)
+    streak = ix.streak(card)
+    before = ix.report(ix.checks_from[card]) if card in ix.checks_from else None
+    now = policy.failing_set(rep)
+    if retries <= 0:
+        return _stop_red(rel, n, card, rep, plan)
+    if before and policy.failing_set(before) == now:
+        if not board:
+            return _stop_red(rel, n, card, rep, plan, "the same checks failed twice and the plan has no board for a diagnose review")
+        r = dispatch.dispatch_review(rel, n.id, board, assignee=reviewer, builder_card=card, dry_run=False, hold=False,
+                                     verify=rep, by_tick=True, diagnose=["Latest attempt:"] + failure_output(rep)
+                                     + ["", "Attempt before it (the same checks failed):"] + failure_output(before))
+        return [{"node": n.id, "did": "diagnose requested", "card": (r.get("created") or {}).get("card"),
+                 "errors": r.get("errors"), "failing": list(now)}]
+    if streak >= retries:
+        return _stop_red(rel, n, card, rep, plan, f"checks still fail after {streak} automatic tries")
+    out = _rework(rel, n.id, failure_output(rep), reason_by="checks")
+    return [{**out, "failing": list(now)}]
+
+
+def add_checks(rel: str, nid: str, specs: list[str], card: str = "") -> dict | None:
+    """Append the lead's `run: <cmd>` / `screen: <check>` lines to the node's accept:: lines. A dry run first, so a
+    bad edit never touches the plan; lines already there are skipped. None when nothing was added."""
+    plan = svc.load_plan(svc.VAULT, rel)
+    have = plan.nodes[nid].fl("accept")
+    new = [x for x in specs if x not in have]
+    if not new:
+        return None
+    ops = [{"op": "set", "node": nid, "field": "accept", "value": have + new}]
+    try:
+        svc.apply(rel, ops, dry_run=True, actor="factory")
+        svc.apply(rel, ops, actor="factory")
+    except Exception as e:  # noqa: BLE001  a bad edit must not stop the fixes from going out
+        return {"node": nid, "did": "checks not added", "errors": [str(e)[:200]]}
+    journal.emit("factory.checks_added", rel, "factory", nid, card=card, checks=new)
+    return {"node": nid, "did": "checks added", "checks": new}
+
+
+def _lead_rework(rel: str, nid: str, review: dict) -> list[dict]:
+    """The lead said `changes`: its ADD-CHECK lines become accept:: lines, its numbered fixes go to a builder
+    (or, when it wrote none, its plain lines)."""
+    out: list[dict] = []
+    added = add_checks(rel, nid, review.get("add_checks") or [], card=review.get("card") or "")
+    if added:
+        out.append(added)
+    out.append(_rework(rel, nid, review.get("fixes") or review["lines"], reason_by="reviewer"))
+    return out
+
+
+PARALLEL_MAX = 8   # fallback; the live cap is Settings > Limits > Most tasks at once (limits.parallel_max)
+
+
+def _plan_default(key: str, fallback):
+    try:
+        from . import settings
+        return settings.get(key)
+    except Exception:  # noqa: BLE001
+        return fallback
+
+
+def _parallel_max() -> int:
+    try:
+        from . import settings
+        return int(settings.get("limits.parallel_max"))
+    except Exception:  # noqa: BLE001
+        return PARALLEL_MAX
+
+
+def parallel_cap(meta: dict) -> int:
+    """The plan's `parallel:` (cards of this plan that may be open at once), 1 when unset or unreadable."""
+    try:
+        return max(1, min(_parallel_max(), int(str(meta.get("parallel") or _plan_default("plans.parallel", 1)).strip())))
+    except ValueError:
+        return 1
+
+
+def _send_beside(rel: str, plan, open_nodes: list, board: str, assignee: str, kan: dict | None = None) -> list[dict]:
+    """Send one more card next to the open ones when `parallel:` allows it and a ready leaf shares no file.
+
+    Only cards a worker still holds count against `parallel:`. A card the worker has handed back (done/review)
+    and that waits on the owner's look takes no builder; counting it let two owner-held docs stop all
+    building for six hours. Its files stay busy, so nothing clashes with it."""
+    from . import dispatch
+    from .analysis import owner_held
+    kan = kan or {}
+    # a card its builder blocked (stopped and asked for help) has no worker on it either: it waits on a person
+    working = [n for n in open_nodes
+               if (kan.get(n.f("card")) or {}).get("status") not in FINISHED_CARD + ("blocked",)]
+    if len(working) >= parallel_cap(plan.meta):
+        return []
+    # a card nobody is building (blocked, handed back) does not hold its `generated:` files: they are rebuilt on
+    # landing. A blocked card naming src/payload-types.ts kept every schema card waiting 5 h. Cards
+    # still being built keep them, so two live builds never regenerate the same file at once.
+    from . import findings as fnd
+    gen = fnd.globs_of(plan.meta.get("generated"))
+
+    def held(n) -> set:
+        files = set(n.fl("code"))
+        if n in working:
+            return files
+        g = gen + fnd.globs_of(n.fl("generated"))
+        return {f for f in files if not fnd.match_generated(f, g)}
+    busy = set().union(*(held(n) for n in open_nodes))
+    exclude = {n.id for n in plan.nodes.values()
+               if owner_held(n.f("owner")) or n.f("card") or (busy & set(n.fl("code")))}
+    todo = _first_ready_builder_leaf(rel, board, assignee, exclude)
+    if not todo:
+        return []
+    r = dispatch.dispatch(rel, board, assignee, nodes=todo, dry_run=False, hold=False, auto=True)
+    journal.emit("factory.sent", rel, "factory", None, nodes=[c["node"] for c in r.get("created") or []],
+                 errors=r.get("errors") or [], beside=[n.id for n in open_nodes])
+    return [{"node": c["node"], "did": "sent", "card": c["card"]} for c in r.get("created") or []] + \
+           [{"node": e.get("node"), "did": "send failed", "errors": [e.get("error")]} for e in r.get("errors") or []]
+
+
+def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set) -> list[str]:
+    """The first ready leaf, in plan order, that the dispatch preview would actually send ([] if none)."""
+    from . import dispatch
+    ready = [x["id"] for x in svc.view(rel, overlays=False)["nodes"]
+             if x.get("ready") and not x.get("children") and x.get("eff") not in ("done", "dropped", "active", "review")
+             and not x.get("card") and x["id"] not in exclude]
+    for nid in ready:
+        try:
+            p = dispatch.dispatch(rel, board, assignee, nodes=[nid], dry_run=True, auto=True)
+        except (KeyError, ValueError):
+            continue
+        ok = [c["node"] for c in p.get("cards") or [] if not c.get("skip") and not c.get("refused") and c["node"] not in exclude]
+        if ok and not p.get("errors"):
+            return ok[:1]
+    return []
+
+
+def _send_next(rel: str, plan, kan: dict) -> list[dict]:
+    """auto mode: when nothing of this plan is with a worker or a reviewer, send the next round.
+    The owner opted the plan into auto; a round is what they'd otherwise click Send for."""
+    from . import dispatch
+    from .analysis import owner_held
+    if plan.meta.get("autosend", "true").strip().lower() in ("false", "no", "0"):
+        return []
+    board = (plan.meta.get("board") or "").strip()
+    assignee = (plan.meta.get("assignee") or "").strip()
+    if not (board and assignee):
+        return []
+    open_nodes = [n for n in plan.nodes.values() if n.f("card") and n.status not in ("done", "dropped")]
+    if open_nodes:
+        # something is in flight or waiting on the owner. `parallel: N` lets up to N cards run at once, each
+        # owning files no open card owns (so two landings never touch the same file); default 1, as before.
+        return _send_beside(rel, plan, open_nodes, board, assignee, kan)
+    prev = dispatch.dispatch(rel, board, assignee, dry_run=True, auto=True)
+    # owner:: you / me leaves are the owner's to do (plan_cards skips them); never send them from here
+    owned = {n.id for n in plan.nodes.values() if owner_held(n.f("owner"))}
+    # a leaf too big for one builder is left out (the owner is asked to split it, see needs.py); it does not stop the rest
+    too_big = {c["node"] for c in prev.get("cards") or [] if c.get("refused")}
+    todo = [c["node"] for c in prev.get("cards") or [] if not c.get("skip") and c["node"] not in owned | too_big]
+    if [e for e in prev.get("errors") or [] if e.get("node") not in too_big]:
+        return []
+    if not todo:
+        # wave 1 can be all owner-held, decision or review work while ready builder work waits behind the
+        # parallel limit or in later waves: send the first ready leaf a builder can take, one at a time,
+        # instead of sitting idle.
+        todo = _first_ready_builder_leaf(rel, board, assignee, owned | too_big)
+        if not todo:
+            journal.emit("factory.idle", rel, "factory", None,
+                         reason="nothing a builder can take: wave 1 is owner, decision or review work")
+            return []
+    r = dispatch.dispatch(rel, board, assignee, nodes=todo, dry_run=False, hold=False, auto=True)
+    journal.emit("factory.sent", rel, "factory", None, nodes=[c["node"] for c in r.get("created") or []],
+                 errors=r.get("errors") or [])
+    return [{"node": c["node"], "did": "sent", "card": c["card"]} for c in r.get("created") or []] + \
+           [{"node": e.get("node"), "did": "send failed", "errors": [e.get("error")]} for e in r.get("errors") or []]
+
+
+def _refresh_after_landing(rel: str) -> None:
+    """Re-map the plan's code right after a landing, so the next card's risk score doesn't see a stale graph
+    (a stale graph floors any hub-owning card at T2 and sends correct work to the owner; seen in practice).
+    Best effort: a failed refresh is journaled (a missing graphify too) and the stale floor stays the safety net."""
+    try:
+        r = svc.refresh_code_graph(rel)
+    except Exception as e:  # noqa: BLE001
+        r = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    if not (isinstance(r, dict) and r.get("ok")):
+        journal.emit("factory.refresh_failed", rel, "factory", None, error=str((r or {}).get("error"))[:300])
+
+
+def _land(rel: str, nid: str, card: str, d: dict, rep: dict, review: dict) -> dict:
+    """Merge the node's work, and only then write `status:: done`. When the merge fails the node stays as it was
+    (a task marked done while its branch is unmerged looks finished and is not)."""
+    try:
+        commit = svc.commit_owned(rel, nid, ci_gate=True)
+    except Exception as e:  # noqa: BLE001
+        commit = {"error": f"{type(e).__name__}: {e}"}
+    if isinstance(commit, dict):
+        msg = commit.get("error") or "the merge failed"
+        journal.emit("factory.land_failed", rel, "factory", nid, card=card, error=str(msg)[:300])
+        return {"node": nid, "did": "land failed", "card": card, "errors": [str(msg)[:300]]}
+    sha = commit if isinstance(commit, str) else None
+    svc.apply(rel, [{"op": "status", "node": nid, "value": "done"}], actor="factory")
+    ev = journal.emit("factory.landed", rel, "factory", nid, card=card, commit=sha, tier=d["tier"],
+                      summary=rep.get("summary"), verdict=review.get("verdict"))
+    _memory().note_landing(ev, card)
+    _refresh_after_landing(rel)
+    return {"node": nid, "did": "landed", "commit": sha, "tier": d["tier"]}
+
+
+def _rework(rel: str, nid: str, lines: list[str], reason_by: str, note: str = "", **journal_extra) -> dict:
+    """One new builder card for the node: the normal brief plus what the reviewer (or owner) asked for.
+    `note` is shown first (the lead's restated problem); `journal_extra` goes on the factory.rework entry."""
+    from . import dispatch, registry
+    plan = svc.load_plan(svc.VAULT, rel)
+    n = plan.nodes[nid]
+    old = n.f("card")
+    ix = Index(rel)
+    prev = ix.builder_of.get(old) or {}
+    board = (plan.meta.get("board") or prev.get("board") or "").strip()
+    assignee = (prev.get("profile") or plan.meta.get("assignee") or _plan_default("roles.builder", "builder") or "builder").strip()
+    rnd = ix.reworks.get(nid, 0) + 2   # round 1 is the first build
+    problems = registry.check(assignee, board, skills=svc.skills_for(plan, nid) or None)
+    if problems:
+        return {"node": nid, "did": "rework refused", "errors": problems}
+    wt = n.f("worktree").strip()  # workspace: worktrees:<base>: build on the same card worktree
+    brief = svc.brief(rel, nid, probe=True, ws=wt)
+    if not wt:   # a `dir:` workspace: the brief must not name the live repo: checkout as the place to edit
+        brief = dispatch.confine_brief(brief, plan.meta.get("repo", ""), plan.meta.get("workspace", "").strip())
+    ask = {"reviewer": "Reviewer asked for changes", "checks": "The checks failed"}.get(reason_by, "The owner sent this back")
+    fix = "\n".join(x if re.match(r"\d+[.)] ", x) else f"- {x}" for x in lines[:40])
+    brief += "\n## " + ask + " (round " + str(rnd) + ")\n" + (f"The problem, in one sentence: {note}\n\n" if note else "") + fix + \
+             ("\n\nRun the failing checks yourself, fix the cause, and don't weaken a check to pass." if reason_by == "checks"
+              else "\n\nFix exactly these. The earlier work is already in the working tree: build on it, don't start over.") + "\n"
+    workspace = wt or plan.meta.get("workspace", "").strip()
+    skills = svc.skills_for(plan, nid)
+    args = ["--board", board, "create", f"{n.title} (rework {rnd - 1})", "--body-file", "-", "--assignee", assignee,
+            "--idempotency-key", f"plangraph:{rel}:{nid}:build:{rnd}", "--created-by", "plangraph", "--json"]
+    if workspace:
+        args += ["--workspace", dispatch.kanban_ws(workspace)]
+    pin_model, pin_provider = dispatch.model_for(plan, nid, assignee)   # the same pin the first build carried
+    if pin_model:
+        args += ["--model", pin_model] + (["--provider", pin_provider] if pin_provider else [])
+    for s in skills:
+        args += ["--skill", s]
+    r = dispatch._hermes(*args, input=brief)
+    if r.returncode != 0:
+        return {"node": nid, "did": "rework failed", "errors": [(r.stderr or r.stdout).strip()[-300:]]}
+    try:
+        data = json.loads(r.stdout)
+        tid = data.get("id") or data.get("task", {}).get("id") or data.get("task_id")
+    except json.JSONDecodeError:
+        tid = None
+    if not tid:
+        return {"node": nid, "did": "rework failed", "errors": [f"no task id in output: {r.stdout[:200]}"]}
+    head, grev = dispatch._repo_state(rel)
+    journal.card_dispatched(rel, nid, tid, pack_hash=hashlib.sha256(brief.encode()).hexdigest()[:16], graph_rev=grev,
+                            head=head, profile=assignee, board=board, baseline=dispatch._baseline(brief), round=rnd,
+                            parents=[], held=False, skills=skills)
+    svc.apply(rel, [{"op": "set", "node": nid, "field": "card", "value": tid}], actor="factory")
+    journal.emit("factory.rework", rel, "factory", nid, old_card=old, card=tid, reason_by=reason_by, round=rnd,
+                 fixes=[x[:300] for x in lines[:40]], **journal_extra)
+    return {"node": nid, "did": "rework", "reason_by": reason_by, "card": tid, "round": rnd}
+
+
+# ---------------------------------------------------------- owner actions --
+def _checkout_of(plan, nid: str) -> str:
+    """The folder a task's work sits in (its card worktree, else the plan's workspace), '' when unknown."""
+    from . import verify
+    try:
+        return verify.owned_and_checkout(plan, nid)[1] or ""
+    except (KeyError, ValueError, OSError):
+        return ""
+
+
+def recheck(path: str, nid: str, actor: str = "web") -> dict:
+    """Run a finished task's checks again (after a rule fix, or a hand fix) and record the new result,
+    so the next tick moves it on from there. Never lands anything itself.
+
+    No model: the accept lines, the plan's `test:` suite (a red file outside the task is rerun up to 3 times on
+    the same commit and kept green when it passes, `flaky.py`) and, when the plan names one, `typecheck:`. The
+    verify.result it writes is newer than the hold, so the next tick decides the card again (phase 0)."""
+    from . import flaky, verify
+    rel = svc._safe_rel(path)
+    plan = svc.load_plan(svc.VAULT, rel)
+    n = plan.nodes.get(nid)
+    if not n or not n.f("card"):
+        raise ValueError(f"{nid} has no ticket to check")
+    ws = _checkout_of(plan, nid)
+    fp = _tree_fingerprint(ws)
+    rep = verify.run(rel, nid, journal_result=False, typecheck=True)
+    repo = str(plan.meta.get("repo") or ws)
+    known = sorted({f for f in ((rep.get("regression") or {}).get("flaky") or {}).get("failing") or []
+                    if flaky.known(repo, f)})
+    if known:
+        rep["regression"]["known_flaky"] = known
+    journal.verify_result(rel, nid, rep["ok"], criteria=rep.get("criteria") or [],
+                          scope_violations=(rep.get("scope") or {}).get("outside") or [],
+                          tamper=(rep.get("tamper") or {}).get("ok") is False,
+                          regression=(rep.get("regression") or {}).get("ok") is False,
+                          summary=rep.get("summary"), report=rep, card=n.f("card"), actor=actor, recheck=True,
+                          fingerprint=fp["id"], head=fp["head"])
+    return {"ok": rep["ok"], "summary": rep.get("summary"), "findings": rep.get("findings") or []}
+
+
+def held_for_recheck(rel: str, plan=None, ix: "Index | None" = None) -> list[dict]:
+    """The cards of an old-flow plan held only on reasons a rerun can clear: [{node, card, why}].
+
+    A hold qualifies when its newest decision is a stop/you, the newest verify report has open findings that are
+    ALL machine-clearable (`findings.machine_clearable`) and nothing else in the hold's reasons needs a person (a
+    decision journaled by tool-44 or later says so itself, `recheck: true`; an older one is read from its
+    reasons). `flow: lane` plans are not rechecked here (their reconciler decides from its own landing verify).
+    Each row carries `dec_ts`, for `recheck_held`'s bound."""
+    from . import findings as fnd, policy
+    plan = plan or svc.load_plan(svc.VAULT, rel)
+    if flow_of(plan.meta) == "lane" or mode_of(plan.meta) != "auto":
+        return []
+    ix = ix or Index(rel)
+    out = []
+    for n in plan.nodes.values():
+        card = n.f("card")
+        if n.children or n.id == plan.root or n.status in ("done", "dropped") or n.kind in HUMAN_KINDS or not card:
+            continue
+        re_ = ix.review_for(card, n.id)
+        dec = (ix.decision.get(re_["card"]) if re_ else None) or ix.decision.get(card)
+        v = ix.verify.get(card)
+        if not dec or not v or dec.get("action") not in ("you", "stop"):
+            continue
+        rep = v.get("report") if isinstance(v.get("report"), dict) else None
+        fs = (fnd.of(rep, fnd.globs_of(plan.meta.get("generated"), n.fl("generated")),
+                     fnd.declared_of(n.fl("changes_tests"))) if rep else [])
+        if "recheck" in dec:
+            ok = bool(dec["recheck"]) and fnd.machine_clearable(fs)
+        else:
+            ok = fnd.machine_clearable(fs) and policy.only_finding_reasons(dec.get("reasons") or [])
+        if ok:
+            out.append({"node": n.id, "card": card, "why": [f["code"] for f in fs], "dec_ts": float(dec.get("ts") or 0)})
+    return out
+
+
+def recheck_held(path: str, nid: str = "", actor: str = "factory", force: bool = False) -> list[dict]:
+    """Run `recheck` on every card `held_for_recheck` names (or just `nid`): once per card per new state of its
+    worktree (`fingerprint`), so a card whose rerun is still red waits for a new commit instead of looping.
+    `force` (an explicit `plangraph recheck <plan> <node>`) skips that bound. Journals what it did."""
+    rel = svc._safe_rel(path)
+    plan = svc.load_plan(svc.VAULT, rel)
+    ix = Index(rel)
+    cards = [c for c in held_for_recheck(rel, plan, ix) if not nid or c["node"] == nid]
+    out = []
+    for c in cards:
+        ws = _checkout_of(plan, c["node"])
+        fp = _tree_fingerprint(ws)
+        last = ix.verify.get(c["card"]) or {}
+        if not force and last.get("recheck") and (last.get("fingerprint") == fp["id"] if fp["id"]
+                                                  else float(last.get("ts") or 0) >= c["dec_ts"]):
+            continue                                       # already rechecked on exactly this state (no worktree: since the hold)
+        r = recheck(rel, c["node"], actor=actor)
+        journal.emit("factory.rechecked", rel, actor, c["node"], card=c["card"], ok=r["ok"], was=c["why"],
+                     findings=[f["code"] for f in r["findings"]])
+        out.append({"node": c["node"], "did": "rechecked", "card": c["card"], "ok": r["ok"], "was": c["why"],
+                    "now": [f["code"] for f in r["findings"]]})
+    return out
+
+
+_NOTE_LIMIT = 4000
+
+# The stop kinds that carry a question the owner can answer (`stop_question`): a block, a block loop Kanban
+# routed to triage, or a give-up. `crashed` stops the worker too but carries no question to answer.
+_STOP_QUESTION_KINDS = ("blocked", "routed_to_triage", "gave_up")
+
+
+def stop_question(board: str, card: str) -> dict | None:
+    """The question a stopped card is waiting on: the NEWEST block / block-loop (routed to triage) / gave-up event
+    on `ov.card_events`, as {reason, kind, at}. None when the card has no stop event (a human put it in triage,
+    say): there is nothing to answer. The web card shows it on stopped cards."""
+    for e in reversed(ov.card_events(board, [card])):
+        if e["kind"] in _STOP_QUESTION_KINDS:
+            return {"reason": e.get("reason") or "", "kind": e["kind"], "at": e.get("at")}
+    return None
+
+
+def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
+    """Owner Send back on a `flow: lane` plan: the note goes onto the task's SAME card as a comment and the card goes
+    back to its builder. No new card, no lead card, no rework.
+
+    By the card's Kanban status: `review` -> `reopen-review --reason` (the out-of-run verb; `request-changes` only
+    works inside a reviewer's run) which comments and returns it to the implementer; `blocked` (the round cap, or a
+    stop the reconciler raised) -> `unblock --reason`, then `reopen-review` if Kanban resumed it in review; `triage`
+    with a stop question on it (a stop Kanban escalated, say) -> the note as a comment `OWNER ANSWER: ...` (author
+    owner); no `hermes kanban` verb moves triage -> todo without a model, so the card stays in triage and the result
+    says `needs_promote: true` with the gap named; `triage` without a stop question (a human put it there) and
+    `done` are refused; `ready` / `running` / `scheduled` -> the note as a comment only (the builder has the card, or
+    will); a card held before it was sent is refused. Journals `factory.sent_back` (+ the usual `owner.action`
+    changes) once a verb has worked; the round cap counts from the rounds recorded there."""
+    card = plan.nodes[nid].f("card")
+    board = (plan.meta.get("board") or "").strip()
+
+    def out(did: str, ok: bool, *errs: str, **more) -> dict:
+        return {"node": nid, "did": did, "card": card or None, "ok": ok, **more, **({"errors": list(errs)} if errs else {})}
+    if not card or not board:
+        return out("send back failed", False, "this task has no ticket on a board to send back")
+    if plan.nodes[nid].status in ("done", "dropped"):
+        return out("send back failed", False, f"this task is {plan.nodes[nid].status}; undo it first")
+    k = ov.kanban_lookup([card]).get(card)
+    if not isinstance(k, dict) or k.get("missing"):
+        return out("send back failed", False, f"{card} is not visible on any board")
+    st = k.get("status")
+    evs = ov.card_events(board, [card])
+    note = (note or "").strip()[:_NOTE_LIMIT] or "(sent back with no note)"
+    if st == "blocked" and (_is_held(k, evs) or not any(e["kind"] in _LANE_STOPS for e in evs)):
+        return out("send back failed", False, "this task is held, not stopped: send it first", from_status=st)
+    if st == "triage":
+        q = stop_question(board, card)
+        if not q:
+            return out("send back failed", False, "it is waiting in triage: promote it in Kanban first",
+                       from_status=st)
+        ok, err = _kanban(board, "comment", card, f"OWNER ANSWER: {note}", "--author", "owner")
+        if not ok:
+            return out("send back failed", False, err, from_status=st)
+        rounds = sum(1 for e in evs if e["kind"] == "changes_requested")
+        journal.owner_action(rel, nid, "changes", actor="web", reason=note[:500], card=card)
+        gap = ("no `hermes kanban` verb moves a triage card to todo without a model (`specify` rewrites its title "
+               "and body with the auxiliary LLM); promote the card in Kanban, then it takes the answer")
+        journal.emit("factory.sent_back", rel, "web", nid, card=card, note=note[:500], from_status=st, rounds=rounds,
+                     did="answered", needs_promote=True, question=q)
+        return out("answered", True, gap, from_status=st, needs_promote=True, question=q)
+    if st == "done" or st not in ("review", "blocked", "ready", "running", "todo", "scheduled"):
+        why = {"done": "it is done (approved); undo it, or add a task"}
+        return out("send back failed", False, f"the card is {st}: " + why.get(st or "", "nothing to send back"), from_status=st)
+    reason_arg = f"--reason={note}"        # `=` so a note starting with a dash stays one argument
+    did, errs = "sent back", []
+    if st == "review":
+        ok, err = _kanban(board, "reopen-review", card, reason_arg)
+        errs = [] if ok else [err]
+    elif st == "blocked":
+        ok, err = _kanban(board, "unblock", card, reason_arg)
+        errs = [] if ok else [err]
+        if ok and (ov.kanban_lookup([card]).get(card) or {}).get("status") == "review":
+            ok, err = _kanban(board, "reopen-review", card)        # the note is already on the card as the unblock comment
+            errs = [] if ok else [err]
+    else:
+        did = "commented"
+        ok, err = _kanban(board, "comment", card, f"OWNER SEND-BACK: {note}", "--author", "owner")
+        errs = [] if ok else [err]
+    if not ok and (st != "blocked" or (ov.kanban_lookup([card]).get(card) or {}).get("status") == "blocked"):
+        return out("send back failed", False, *errs, from_status=st)       # nothing changed on the card: nothing to journal
+    rounds = sum(1 for e in evs if e["kind"] == "changes_requested")
+    journal.owner_action(rel, nid, "changes", actor="web", reason=note[:500], card=card)
+    journal.emit("factory.sent_back", rel, "web", nid, card=card, note=note[:500], from_status=st, rounds=rounds, did=did)
+    return out(did, ok, *errs, from_status=st)
+
+
+def send_back(path: str, nid: str, reason: str) -> dict:
+    """The owner sends finished work back with a note. With a loop running (autonomy shadow or auto) the note goes
+    to a lead card first (restate the problem, add failing checks, number the fixes); `tick` sends the fixes to
+    a builder when the lead answers. With autonomy off nobody would read the lead, so a builder gets the note."""
+    rel = svc._safe_rel(path)
+    plan = svc.load_plan(svc.VAULT, rel)
+    if nid not in plan.nodes:
+        raise KeyError(nid)
+    if flow_of(plan.meta) == "lane":     # same card, same builder: no lead card, no rework card
+        return _lane_send_back(rel, plan, nid, reason)
+    reason = (reason or "").strip()
+    journal.owner_action(rel, nid, "changes", actor="web", reason=reason[:500])
+    lines = [x.strip() for x in reason.splitlines() if x.strip()] or ["(no reason given)"]
+    board = (plan.meta.get("board") or "").strip()
+    if mode_of(plan.meta) == "off" or not board or not plan.nodes[nid].f("card"):
+        out = _rework(rel, nid, lines, reason_by="owner", owner_note=reason[:500])
+        out["ok"] = not out.get("errors")
+        return out
+    from . import dispatch
+    reviewer = (plan.meta.get("reviewer") or _plan_default("roles.reviewer", "reviewer") or "reviewer").strip()
+    r = dispatch.dispatch_review(rel, nid, board, assignee=reviewer, builder_card=plan.nodes[nid].f("card") or None,
+                                 dry_run=False, hold=False, owner_note=reason)
+    made = r.get("created")
+    errs = [] if made else [x.get("error") for x in r.get("errors") or []] or ["the lead ticket was not created"]
+    return {"node": nid, "did": "lead asked", "card": (made or {}).get("card"), "ok": bool(made), "errors": errs}
+
+
+def _owner_lead(rel: str, plan, n, card: str, ix: Index) -> list[dict]:
+    """The lead card an owner Send back created: when it is done, append its ADD-CHECK lines and send its numbered
+    fixes (or its plain lines, or the owner's own note when it wrote nothing usable) to a builder. An `approve`
+    verdict sends nothing: it records the answer (`factory.lead_approved`) and leaves the task with the owner."""
+    from . import policy, shots
+    lead = ix.pending_lead(card, n.id)
+    rc = lead["card"]
+    rk = ov.kanban_lookup([rc]).get(rc) or {}
+    if rk.get("status") not in FINISHED_CARD:
+        return []
+    note = next((str(e.get("reason") or "") for e in reversed(journal.read_entries(rel, kinds=["owner.action"]))
+                 if e.get("node") == n.id and e.get("action") == "changes"), "")
+    rtxt = card_text(rc)
+    rv = with_session_probes(policy.parse_verdict(rtxt, card=rc), rc)
+    if rc not in ix.verdict:
+        journal.emit("review.verdict", rel, "reviewer", n.id, verdict=rv["verdict"], card=rc, builds_card=card, from_owner=True,
+                     lines=rv["lines"][:20], probes=rv["probes"], ran=rv["ran"], parsed=rv["parsed"],
+                     evidence_checked=True,
+                     fixes=rv["fixes"][:20], add_checks=rv["add_checks"], problem=rv["problem"],
+                     shots=shots.png_paths(rtxt, plan.meta.get("repo", "")), summary="\n".join(rv["lines"][:6])[:500])
+        ix.verdict[rc] = {"verdict": rv["verdict"], "shots": shots.png_paths(rtxt, plan.meta.get("repo", ""))}
+    out: list[dict] = [{"node": n.id, "did": "lead read", "verdict": rv["verdict"], "problem": rv["problem"]}]
+    if rv["verdict"] == "approve":
+        # The lead read the owner's note and approved it: there is nothing to fix, so no builder card is made and
+        # the work goes back to the owner to accept (or to send back again). Nothing is installed from it either:
+        # `parse_verdict` keeps ADD-CHECK lines for a `changes` verdict only, and accepting does not re-verify, so a
+        # check this build was never run against would be decoration.
+        journal.emit("factory.lead_approved", rel, "factory", n.id, card=card, lead_card=rc, lines=rv["lines"][:20],
+                     problem=rv["problem"], add_checks=rv["add_checks"], owner_note=note[:500],
+                     summary="\n".join(rv["lines"][:6])[:500])
+        out.append({"node": n.id, "did": "lead approved", "lead_card": rc})
+        return out
+    if card in ix.rework_cards and (ov.kanban_lookup([card]).get(card) or {}).get("status") not in FINISHED_CARD:
+        # A rework from an earlier lead is still with a builder. Reading the lead's answer is fine (nothing is
+        # dropped), but a second rework card on top of it would be a duplicate of the same work: the lead stays
+        # pending and the next tick sends its fixes once this card is finished.
+        out.append({"node": n.id, "did": "lead held", "card": rc,
+                    "why": "the previous rework is still running"})
+        return out
+    added = add_checks(rel, n.id, rv["add_checks"], card=rc)
+    if added:
+        out.append(added)
+    fixes = rv["fixes"] or (rv["lines"] if rv["verdict"] == "changes" else []) or [x.strip() for x in note.splitlines() if x.strip()]
+    rw = _rework(rel, n.id, fixes, reason_by="owner", note=rv["problem"], owner_note=note[:500],
+                 lead_restated=rv["problem"], lead_card=rc)
+    return out + [rw]
+
+
+def digest(path: str, since: float | None = None) -> dict:
+    rel = svc._safe_rel(path)
+    plan = svc.load_plan(svc.VAULT, rel)
+    undone = {}
+    items = []
+    for e in journal.read_entries(rel):
+        k = journal.kind_of(e)
+        if k == "factory.undone":
+            undone[(e.get("node"), e.get("commit"))] = True
+        elif k == "factory.landed" or (k == "owner.action" and e.get("action") == "accept"):
+            if since and float(e.get("ts") or 0) < since:
+                continue
+            nid = e.get("node")
+            items.append({"node": nid, "title": plan.nodes[nid].title if nid in plan.nodes else nid,
+                          "commit": e.get("commit"), "tier": e.get("tier"), "why": e.get("why"),
+                          "summary": e.get("summary") or ("you accepted it" if k == "owner.action" else None),
+                          "verdict": e.get("verdict"), "at": e.get("time"), "by": "factory" if k == "factory.landed" else "you",
+                          "who": journal.who_label(e.get("actor"))})
+    for it in items:
+        it["undone"] = bool(undone.get((it["node"], it["commit"])))
+        it["can_undo"] = not it["undone"]      # a hand-accept that committed nothing can still be reopened
+    items.reverse()
+    return {"items": items[:50], "since": _iso(since)}
+
+
+def _undo_checkout(plan, nid: str) -> str | None:
+    """Where a landed commit can be reverted: the checkout the workers' work landed in. A `worktrees:<base>` plan
+    lands on its base branch, so that is the worktree (or the repo) with `base` checked out; otherwise the plan's
+    `workspace:` worktree, else its `repo:`. The same answer commit_owned and verify use (verify.owned_and_checkout)."""
+    from .verify import owned_and_checkout
+    repo = svc._repo(plan)
+    ws = str(plan.meta.get("workspace") or "").strip()
+    if repo and ws.startswith("worktrees:"):
+        base = ws[len("worktrees:"):].strip()
+        if base:
+            return svc._worktree_path_of_branch(repo, base) or repo
+    _, where = owned_and_checkout(plan, nid)
+    return where or repo
+
+
+def undo(path: str, nid: str) -> dict:
+    """Revert the commit that landed this node (git revert, never reset) in the checkout it landed in, reopen it
+    and clear its card. When there is nothing to revert (not on this branch, already gone, no checkout) the task
+    is reopened anyway and `note` says why in plain words; the owner never sees a raw git error for those."""
+    rel = svc._safe_rel(path)
+    plan = svc.load_plan(svc.VAULT, rel)
+    if nid not in plan.nodes:
+        raise KeyError(nid)
+    ix = Index(rel)
+    land = ix.landed.get(nid)
+    if not land or ix.undone.get(nid, 0) >= float(land.get("ts") or 0):
+        # a hand-accept that committed nothing (the task owned no changed files) is in the digest with an Undo too:
+        # there is no commit to revert, so undoing it just reopens the task
+        acc = [e for e in journal.read_entries(rel) if journal.kind_of(e) == "owner.action" and e.get("action") == "accept" and e.get("node") == nid]
+        last = acc[-1] if acc else None
+        if not last or ix.undone.get(nid, 0) >= float(last.get("ts") or 0) or plan.nodes[nid].status != "done":
+            raise ValueError("nothing landed for this task to undo")
+        svc.apply(rel, [{"op": "status", "node": nid, "value": "next"}], actor="web")
+        journal.emit("factory.undone", rel, "web", nid, commit=None, revert=None)
+        return {"ok": True, "commit": None, "revert": None}
+    commit = land.get("commit")
+    where = _undo_checkout(plan, nid)
+    revert, note = None, None
+    if commit and where and os.path.isdir(where):
+        git = lambda *a: subprocess.run(["git", "-C", where, *a], capture_output=True, text=True, timeout=30)  # noqa: E731
+        files = git("show", "--name-only", "--format=", commit).stdout.split()
+        if git("rev-parse", "--git-dir").returncode != 0:
+            note = "the checkout is not a git repository; reopened without a revert"
+        elif git("merge-base", "--is-ancestor", commit, "HEAD").returncode != 0:
+            note = f"commit {commit} is not on this checkout's branch; reopened without a revert"
+        elif not files:
+            note = "the landed commit changed no files; reopened without a revert"
+        else:
+            if git("status", "--porcelain", "--", *files).stdout.strip():
+                raise ValueError("those files have uncommitted changes; commit or discard them first")
+            r = git("revert", "--no-edit", commit)
+            if r.returncode == 0:
+                revert = git("rev-parse", "--short", "HEAD").stdout.strip()
+            else:
+                git("revert", "--abort")
+                if git("diff", "--quiet", f"{commit}^", "--", *files).returncode == 0:
+                    note = "the landed changes are already gone; reopened without a revert"
+                else:
+                    raise ValueError("git revert failed: " + (r.stderr or r.stdout).strip()[-300:])
+    elif commit:
+        note = "the plan's checkout is missing; reopened without a revert"
+    svc.apply(rel, [{"op": "status", "node": nid, "value": "next"},
+                    {"op": "set", "node": nid, "field": "card", "value": None}], actor="web")
+    journal.emit("factory.undone", rel, "web", nid, commit=commit, revert=revert)
+    out = {"ok": True, "commit": commit, "revert": revert}
+    return {**out, "note": note} if note else out

@@ -1,0 +1,132 @@
+/* Proposals (the design notes section 9). Violet and dashed mean "a change nobody has accepted yet", and nothing else does.
+   Colours come from the --prop* tokens in styles.css; the --pp* aliases below carry the same values as a fallback
+   so this file works whichever order the token work lands in. Imported once, from Proposals.tsx, after styles.css. */
+:root {
+  --pp: var(--prop, #b9a1ff); --pp-ink: var(--prop-ink, #c2adff); --pp-soft: var(--prop-soft, rgba(185, 161, 255, .12));
+  --pp-line: var(--prop-line, rgba(185, 161, 255, .6)); --on-pp: var(--on-prop, #150b33); --pp-ctl: var(--ctl, rgba(255, 255, 255, .4));
+}
+:root.light { --pp: var(--prop, #5b3fd0); --pp-ink: var(--prop-ink, #5236c4); --pp-soft: var(--prop-soft, rgba(91, 63, 208, .09));
+  --pp-line: var(--prop-line, rgba(91, 63, 208, .6)); --on-pp: var(--on-prop, #fff); --pp-ctl: var(--ctl, rgba(23, 23, 26, .5)) }
+/* the mint theme already uses purple for "needs you": proposals go cyan there */
+:root[data-accent='mint'] { --pp: var(--prop, #7fd6e8); --pp-ink: var(--prop-ink, #8fdcec); --pp-soft: var(--prop-soft, rgba(127, 214, 232, .12));
+  --pp-line: var(--prop-line, rgba(127, 214, 232, .6)); --on-pp: var(--on-prop, #03161a) }
+:root.light[data-accent='mint'] { --pp: var(--prop, #0f7a8f); --pp-ink: var(--prop-ink, #0f7a8f); --pp-soft: var(--prop-soft, rgba(15, 122, 143, .1));
+  --pp-line: var(--prop-line, rgba(15, 122, 143, .6)); --on-pp: var(--on-prop, #fff) }
+:root[data-accent='violet'] { --pp: var(--prop, #e6a1d9); --pp-ink: var(--prop-ink, #ecb4e1); --pp-soft: var(--prop-soft, rgba(230, 161, 217, .12)); --pp-line: var(--prop-line, rgba(230, 161, 217, .6)) }
+
+.g-proposed { color: var(--pp) }
+.g-proposed .ring { stroke-width: 1.5 }
+
+/* ---------------------------------------------------------------- the chip beside the status facts */
+.fact-chip.prop { border-color: var(--pp-line); color: var(--pp-ink); background: var(--pp-soft); border-style: dashed }
+.fact-chip.prop .glyph { color: var(--pp) }
+@media (hover: hover) { button.fact-chip.prop:hover { border-color: var(--pp); color: var(--pp-ink) } }
+
+/* ---------------------------------------------------------------- rows (list, Needs) */
+.prop-list { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--line-2); border-radius: var(--r-2); background: var(--surface); overflow: hidden }
+.prop-list > li + li { border-top: 1px solid var(--line) }
+.prop-li { list-style: none }
+/* inside the Needs lists the row is its own neutral card */
+.list > .prop-li, .ph-cards > .prop-li { border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); margin: 0 8px 6px; overflow: hidden }
+.ph-cards > .prop-li { margin: 0 0 10px; border-radius: 10px }
+.prop-row { display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: 52px; padding: 11px 10px 11px 14px; text-align: left; color: var(--text) }
+.prop-row:hover { background: var(--hover) }
+.prop-row:active { background: var(--hover) }
+.prop-row .glyph { width: 18px; height: 18px; flex: none; margin-top: 1px }
+.prop-rt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px }
+.prop-rt b { font-weight: 500; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere }
+.prop-rt small { font-size: 12.5px; line-height: 1.4; color: var(--text-3); overflow-wrap: anywhere }
+.prop-word { color: var(--pp-ink); font-weight: 600 }
+.prop-age { flex: none; min-width: 52px; margin-top: 2px; text-align: right; font: 500 12px var(--sans); color: var(--text-3); white-space: nowrap }
+.prop-chev { flex: none; color: var(--text-4); margin: 0 -2px 0 -6px; align-self: center }
+
+/* ---------------------------------------------------------------- the panel */
+.prop-desktop { display: flex; min-height: 0; min-width: 0 }
+.prop-desktop > .sheet { flex: 1; min-width: 0; border-left: 1px solid var(--pp-line) }
+.prop-drawer .prop-sheet { flex: 1; min-height: 0 }
+.prop-sheet .prop-body { padding: 4px 16px 20px }
+.prop-tag { display: inline-flex; align-items: center; gap: 6px; color: var(--pp-ink); font-weight: 600; font-size: 13px }
+.prop-tag .glyph { color: var(--pp) }
+.prop-back { padding: 2px 4px; margin-left: -4px }
+.prop-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px }
+.prop-meta { color: var(--text-3); font-size: 12.5px }
+.prop-title { margin: 6px 0 4px; font-size: 18px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere }
+.prop-h { margin: 8px 0 2px; font-size: 16px; font-weight: 600 }
+.prop-why { margin: 4px 0 10px; color: var(--text-2); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere }
+.prop-decided { margin-top: 14px }
+.prop-sec { margin-top: 16px }
+.prop-sec h3 { display: flex; align-items: baseline; gap: 7px; margin: 0 0 8px; font-size: 14.5px; font-weight: 600; color: var(--text) }
+.prop-notes { margin-top: 8px } .prop-notes > summary { cursor: pointer; color: var(--text-3); font-size: 12.5px; padding: 2px 0 } .prop-notes .prop-says { margin-top: 6px } .prop-notes li { color: var(--text-2) }
+.prop-says { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px }
+.prop-says li { position: relative; padding-left: 14px; color: var(--text); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere }
+.prop-says li::before { content: ''; position: absolute; left: 1px; top: .6em; width: 5px; height: 5px; border: 1.5px dashed var(--pp); border-radius: 50% }
+.prop-says li.first { font-weight: 600 }
+.prop-says li.gate { color: var(--text) }
+.prop-sec.impact > .prop-says { padding: 10px 12px; border: 1px dashed var(--pp-line); border-radius: var(--r-2); background: var(--pp-soft) }
+.prop-sec .prop-says li { padding-left: 15px }
+.prop-new { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface) }
+.prop-new li { display: flex; align-items: center; gap: 12px; padding: 8px 12px; min-height: 48px }
+.prop-new li + li { border-top: 1px solid var(--line) }
+.prop-new .glyph { flex: none }
+.prop-size { flex: none; min-width: 24px; padding: 1px 6px; border: 1px dashed var(--pp-line); border-radius: var(--r); color: var(--pp-ink); font: 600 12px var(--mono); text-align: center }
+
+/* buttons: Accept is the one coloured button on the screen */
+/* the actions are a footer of the sheet, outside the scrolling body, so they are never half under it */
+.prop-acts { flex: none; max-height: 62%; overflow: auto; padding: 12px 16px 16px; border-top: 1px solid var(--line-2); background: var(--side); box-shadow: 0 -8px 14px -10px rgba(0, 0, 0, .5) }
+.prop-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+.btn.prop-accept { background: var(--pp); border-color: var(--pp); color: var(--on-pp) }
+.btn.prop-accept:hover { filter: brightness(1.08); background: var(--pp); border-color: var(--pp) }
+.prop-note { margin: 8px 0 0; font-size: 13px; color: var(--text-2) }
+.prop-confirm { display: grid; gap: 10px }
+.btn.prop-risky { border-color: var(--pp); color: var(--pp-ink); background: transparent } .btn.prop-risky:hover { background: var(--pp-soft) }
+.prop-confirm.risky { padding: 12px; margin: 0 -4px; border: 1px solid var(--pp-line); border-radius: var(--r-2); background: var(--pp-soft) }
+.prop-confirm p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--text-2) }
+.prop-confirm p b { color: var(--text) }
+.prop-lbl { font-size: 13px; font-weight: 500; color: var(--text-2) }
+.prop-confirm .notes { min-height: 76px }
+.prop-diff { margin-top: 18px }
+.prop-diff > summary { cursor: pointer; color: var(--text-2); font-size: 13px; padding: 4px 0 }
+.prop-diff .diff { margin-top: 0 } .prop-diff .diff > summary { display: none }
+.prop-diff .diff pre { max-height: 320px; font-size: 12px }
+
+/* ---------------------------------------------------------------- phone: 44px taps, drawer from the bottom */
+@media (max-width: 700px) {
+  .prop-row { min-height: 56px }
+  .prop-rt b { font-size: 15.5px }
+  .prop-rt small, .prop-meta, .prop-age { font-size: 13.5px }
+  .prop-sheet .prop-body { padding: 4px 16px calc(28px + env(safe-area-inset-bottom)) }
+  .prop-title { font-size: 19px }
+  .prop-why, .prop-says li, .prop-confirm p { font-size: 15px }
+  .prop-sec h3, .prop-tag, .prop-lbl, .prop-note { font-size: 14px }
+  .prop-new li { min-height: 56px }
+  .prop-diff > summary { min-height: 44px; display: flex; align-items: center; font-size: 14.5px }
+  .prop-btns .btn { flex: 1 1 130px; min-height: 48px; font-size: 15px }
+  .prop-sheet .sh-head .tool { min-width: 44px; height: 44px }
+  .prop-back { min-height: 44px; padding: 0 10px; font-size: 15px }
+  .prop-acts { padding: 12px 16px calc(14px + env(safe-area-inset-bottom)) }
+  .prop-notes > summary { min-height: 40px; display: flex; align-items: center; font-size: 14px }
+  .prop-confirm .notes { height: auto; min-height: 96px; font-size: 16px }
+  .prop-sheet .sh-head { min-height: 52px }
+  .prop-sheet .sh-body { padding-left: 0; padding-right: 0 }
+  .prop-sheet .sh-body.prop-body { padding: 4px 16px calc(28px + env(safe-area-inset-bottom)) }
+  .ph-cards > .prop-li { margin-bottom: 8px }
+  .list > .prop-li { margin: 0 0 6px }
+}
+.prop-btns .btn.ghost { border-color: var(--line-3, var(--line-2)); color: var(--text-2) }
+
+.prop-note { margin: 0 0 10px; font-size: 13px; line-height: 1.45; color: var(--text-2) }
+.prop-note.stale { padding: 8px 10px; border-left: 3px solid var(--pp); background: var(--pp-soft); color: var(--text); border-radius: 0 var(--r) var(--r) 0 }
+.prop-sec.stale > .prop-says, .prop-sec.stale ~ .prop-sec { opacity: .6 }
+.prop-btns .btn:disabled { opacity: .45 }
+@media (max-width: 700px) { .prop-note { font-size: 14px } }
+
+.prop-age-in { display: none }
+.prop-notes > summary, .prop-diff > summary { list-style: none } .prop-notes > summary::-webkit-details-marker, .prop-diff > summary::-webkit-details-marker { display: none }
+.prop-notes > summary::before, .prop-diff > summary::before { content: '▸'; display: inline-block; width: 14px; transition: transform .12s } details[open] > summary::before { transform: rotate(90deg) }
+.prop-body { padding-bottom: 28px }
+@media (max-width: 700px) { .prop-age { display: none } .prop-age-in { display: inline } }
+
+.prop-rt b + small { margin-top: 3px }
+
+.prop-rt .nw { white-space: nowrap }
+.prop-sec.problems .prop-says { padding: 10px 12px; border: 1px solid var(--line-3, var(--line-2)); border-radius: var(--r-2); background: var(--surface) }

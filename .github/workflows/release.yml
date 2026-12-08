@@ -1,0 +1,85 @@
+name: Release
+
+# Push a tag like v0.2.0 (scripts/release.sh makes it) and this builds the sdist and wheel and
+# creates the GitHub Release (releases are GitHub only, nothing is published to PyPI). See docs/RELEASING.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The tag must match pyproject.toml
+        id: check
+        run: |
+          py="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' pyproject.toml | head -1)"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$py" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match pyproject.toml version $py"
+            exit 1
+          fi
+          echo "version=$py" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Rebuild the web UI into the package
+        # plangraph/web_dist is committed, but a release rebuilds it so the wheel always matches web/src.
+        run: bash scripts/build_web.sh
+      - run: python -m pip install build
+      - run: python -m build
+      - name: The wheel carries the UI and the example plan
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          assert any(n.startswith("plangraph/web_dist/") and n.endswith("index.html") for n in names), "web_dist missing"
+          assert "plangraph/examples/first-plan.md" in names, "example plan missing"
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+
+  github-release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${{ needs.build.outputs.version }}"
+          awk -v v="$v" '
+            $0 ~ "^## \\[" v "\\]" { f=1; next }
+            f && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            f { print }
+          ' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > notes.md
+          if [ ! -s notes.md ]; then echo "::error::no CHANGELOG section for $v"; exit 1; fi
+          cat notes.md
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md $pre

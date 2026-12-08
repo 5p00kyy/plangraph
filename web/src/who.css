@@ -1,0 +1,50 @@
+/* Who does a task: a small coloured tag (outline, lists) and a four-way selector (task sheet). Colour is never the only signal: the word is always there. */
+.who-chip { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 9px; font-size: 11.5px; font-weight: 600; line-height: 1; white-space: nowrap; flex: none; border: 1px solid transparent }
+.who-chip.w-you { background: var(--you-soft); color: var(--you-ink); border-color: color-mix(in srgb, var(--you) 35%, transparent) }
+.who-chip.w-agent { background: var(--prop-soft); color: var(--prop-ink); border-color: color-mix(in srgb, var(--prop) 35%, transparent) }
+.who-chip.w-researcher { background: color-mix(in srgb, var(--cyan) 16%, transparent); color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 40%, transparent) }
+.who-chip.w-builder { background: var(--primary-soft); color: var(--text); border-color: color-mix(in srgb, var(--primary) 40%, transparent) }
+:root.light .who-chip.w-researcher { color: #3b4a88 }
+
+.np-whos { margin: 2px 0 4px; font-size: 13px; color: var(--text-2) }
+.np-from { margin: -2px 0 0; display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--cyan) }
+.np-used { margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: var(--r-2); background: var(--surface) }
+.np-used h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: var(--text-2) }
+.np-used .np-count { margin-left: 4px; color: var(--text-3); font-weight: 500 }
+.np-used ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column }
+.np-used li { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 13px; border-top: 1px solid var(--line) } .np-used li:first-child { border-top: 0 }
+.np-used li.off .np-note-n { text-decoration: line-through; color: var(--text-4) }
+.np-note-n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.np-note-c { flex: none; font-size: 12px }
+.np-x { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); color: var(--text-3) } .np-x:hover { background: var(--hover); color: var(--text) }
+
+.who-sel { display: grid; grid-template-columns: repeat(var(--who-n, 4), minmax(0, 1fr)); gap: 4px; margin-bottom: 6px }
+.who-opt { min-height: 32px; padding: 4px 6px; border: 1px solid var(--ctl); border-radius: var(--r); color: var(--text-2); font-size: 12.5px; text-align: center; line-height: 1.2 }
+.who-opt:hover { color: var(--text); border-color: var(--line-3) }
+.who-opt.on { color: var(--text); font-weight: 600; border-color: var(--primary); background: var(--primary-soft); box-shadow: inset 0 0 0 1px var(--primary) }
+.who-hint { margin: 2px 0 8px }
+.who-ask { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; margin: 4px 0 8px }
+.who-run { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px }
+.who-err { margin: 0; font-size: 13px; color: var(--red) }
+.who-finding { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line-2); border-left: 3px solid var(--green); border-radius: var(--r-2); background: var(--surface) }
+.who-fh { margin: 0 0 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2) }
+.who-ftext { max-height: 260px; overflow: auto; font-size: 13px }
+.who-fpath { margin: 2px 0 0; word-break: break-all }
+.who-note { margin: 0 0 4px }
+.send-adv { margin: 8px 0 }
+@media (max-width: 700px) { .who-sel { grid-template-columns: repeat(var(--who-m, 2), minmax(0, 1fr)) } .who-opt { min-height: 40px } }
+.np-used-h { margin: 0 0 6px }
+
+/* the one obvious action for a task of yours, and the gentle note when the text and the owner disagree */
+.who-mine { margin: 4px 0 8px }
+.who-mismatch { margin: 0 0 8px; font-size: 13px; color: var(--text-2) }
+.who-mismatch .link { margin-left: 4px }
+.sh-status-note { margin: 0 0 6px }
+
+/* factory board: the note about tasks that are not on it, and the verb on a card waiting for you */
+.fa-off { margin: 0; padding: 6px 14px; font-size: 12.5px; color: var(--text-3); border-bottom: 1px solid var(--line) }
+.ch-verb { margin-top: 2px; font-size: 12px; font-weight: 600; color: var(--you-ink, var(--text)) }
+.ch-verb::after { content: ' \2192' }
+
+.ph-off { margin: 4px 16px 8px; font-size: 13px; color: var(--text-3) }
+.ph-verb { margin-left: 8px; font-weight: 600; color: var(--text) }

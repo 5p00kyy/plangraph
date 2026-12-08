@@ -1,0 +1,13 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>letterboxed canvas</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  /* a 16:9 picture kept in proportion, so bars fill the rest of a tall phone screen */
+  canvas { position: fixed; top: 50%; left: 0; width: 100vw; height: calc(100vw * 9 / 16); transform: translateY(-50%); }
+</style>
+<canvas id="game" width="640" height="360"></canvas>
+<script>
+  const g = document.getElementById('game').getContext('2d')
+  g.fillStyle = '#26a'; g.fillRect(0, 0, 640, 360)
+</script>

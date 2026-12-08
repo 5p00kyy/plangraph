@@ -1,0 +1,20 @@
+/* Getting started (components/GettingStarted.tsx): a plain checklist. Tokens from styles.css only. */
+.gs { max-width: 640px }
+.gs-lede { margin: 0 0 14px; color: var(--text-2); font-size: 13.5px; line-height: 1.55 }
+.gs-count { display: block; margin-top: 6px; color: var(--text); font-weight: 600; white-space: nowrap }
+.gs-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line) }
+.gs-step { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line) }
+.gs-mark { display: inline-flex; padding-top: 1px }
+.gs-mark.ok { color: var(--green) }
+.gs-mark.todo { color: var(--text-4) }
+.gs-title { margin: 0; font-size: 13.5px; font-weight: 600; line-height: 20px }
+.gs-say { margin: 2px 0 0; color: var(--text-3); font-size: 12.5px; line-height: 1.5 }
+.gs-step[data-ok='false'] .gs-say { color: var(--text-2) }
+.gs-cmd { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; padding: 6px 4px 6px 10px; background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--r) }
+.gs-cmd code { flex: 1; min-width: 0; font: 12px/1.55 var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all }
+.gs-cmd .icon-btn { flex: none }
+.gs-step .btn.sm { margin-top: 8px }
+.gs-actions { display: flex; align-items: center; gap: 8px; margin-top: 14px }
+.gs-modal { width: min(640px, 94vw) }
+@media (max-width: 700px) { .gs-actions { flex-wrap: wrap } .gs-cmd .icon-btn { width: 40px; height: 40px } }
+.gs-modal .modal-body { padding-bottom: 12px }
