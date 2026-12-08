@@ -32,6 +32,7 @@ import Envelope from './components/Envelope'
 import { Settings } from './components/Settings'
 import GettingStarted from './components/GettingStarted'
 import { shouldAutoOpen } from './getting-started'
+import { sheetAfterAnswer } from './sheet'
 import { DigestStrip, FactoryChecked, FirstRunTip, TIP_KEY, NeedsHome, WhoReady, TryIt, UndoConfirm, legacyManual, manualLines, tryUrl, unseen, wantsPhone } from './components/Home'
 import StartButton from './components/StartButton'
 import { factorySends } from './send'
@@ -52,7 +53,7 @@ const Shield = ({ s = 22 }: { s?: number }) => (
   </svg>
 )
 
-export type EditOpts = { instant?: boolean; inverse?: Op[] | ((r: ApplyResult) => Op[]) }
+export type EditOpts = { instant?: boolean; inverse?: Op[] | ((r: ApplyResult) => Op[]); closeSheet?: string }
 export interface Pending { label: string; ops: Op[]; opts: EditOpts; result: ApplyResult | null; error: string | null; busy: boolean }
 
 export default function App() {
@@ -246,6 +247,9 @@ export default function App() {
       const inv = typeof opts.inverse === 'function' ? opts.inverse(r) : opts.inverse
       toast({ kind: 'effects', title: label, effects: r.effects, diff: r.diff, undo: inv?.length ? { ops: inv, label: 'Undo: ' + label } : undefined, ix: ix ?? undefined })
       await loadPlan(path)
+      // an answered question's sheet would otherwise keep Home (with "Send N to builders") hidden behind it
+      const done = opts.closeSheet
+      if (done) setSelected((s) => sheetAfterAnswer(s, done))
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) { toast({ kind: 'warn', title: 'Changed on disk, reloaded', body: 'Someone else edited the plan. Your change was not written; try again.' }); await loadPlan(path) }
       else toast({ kind: 'error', title: 'Edit failed', body: (e as Error).message })

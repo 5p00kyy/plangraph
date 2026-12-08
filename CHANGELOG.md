@@ -6,6 +6,9 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- After you answer a decision (Decide, then Apply), its task sheet closes, so the plan's Home appears with the "Send N to builders" button. Before, the header already said "Next: send 1 task" but the sheet stayed over Home, so the button looked as if it took a minute to show up; it only appeared once you closed the sheet. Changing an answer you already gave leaves the sheet open.
+
 ### Changed
 - The reason for work that only adds tests no longer reads as if a risk score went past the line. A task at risk 37 that landed because it only added tests now says "risk 37, but tests-only work lands without Accept" instead of "risk 37 (>= 25)". Nothing about what lands or waits changed.
 
