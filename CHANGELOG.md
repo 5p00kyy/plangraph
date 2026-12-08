@@ -9,6 +9,9 @@ All notable changes to plangraph are recorded here. The format follows
 ### Changed
 - The reason for work that only adds tests no longer reads as if a risk score went past the line. A task at risk 37 that landed because it only added tests now says "risk 37, but tests-only work lands without Accept" instead of "risk 37 (>= 25)". Nothing about what lands or waits changed.
 
+### Fixed
+- The code map rebuilt after a landing is now written to the journal. Before, only a failed rebuild was recorded (as `factory.refresh_failed`), so a landing that rebuilt the map left no `graph.refreshed` entry and you could not tell from the journal whether the map was current when a later decision was made. Every rebuild now leaves one `graph.refreshed` (seconds and node count) or one `graph.refresh_failed`.
+
 ## [0.1.0] - 2026-12-08
 
 First public release.

@@ -493,27 +493,42 @@ def _journal_refresh_failed(plan_rel: str, repo: str, error: str) -> None:
     journal.emit("graph.refresh_failed", plan_rel, actor="dispatch", repo=repo, error=error)
 
 
-def _map_refresh_worker(plan_rel: str, repo: str, ref: str | None) -> None:
-    """The background refresh itself. Never raises: the outcome is a journal entry —
-    graph.refreshed with seconds and node count, or graph.refresh_failed with the error
-    (a failure, including graphify not being installed, which plangraph needs)."""
-    try:
-        res = overlays.refresh_graph(repo, ref=ref, timeout=600)
-    except Exception as e:  # noqa: BLE001
-        _journal_refresh_failed(plan_rel, repo, f"{type(e).__name__}: {e}")
-        return
+def journal_map_refresh(plan_rel: str, repo: str, res, ref: str | None = None, host: str = "",
+                        once: bool = True) -> None:
+    """Journal the outcome of ONE map refresh, whoever ran it: graph.refreshed with seconds and node count, or
+    graph.refresh_failed with the error. The background worker and the refresh right after a landing both end
+    here, so every real refresh leaves exactly one entry. `once` keeps a failure that repeats on the factory's
+    20-second asks to one entry per repo and error per process; a landing passes False (a landing is rare and its
+    refresh should always say what happened) and still marks the failure as logged, so the background kickoff
+    that may follow in the same tick does not repeat it. Never raises."""
     if not isinstance(res, dict) or not res.get("ok"):
-        _journal_refresh_failed(plan_rel, repo, (res or {}).get("error") or "refresh failed")
+        err = str((res or {}).get("error") or "refresh failed") if isinstance(res, dict) else "refresh failed"
+        if once:
+            _journal_refresh_failed(plan_rel, repo, err)
+        else:
+            _MAP_FAILED_LOGGED.add((os.path.realpath(repo), err))
+            journal.emit("graph.refresh_failed", plan_rel, actor="dispatch", repo=repo, error=err)
         return
     _MAP_FAILED_LOGGED.difference_update({k for k in _MAP_FAILED_LOGGED if k[0] == os.path.realpath(repo)})
     try:
-        g = overlays.code_graph(repo)
+        g = overlays.code_graph(repo, host)
         nodes = g.node_count if g else 0
     except Exception:  # noqa: BLE001
         nodes = 0
     journal.emit("graph.refreshed", plan_rel, actor="dispatch", repo=repo,
                  seconds=res.get("seconds"), nodes=nodes,
                  **({"base_ref": ref} if ref else {}))
+
+
+def _map_refresh_worker(plan_rel: str, repo: str, ref: str | None) -> None:
+    """The background refresh itself. Never raises: the outcome is a journal entry (`journal_map_refresh`):
+    graph.refreshed with seconds and node count, or graph.refresh_failed with the error (a failure, including
+    graphify not being installed, which plangraph needs)."""
+    try:
+        res = overlays.refresh_graph(repo, ref=ref, timeout=600)
+    except Exception as e:  # noqa: BLE001
+        res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    journal_map_refresh(plan_rel, repo, res, ref)
 
 
 def kickoff_map_refresh(plan_rel: str, repo: str, plan) -> bool:
