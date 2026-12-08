@@ -102,8 +102,12 @@ def _no_real_gateway(monkeypatch):
     about the gateway must not outlive a test. A test that wants an answering gateway fakes `_gateway_call`."""
     from plangraph import agent_config, hermes_gateway
 
-    def refuse(*a, **k):
-        raise hermes_gateway.GatewayError("no gateway in tests")
+    real = hermes_gateway.grant
+
+    def refuse(cmd=None):
+        if cmd is None:         # the default command is the real `hermes`; a test that names its own command is its own fake
+            raise hermes_gateway.GatewayError("no gateway in tests")
+        return real(cmd)
     monkeypatch.setattr(hermes_gateway, "grant", refuse)
     agent_config._CACHE.clear()
     agent_config._WAITING.clear()
