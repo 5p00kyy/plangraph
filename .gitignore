@@ -1,0 +1,11 @@
+.venv
+__pycache__/
+*.egg-info/
+node_modules
+web/dist/
+.pytest_cache/
+.worktrees/
+.worktrees/
+web/e2e/shots/
+web/e2e/.tmp/
+web/fixtures/

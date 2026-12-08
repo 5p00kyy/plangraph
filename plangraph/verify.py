@@ -1,0 +1,1718 @@
+"""Typed acceptance checks: parse a node's ``accept::`` lines into criteria.
+
+Syntax (design graph-architecture.md §3; prose stays legal)::
+
+    accept:: run: node --test tests/ship.test.js
+    accept:: test: tests/test_retro.py::test_calibration
+    accept:: file: web/dist/index.html exists
+    accept:: screen: fills-viewport @phone     # screenshot the plan's preview: file and judge measured facts (see.py)
+    accept:: you: the ship feels right to steer                          # only the owner can check this
+    accept:: ship moves at 240 units/s and never leaves the play area   # prose: a note, no machine runs it
+
+Legacy prose is lifted to ``run:`` when the line carries a real command:
+a backticked command or a line that starts with an obvious shell command,
+followed by "passes"/"pass"/"passed" (e.g. ``node --test tests/ship.test.js passes``
+or ``` `npm test` passes ```). Vague lines like "23 tests pass" stay ``manual``.
+
+``parse_accept`` / ``lift_suggestions`` are pure. ``run`` (bottom of the file) executes the
+criteria for one node and checks scope, test tampering and regression against a baseline;
+it is a pure read of the user's tree (a baseline, when it must be measured, uses a
+temporary detached ``git worktree`` that is removed again) and journals ``verify.result``.
+"""
+from __future__ import annotations
+
+import ast
+import collections
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import PurePosixPath, Path
+
+from . import findings as fnd
+
+CRITERION_KINDS = ("run", "test", "file", "screen", "you", "manual")
+MACHINE_KINDS = ("run", "test", "file", "screen")
+
+# A whole accept line whose value is still plain prose, but which carries a
+# command: ends in pass/passes/passed, and either quotes the command in
+# backticks or opens with a recognised executable.
+_PASS_TAIL_RE = re.compile(r"(?i)\b(?:passes|passed|pass)\b[ \t]*[.!]*[ \t]*$")
+_BACKTICK_RE = re.compile(r"`([^`\n]+)`")
+_TYPED_RE = re.compile(r"^(run|test|file|screen):[ \t]*(.*?)[ \t]*$", re.IGNORECASE)
+_YOU_RE = re.compile(r"^you:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE)
+_ACCEPT_PREFIX_RE = re.compile(r"(?i)^accept::[ \t]*(.*)$")
+
+# Leading executables that make "X ... passes" an obvious command line.
+_SHELL_COMMANDS = frozenset({
+    "node", "npm", "npx", "pnpm", "yarn", "bun", "deno",
+    "pytest", "py.test", "python", "python3", "pip", "pip3", "uv", "tox",
+    "black", "ruff", "mypy", "flake8", "isort",
+    "cargo", "go", "make", "just", "rake", "bundle", "rspec", "composer",
+    "dotnet", "gradle", "mvn", "mix", "swift", "cmake", "gcc", "clang",
+    "git", "docker", "bash", "sh", "zsh", "php", "perl", "ruby",
+    "jest", "vitest", "playwright", "tsc", "eslint", "prettier",
+})
+
+
+@dataclass
+class Criterion:
+    """One accept:: line resolved to an executable or manual check.
+
+    kind      run | test | file | screen | you | manual
+              (`you:` = only the owner can check it; `manual` = untyped prose, a note no machine runs, which
+              only blocks the owner-free path when the plan sets `legacy_manual: true`)
+    cmd       the exact command verify will run (run/test kinds)
+    target    test id/path (test kind), file path (file kind) or the check (screen kind, e.g. "no-bars @phone")
+    source_line the original accept:: value, exactly as it appeared in the plan
+    lifted    True when a legacy prose line was rewritten to a run: criterion
+    """
+    kind: str
+    cmd: str | None
+    target: str | None
+    source_line: str
+    lifted: bool = False
+
+
+def _clean(line: str) -> str:
+    """Trim whitespace and a tolerated leading ``accept::`` prefix."""
+    line = (line or "").strip()
+    m = _ACCEPT_PREFIX_RE.match(line)
+    if m:
+        line = m.group(1).strip()
+    return line
+
+
+def _test_target(value: str) -> str | None:
+    """`tests/x.py::test_y` -> itself; a redundant `pytest ...` prefix is stripped."""
+    v = value.strip()
+    m = re.match(r"^(?:python(?:3)?[ \t]+-m[ \t]+|py\.test|pytest)[ \t]+(.+)$", v)
+    if m:
+        v = m.group(1).strip()
+    return v or None
+
+
+def _file_target(value: str) -> str | None:
+    """`web/dist/index.html exists` -> `web/dist/index.html` (trailing `exists` is the check)."""
+    v = value.strip()
+    m = re.match(r"^(.+?)[ \t]+exists$", v, re.IGNORECASE)
+    if m:
+        v = m.group(1).strip()
+    return v or None
+
+
+def _lift_legacy(line: str) -> str | None:
+    """Return the command if a prose line is really 'X passes', else None."""
+    if not _PASS_TAIL_RE.search(line):
+        return None
+    body = _PASS_TAIL_RE.sub("", line).strip()
+    m = _BACKTICK_RE.search(body)
+    if m:
+        return m.group(1).strip() or None
+    if not body:
+        return None
+    head = body.split(None, 1)[0].rstrip(",;:")
+    if head in _SHELL_COMMANDS or head.startswith(("./", "../", "/")) \
+            or head.endswith((".sh", ".py", ".js", ".mjs")):
+        return body
+    return None
+
+
+def _parse_one(line: str, source: str) -> Criterion:
+    y = _YOU_RE.match(line)
+    if y:
+        return Criterion("you", None, y.group(1), source)
+    m = _TYPED_RE.match(line)
+    if m:
+        kind, val = m.group(1).lower(), m.group(2)
+        if kind == "run" and val:
+            return Criterion("run", val, None, source)
+        if kind == "test":
+            target = _test_target(val)
+            if target:
+                return Criterion("test", f"python -m pytest {target}", target, source)
+        if kind == "file":
+            target = _file_target(val)
+            if target:
+                return Criterion("file", None, target, source)
+        if kind == "screen" and val:
+            return Criterion("screen", None, val, source)
+    cmd = _lift_legacy(line)
+    if cmd:
+        return Criterion("run", cmd, None, source, lifted=True)
+    return Criterion("manual", None, None, source)
+
+
+def parse_accept(lines: list[str]) -> list[Criterion]:
+    """Turn a node's ``accept::`` values into typed criteria (design §3 step 1).
+
+    Empty lines are skipped; everything else always yields a Criterion
+    (unknown prose becomes ``manual``), so callers keep any 1:1 mapping
+    to non-empty source lines.
+    """
+    out: list[Criterion] = []
+    for raw in lines or []:
+        line = _clean(raw)
+        if not line:
+            continue
+        out.append(_parse_one(line, (raw or "").strip()))
+    return out
+
+
+def legacy_manual(meta: dict | None) -> bool:
+    """`legacy_manual: true` in the frontmatter keeps the old rule: every prose accept line is a check for the owner."""
+    return str((meta or {}).get("legacy_manual", "")).strip().lower() in ("true", "yes", "1")
+
+
+def lift_suggestions(lines: list[str]) -> list[dict]:
+    """Dry-run rewrite proposals for the owner (suggest.py pattern).
+
+    Only lines that are currently untyped prose yet carry a real command get
+    a suggestion; typed and genuinely manual lines are left out. Each item:
+    {line, suggested, kind}. Applying ``suggested`` in place of ``line`` makes
+    parse_accept return the same run: criterion it already infers.
+    """
+    out: list[dict] = []
+    for raw in lines or []:
+        line = _clean(raw)
+        if not line or _TYPED_RE.match(line):
+            continue
+        cmd = _lift_legacy(line)
+        if cmd:
+            out.append({"line": line, "suggested": f"run: {cmd}", "kind": "run"})
+    return out
+
+
+# ======================================================================= run ==
+DEFAULT_TIMEOUT = 180          # seconds per run:/test: criterion
+DEFAULT_TEST_TIMEOUT = 300     # seconds for the frontmatter `test:` regression command
+OUT_TAIL = 600
+
+# Artefacts that running tests leaves behind; never a scope violation.
+_IGNORED_PARTS = {"__pycache__", ".pytest_cache", "node_modules", ".mypy_cache", ".ruff_cache"}
+_TEST_DIRS = {"tests", "test", "__tests__"}
+_TEST_GLOBS = ("*test*.py", "*test*.js", "*test*.mjs", "*test*.ts", "*test*.jsx", "*test*.tsx",
+               "*.test.*", "*.spec.*")
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _sh(cmd: str, cwd: str, timeout: float) -> tuple[int | None, float, str]:
+    """Run a shell command; (exit or None on timeout, seconds, combined output)."""
+    t0 = time.monotonic()
+    env = dict(os.environ)       # the factory's systemd unit has no ~/.local/bin on PATH (pnpm lives there)
+    local = str(Path("~/.local/bin").expanduser())
+    if local not in env.get("PATH", "").split(os.pathsep):
+        env["PATH"] = (env.get("PATH") or "/usr/local/bin:/usr/bin:/bin") + os.pathsep + local
+    try:
+        p = subprocess.Popen(cmd, shell=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+    except OSError as e:
+        return 127, time.monotonic() - t0, f"could not start: {e}"
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        return p.returncode, time.monotonic() - t0, out or ""
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        out, _ = p.communicate()
+        return None, time.monotonic() - t0, (out or "") + f"\n[timed out after {timeout:g}s]"
+
+
+def _git(ws: str, *args: str, timeout: float = 30, host: str = "", checkout: str = "") -> subprocess.CompletedProcess:
+    """One quiet git command with a timeout (the checks must not hang a verify). With `host` it
+    runs on that machine over ssh — the `repo_host:` plan's checkout `checkout` names lives
+    there, and the local copy named by `repo:` is a stale mirror whose status/diff must not be
+    read — so scope and tamper see the work as it really is on the host. One ssh call per git
+    command, through overlays._remote (the one door to a remote host); otherwise local."""
+    if host:
+        from . import overlays as ov
+        script = " ".join([shlex.quote("git"), shlex.quote("-C"), shlex.quote(checkout or ws),
+                           *(shlex.quote(a) for a in args)])
+        # ssh joins the remote argv with spaces and the remote shell parses the result again:
+        # the whole script must arrive as a single quoted word, or `sh -c` receives only its
+        # first token (bare `git`) and the rest fall off as positional arguments. Quote the
+        # way service._commit_owned_remote does.
+        return ov._remote(host, ["sh", "-c", shlex.quote(script)], timeout=int(timeout))
+    return subprocess.run(["git", "-C", ws, *args], capture_output=True, text=True, errors="replace",
+                          timeout=timeout)
+
+
+def _file_text(ws: str, rel: str, host: str = "", checkout: str = "") -> str:
+    """The working-tree text of `rel`: open() locally, one `cat` over ssh on a `repo_host:`
+    plan (the bytes live in the host's working tree; the local copy is a stale mirror)."""
+    if host:
+        from . import overlays as ov
+        script = f"cd {shlex.quote(checkout or ws)} && cat -- {shlex.quote(rel)} 2>/dev/null"
+        # the whole script must be one quoted word over ssh (see _git): an unquoted
+        # `cd ... && cat ...` would run only `cd` and drop the rest as positional args.
+        r = ov._remote(host, ["sh", "-c", shlex.quote(script)], timeout=30)
+        return (r.stdout or "") if r.returncode == 0 else ""
+    try:
+        with open(os.path.join(ws, rel), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+class _RemoteReadError(RuntimeError):
+    """A `repo_host:` scope/tamper read failed over ssh: an unreachable host (ssh exit 255),
+    or the `repo:` checkout path on the host is not a git repository. It carries the ssh
+    CompletedProcess so the caller can name the reason via overlays._remote_failure. A dead
+    read must fail scope and tamper with the reason — it must never pass as 'not a git
+    repository' (the the blind spot: a read that cannot see the work silently switching
+    the check off is worse than a stale read)."""
+
+    def __init__(self, host: str, proc: subprocess.CompletedProcess, msg: str):
+        super().__init__(msg)
+        self.host = host
+        self.proc = proc
+
+
+def _read_failed(host: str, proc: subprocess.CompletedProcess, msg: str) -> None:
+    """Raise for a failed scope/tamper read: _RemoteReadError (run() fails the check with the
+    ssh reason) when the read went over ssh, a plain RuntimeError (a non-git local workspace,
+    which run() passes with a note) when it stayed local."""
+    if host:
+        raise _RemoteReadError(host, proc, msg)
+    raise RuntimeError(msg)
+
+
+def _resolve_workspace(meta: dict, workspace: str | None) -> str | None:
+    ws = (workspace or "").strip()
+    if not ws:
+        ws = (meta.get("workspace") or "").strip()
+        if not ws:
+            ws = (meta.get("repo") or "").strip()
+    if ws.startswith("worktrees:"):
+        # one worktree per card: resolved per node from `worktree::` (verify.run), never here
+        return None
+    for pre in ("dir:", "worktree:"):
+        if ws.startswith(pre):
+            ws = ws[len(pre):].strip()
+    return os.path.expanduser(ws) if ws else None
+
+
+def owned_and_checkout(plan, nid: str, workspace: str | None = None) -> tuple[list[str], str | None]:
+    """One answer for 'which files, which checkout', so verify, commit and undo cannot disagree.
+
+    `files` are this node's owned anchors (a leaf inherits `code::` from its ancestors, the way
+    analysis._anchors does); `checkout` is where those files live: the card's own `worktree::`, else the plan's
+    `workspace:` (a dir/worktree), else its `repo:`. `workspace` overrides all of those."""
+    from .analysis import _anchors
+    node = plan.nodes[nid]
+    files = [_norm_anchor(a) for a in _anchors(plan, nid)]
+    where = ((workspace or "").strip() or (node.f("worktree") or "").strip()
+             or (_resolve_workspace(plan.meta, None) or ""))
+    return files, (os.path.abspath(os.path.expanduser(where)) if where else None)
+
+
+def _checkout_on_host(meta: dict) -> str:
+    """The `repo:` value, raw: the checkout's path on the `repo_host:` machine. `service` uses
+    the same value when it commits a card's files over ssh (`_commit_owned_remote`), so verify
+    reads the checkout those commits land in."""
+    return (meta or {}).get("repo", "").strip()
+
+
+def _norm_anchor(a: str) -> str:
+    a = re.split(r"::|#", a.strip(), maxsplit=1)[0].strip()
+    while a.startswith("./"):
+        a = a[2:]
+    return a.rstrip("/")
+
+
+def _owns(anchors: list[str], path: str) -> bool:
+    return any(a and (path == a or path.startswith(a + "/")) for a in anchors)
+
+
+def _is_test_path(path: str) -> bool:
+    p = PurePosixPath(path)
+    if any(part in _TEST_DIRS for part in p.parts[:-1]):
+        return True
+    return any(fnmatch.fnmatch(p.name, g) for g in _TEST_GLOBS)
+
+
+def _status(ws: str, host: str = "", checkout: str = "") -> tuple[list[dict], str]:
+    """Porcelain entries for the whole workspace: [{x, y, path, orig, rel, orig_rel}], prefix.
+    `path`/`orig` are repo-root relative (what git wants); `rel` is relative to the workspace.
+    With `host` the status is read on the `repo_host:` machine's checkout (over ssh), not the
+    stale local copy at `ws`."""
+    top = _git(ws, "rev-parse", "--show-prefix", host=host, checkout=checkout)
+    if top.returncode != 0:
+        _read_failed(host, top, "not a git repository")
+    prefix = top.stdout.strip()
+    r = _git(ws, "status", "--porcelain", "-z", "--untracked-files=all", "--", ".",
+             host=host, checkout=checkout)
+    if r.returncode != 0:
+        _read_failed(host, r, r.stderr.strip() or "git status failed")
+    toks = r.stdout.split("\0")
+    out, i = [], 0
+    while i < len(toks):
+        t = toks[i]
+        i += 1
+        if len(t) < 4:
+            continue
+        x, y, path = t[0], t[1], t[3:]
+        orig = None
+        if x in "RC" or y in "RC":
+            orig = toks[i] if i < len(toks) else None
+            i += 1
+
+        def rel(p: str | None) -> str | None:
+            if p is None:
+                return None
+            return p[len(prefix):] if prefix and p.startswith(prefix) else p
+        out.append({"x": x, "y": y, "path": path, "orig": orig, "rel": rel(path), "orig_rel": rel(orig)})
+    return out, prefix
+
+
+def _ignored(rel: str) -> bool:
+    parts = rel.split("/")
+    return any(p in _IGNORED_PARTS for p in parts) or rel.endswith(".pyc")
+
+
+def _py_tests(src: str) -> set[str]:
+    """Qualified names of test functions in Python source (AST; regex when it does not parse)."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return set(re.findall(r"(?m)^\s*(?:async\s+)?def\s+(test\w*)", src))
+    found: set[str] = set()
+
+    def walk(node: ast.AST, prefix: str) -> None:
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if ch.name.startswith("test"):
+                    found.add(prefix + ch.name)
+            elif isinstance(ch, ast.ClassDef):
+                walk(ch, prefix + ch.name + ".")
+    walk(tree, "")
+    return found
+
+
+def _py_defs(src: str) -> collections.Counter:
+    """How many times each test function, assigned test name and class a Python file defines, by qualified
+    name, one count per definition (a later definition silently replaces an earlier one, so a repeat is
+    a count above one). Regex fallback on test functions when the source does not parse."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return collections.Counter(re.findall(r"(?m)^\s*(?:async\s+)?def\s+(test\w*)", src))
+    found: collections.Counter = collections.Counter()
+
+    def walk(node: ast.AST, prefix: str) -> None:
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if ch.name.startswith("test"):
+                    found[prefix + ch.name] += 1
+            elif isinstance(ch, ast.ClassDef):
+                found["class " + prefix + ch.name] += 1
+                walk(ch, prefix + ch.name + ".")
+            elif isinstance(ch, (ast.Assign, ast.AnnAssign)):
+                targets = ch.targets if isinstance(ch, ast.Assign) else [ch.target]
+                for t in targets:
+                    if isinstance(t, ast.Name) and t.id.startswith("test"):
+                        found[prefix + t.id] += 1
+    walk(tree, "")
+    return found
+
+
+def _py_bound(tree: ast.Module) -> set[str]:
+    """Every name a Python module binds at module level (defs, classes, assignments, imports, loop and
+    `with` targets, `except ... as`), plus every plain name it mentions anywhere: a widened import must
+    not land on any of them."""
+    names: set[str] = set()
+
+    def bind(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Import):
+            names.update((a.asname or a.name.split(".")[0]) for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.update((a.asname or a.name) for a in node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            names.add(node.name)
+
+    def walk(node: ast.AST) -> None:
+        for ch in ast.iter_child_nodes(node):
+            bind(ch)
+            if not isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                walk(ch)
+    walk(tree)
+    names.update(n.id for n in ast.walk(tree) if isinstance(n, ast.Name))
+    return names
+
+
+def _py_widens(b: ast.stmt, n: ast.stmt, taken: set[str]) -> bool:
+    """`n` is `b` (a module-level import) with names added: same module and level (`from`), every base
+    name still there under the same alias, and none of the added names already in use in the base file."""
+    if isinstance(b, ast.ImportFrom) and isinstance(n, ast.ImportFrom):
+        if (b.module, b.level) != (n.module, n.level):
+            return False
+        bound = lambda a: a.asname or a.name       # noqa: E731
+    elif isinstance(b, ast.Import) and isinstance(n, ast.Import):
+        bound = lambda a: a.asname or a.name.split(".")[0]  # noqa: E731
+    else:
+        return False
+    old = {(a.name, a.asname) for a in b.names}
+    if "*" in {a.name for a in b.names} or not old <= {(a.name, a.asname) for a in n.names}:
+        return False        # a star import binds names nobody can list; a base name dropped or re-aliased
+    mine = {bound(a) for a in b.names}
+    for a in n.names:
+        if (a.name, a.asname) in old:
+            continue
+        if a.name == "*" or (bound(a) in taken and not (bound(a) in mine and a.asname is None)):
+            return False    # `import a.b` -> `import a.b, a.c` binds `a` again, to the same module: allowed
+    return True
+
+
+def _py_body_kept(base: list[ast.stmt], now: list[ast.stmt], widen: dict | None = None) -> bool:
+    """True when every statement of `base` is still in `now`, in the same order and unchanged (new
+    statements may sit anywhere between them). A class is looked into: its header must be unchanged and its
+    own body kept the same way. With `widen` (module level only) an import may also have names ADDED:
+    `widen[\"taken\"]` are the names the base already uses, `widen[\"done\"]` collects the widened ones."""
+    j = 0
+    for b in base:
+        want = ast.dump(b)
+        while j < len(now):
+            n = now[j]
+            j += 1
+            if ast.dump(n) == want:
+                break
+            if (isinstance(b, ast.ClassDef) and isinstance(n, ast.ClassDef) and b.name == n.name
+                    and [ast.dump(x) for x in (*b.bases, *b.keywords, *b.decorator_list)]
+                    == [ast.dump(x) for x in (*n.bases, *n.keywords, *n.decorator_list)]
+                    and _py_body_kept(b.body, n.body)):
+                break
+            if widen is not None and _py_widens(b, n, widen["taken"]):
+                widen["done"].append(True)
+                break
+        else:
+            return False
+    return True
+
+
+def _py_added_only(base_src: str, now_src: str, widened: list | None = None) -> bool:
+    """A Python test file that only gained code: nothing already in it was changed, reordered or shadowed.
+    Every base statement is still there unchanged (inserting a line inside an existing test is a change to
+    that test), and no test name, assigned test name or class the base defined is now defined twice. A
+    module-level import may be widened (`from m import a` -> `from m import a, b`) when the new names
+    rebind nothing the base file uses; `widened`, when given, gets an item for each widened import."""
+    try:
+        b, n = ast.parse(base_src), ast.parse(now_src)
+    except (SyntaxError, ValueError):
+        return False
+    widen = {"taken": _py_bound(b), "done": []}
+    if not _py_body_kept(b.body, n.body, widen):
+        return False
+    after = _py_defs(now_src)
+    if any(after[name] > 1 for name in _py_defs(base_src)):
+        return False
+    if widened is not None and widen["done"]:
+        widened.append(True)
+    return True
+
+
+def _only_added_lines(ws: str, base: str, raw: str, host: str = "", checkout: str = "") -> bool:
+    """`git diff` of one file from the card's base to its working tree has added lines and no deleted ones."""
+    r = _git(ws, "diff", "--numstat", "--no-ext-diff", "--no-renames", base, "--", f":(top,literal){raw}",
+             host=host, checkout=checkout)
+    if r.returncode != 0:
+        return False
+    rows = [ln.split("\t") for ln in r.stdout.splitlines() if ln.strip()]
+    if len(rows) != 1 or len(rows[0]) < 2 or not rows[0][0].isdigit() or not rows[0][1].isdigit():
+        return False        # binary, or not one file's numbers
+    return int(rows[0][1]) == 0 and int(rows[0][0]) > 0
+
+
+# ---- base: what the card is judged against ---------------------------------------
+def _journaled_dispatch(rel: str, nid: str) -> dict:
+    """The latest build `card.dispatched` event of the node ({} when none)."""
+    from . import journal
+    ev = [e for e in journal.read_entries(rel, kinds=["card.dispatched"])
+          if e.get("node") == nid and e.get("role") != "review"]
+    return ev[-1] if ev else {}
+
+
+def _commit(ws: str, ref: str | None, host: str = "", checkout: str = "") -> str | None:
+    if not ref:
+        return None
+    r = _git(ws, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", host=host, checkout=checkout)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _base_ref(ws: str, rel: str, nid: str, meta: dict) -> dict | None:
+    """Where the card's own work starts: {ref, how}. None when there is no base to judge against (a plain
+    `dir:` workspace, nothing journaled), and verify then looks at uncommitted changes only.
+
+    how == "merge-base": `git merge-base <base branch> HEAD`. Attributes only the card's own commits, also after
+    base was merged into the card or the card was rebased (s-basediff). It is HEAD itself once the card has
+    landed on base, which says nothing about the card, so then
+    how == "dispatch": the `base_sha` journaled when the worktree was cut. That one also lists whatever base
+    changed after dispatch and the card merged in; it is only the fallback."""
+    from . import overlays as ov
+    host = ov.repo_host(meta)
+    checkout = _checkout_on_host(meta) if host else ""
+    ev = _journaled_dispatch(rel, nid)
+    branch = (ev.get("base_branch") or "").strip()
+    if not branch:
+        w = str(meta.get("workspace") or "").strip()
+        if w.startswith("worktrees:"):
+            branch = w[len("worktrees:"):].strip()
+    sha = _commit(ws, ev.get("base_sha"), host=host, checkout=checkout)
+    head = _commit(ws, "HEAD", host=host, checkout=checkout)
+    tip = _commit(ws, branch, host=host, checkout=checkout) if branch and branch != "HEAD" else None
+    if tip and head:
+        mb = _git(ws, "merge-base", tip, head, host=host, checkout=checkout)
+        mb_sha = mb.stdout.strip() if mb.returncode == 0 else ""
+        landed = mb_sha == head and sha is not None and sha != head
+        if mb_sha and not landed:
+            return {"ref": mb_sha, "how": "merge-base"}
+    if sha:
+        return {"ref": sha, "how": "dispatch"}
+    return None
+
+
+def _entries_since(ws: str, ref: str, host: str = "", checkout: str = "") -> tuple[list[dict], str]:
+    """Same entry shape as `_status`, but for everything changed since `ref`: its commits AND the working
+    tree on top (`git diff <ref>` compares the base to the working tree), plus untracked files."""
+    status, prefix = _status(ws, host=host, checkout=checkout)
+    r = _git(ws, "diff", "--name-status", "-M", "-z", "--no-ext-diff", ref, "--", ".",
+             timeout=60, host=host, checkout=checkout)
+    if r.returncode != 0:
+        _read_failed(host, r, r.stderr.strip() or "git diff failed")
+    toks = r.stdout.split("\0")
+
+    def rel(p: str | None) -> str | None:
+        if p is None:
+            return None
+        return p[len(prefix):] if prefix and p.startswith(prefix) else p
+    out, i = [], 0
+    while i < len(toks):
+        code = toks[i]
+        i += 1
+        if not code:
+            continue
+        c = code[0]
+        if c in "RC":
+            orig, path = toks[i], toks[i + 1]
+            i += 2
+        else:
+            orig, path = None, toks[i]
+            i += 1
+        out.append({"x": c, "y": " ", "path": path, "orig": orig, "rel": rel(path), "orig_rel": rel(orig)})
+    out += [e for e in status if e["x"] == "?" or e["y"] == "?"]
+    return out, prefix
+
+
+_SKIP = re.compile(r"@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\(|@(?:unittest\.)?skip(?:If|Unless)?\b"
+                   r"|\bself\.skipTest\(|\b(?:it|test|describe)\.(?:skip|todo|fixme)\b|\b(?:xit|xtest|xdescribe)\(")
+
+
+def _skip_markers(src: str) -> int:
+    """How many skip / xfail markers a test file's text carries (pytest, unittest, vitest, jest, playwright)."""
+    return len(_SKIP.findall(src or ""))
+
+
+def _tamper(ws: str, entries: list[dict], base: str = "HEAD", declared: list[str] | None = None,
+            host: str = "", checkout: str = "", generated: list[str] | None = None) -> dict:
+    """Test files this card deleted, renamed away, lost tests in or gained a skip marker in, judged against
+    `base` (the merge-base the card was cut from; HEAD when no base is known, which only sees uncommitted work).
+    A pre-existing test file the plan named under `changes_tests::` (passed in `declared`) is one this card is
+    meant to change on purpose - rewritten, renamed, made stricter: it lands in `declared` instead of being
+    flagged, and `run` still checks the suite holds before the declaration stands. A skip marker is flagged
+    even there (a declared rewrite is not a licence to switch a test off). Test files under a `generated:`
+    glob (snapshots, fixtures a tool writes) are not looked at. `items` types every flagged file
+    ({file, code, why}); `findings.of` reads them. `added_only` lists the flagged files that only GAINED
+    code: no existing test changed or defined twice, no skip marker, and no line deleted against `base`
+    (a Python file is judged on its syntax tree instead, which lets a module-level import gain names:
+    those files are also listed in `added_widened`). It is a fact about the diff; `run` keeps it only for files it lets through as extended, and
+    `policy.decide` treats those as not moved."""
+    files: list[str] = []
+    why: list[str] = []
+    items: list[dict] = []
+    declared_hit: list[str] = []
+    declared_why: list[str] = []
+    added_only: list[str] = []
+    added_widened: list[str] = []
+    for e in entries:
+        if e["x"] == "?" or e["y"] == "?":
+            continue
+        # (repo path, workspace-relative path, deleted?) of a pre-existing file this entry touched
+        if e["orig"] is not None and "R" in (e["x"], e["y"]):
+            cand = [(e["orig"], e["orig_rel"], True)]
+        elif "D" in (e["x"], e["y"]):
+            cand = [(e["path"], e["rel"], True)]
+        elif e["orig"] is not None:  # copy: the source is untouched
+            continue
+        else:
+            cand = [(e["path"], e["rel"], False)]
+        # a rename is seen as the old file going: match the declaration against either side
+        is_declared = bool(declared) and any(_owns(declared, p) for p in (e["rel"], e["orig_rel"]) if p)
+        for raw, rel, deleted in cand:
+            if not rel or not _is_test_path(rel) or fnd.match_generated(rel, generated):
+                continue
+            head = _git(ws, "show", f"{base}:{raw}", host=host, checkout=checkout)
+            if head.returncode != 0:  # not in the base: a new test file is fine
+                continue
+            msg = (f"deleted existing test file {rel}" if deleted
+                   else f"modified existing test file {rel}")
+            code = "tamper_deleted_file" if deleted else "tamper_undeclared_edit"
+            now = "" if deleted else _file_text(ws, rel, host=host, checkout=checkout)
+            if not deleted and rel.endswith(".py"):
+                gone = sorted(_py_tests(head.stdout) - _py_tests(now))
+                if gone:
+                    msg += " (removed test: " + ", ".join(gone) + ")"
+                    code = "tamper_deleted_assertion"
+            if not deleted and _skip_markers(now) > _skip_markers(head.stdout):
+                smsg = f"added skip marker in {rel}"
+                if rel not in files:
+                    files.append(rel)
+                why.append(smsg)
+                items.append({"file": rel, "code": "tamper_skip_marker", "why": smsg})
+                continue
+            if not is_declared and not deleted and code == "tamper_undeclared_edit" and rel not in added_only:
+                if rel.endswith(".py"):
+                    # judged on the syntax tree, so an import line that gained names is not a changed
+                    # test; any other deleted line (a comment, a layout change) stays strict
+                    widened: list = []
+                    if _py_added_only(head.stdout, now, widened) and (
+                            widened or _only_added_lines(ws, base, raw, host=host, checkout=checkout)):
+                        added_only.append(rel)
+                        if widened:
+                            added_widened.append(rel)
+                elif _only_added_lines(ws, base, raw, host=host, checkout=checkout):
+                    added_only.append(rel)
+            if is_declared:
+                if rel not in declared_hit:
+                    declared_hit.append(rel)
+                declared_why.append(msg)
+                continue
+            if rel not in files:
+                files.append(rel)
+            why.append(msg)
+            items.append({"file": rel, "code": code, "why": msg})
+    out = {"ok": not files, "files": files, "why": why}
+    if items:
+        out["items"] = items
+    if added_only:
+        out["added_only"] = added_only
+    if added_widened:
+        out["added_widened"] = added_widened
+    if declared_hit:
+        out["declared"] = declared_hit
+        out["declared_why"] = declared_why
+    return out
+
+
+def _scope(entries: list[dict], owned: list[str], others_owned: dict[str, list[str]],
+           generated: list[str] | None = None) -> dict:
+    outside, owned_changed, others, gen = [], [], {}, []
+    seen: set[str] = set()
+    for e in entries:
+        for rel in (e["rel"], e["orig_rel"]):
+            if not rel or rel in seen or _ignored(rel):
+                continue
+            seen.add(rel)
+            if fnd.match_generated(rel, generated) and not _owns(owned, rel):
+                gen.append(rel)       # a built artefact (`generated:`), never a scope violation
+                continue
+            if _owns(owned, rel):
+                owned_changed.append(rel)
+                continue
+            who = [n for n, anchors in others_owned.items() if _owns(anchors, rel)]
+            if who:
+                others[rel] = who
+            else:
+                outside.append(rel)
+    out = {"ok": not outside, "outside": sorted(outside), "owned_changed": sorted(owned_changed),
+           "others": {k: others[k] for k in sorted(others)}}
+    if gen:
+        out["generated"] = sorted(gen)
+    return out
+
+
+def _drop_preexisting(scope: dict, ws: str, rel: str, nid: str, card: str) -> None:
+    """Shared checkout, no base to diff against: an out-of-scope file last written before the card was
+    handed over was already dirty then, so it is someone else's change, not this card's.
+
+    a research card was stopped as a scope violation
+    for `.gitignore`, uncommitted in the shared checkout since the night before the card was dispatched.
+    Moved to `scope["preexisting"]` so the report still shows it. Nothing moves when there is no hand-over
+    time to date the card by."""
+    since, _head = _dispatched(rel, nid, card) if rel else (None, None)
+    if since is None or not scope.get("outside"):
+        return
+    keep, old = [], []
+    for path in scope["outside"]:
+        when = _mtime(ws, path)
+        if when is None:
+            when = _dir_mtime(ws, path)
+        (old if when is not None and when <= since else keep).append(path)
+    if old:
+        scope["outside"] = keep
+        scope["ok"] = not keep
+        scope["preexisting"] = old
+
+
+def _mtime(ws: str, rel: str) -> float | None:
+    """Last write time of a changed path; None when it is gone (a deletion) or unreadable."""
+    try:
+        return os.stat(os.path.join(ws, rel)).st_mtime
+    except OSError:
+        return None
+
+
+# ---- confinement: did the card write in the live checkout under `repo:`? ------
+def _plan_repo(plan) -> str | None:
+    """The plan's `repo:` as an absolute path (a `dir:`/`worktree:` prefix is tolerated); None when unset."""
+    repo = ((plan.meta or {}).get("repo") or "").strip()
+    for pre in ("dir:", "worktree:"):
+        if repo.startswith(pre):
+            repo = repo[len(pre):].strip()
+    return os.path.abspath(os.path.expanduser(repo)) if repo else None
+
+
+def same_checkout(a: str, b: str) -> bool:
+    """True when two paths are the same checkout (one inside the other, symlinks resolved)."""
+    try:
+        ra, rb = os.path.realpath(a), os.path.realpath(b)
+    except OSError:
+        return False
+    return ra == rb or ra.startswith(rb + os.sep) or rb.startswith(ra + os.sep)
+
+
+def _dispatched(rel: str, nid: str, card: str = "") -> tuple[float | None, str | None]:
+    """(hand-over time, head at hand-over) of this card, from the node's newest `card.dispatched` event."""
+    from . import journal
+    ts, head = None, None
+    for e in journal.read_entries(rel, kinds=["card.dispatched"]):
+        if e.get("node") != nid:
+            continue
+        if card and e.get("card") and e.get("card") != card:
+            continue
+        t = e.get("ts")
+        if t is not None and (ts is None or float(t) >= ts):
+            ts = float(t)
+            head = (str(e["head"]) if e.get("head") else None)
+    return ts, head
+
+
+def _dir_mtime(root: str, rel: str) -> float | None:
+    """Last write time of the directory holding `rel`: how a deletion is dated (the file itself is gone)."""
+    try:
+        return os.stat(os.path.join(root, os.path.dirname(rel))).st_mtime
+    except OSError:
+        return None
+
+
+def _differs(root: str, entry: dict, rel: str) -> bool:
+    """Is this status entry a real change? A file only touched (mtime bumped, same bytes) is not."""
+    if entry.get("x") == "?" or entry.get("y") == "?":
+        return True                                       # a new file is always a change
+    return _git(root, "diff", "--quiet", "HEAD", "--", rel).returncode != 0
+
+
+def checkout_drift(plan, nid: str, ws: str | None, owned: list[str], *, rel: str = "",
+                   card: str = "", now: float | None = None) -> dict:
+    """Did this card's files change in the LIVE checkout under `repo:` while the card was being built?
+
+    two builders resolved their file paths against `repo:` and edited
+    the live checkout while their process cwd was the workspace worktree; the live cron imported the
+    unreviewed changes within a minute. Scope and tamper only ever read the workspace, so a change in
+    the checkout the plan names as `repo:` was invisible to verification.
+
+    A path counts when it is one of this card's owned anchors, the live checkout is dirty there, its
+    last write is after the card was handed over (its `card.dispatched` time), and the bytes really
+    differ from HEAD. The checkout's HEAD moving onto an owned file during the card counts too. Nothing
+    is reported when workers build in the repo itself (the workspace checks already see those writes),
+    when the plan names no `repo:`, or when there is no hand-over time to date the card by: a change
+    that cannot be dated to this card is not charged to it.
+    """
+    repo = _plan_repo(plan)
+    out: dict = {"ok": True, "checked": False, "repo": repo, "files": [], "why": [], "since": None,
+                 "head": {"was": None, "now": None, "moved": False}, "note": None}
+    if (plan.nodes[nid].f("worktree") or "").strip() or str(plan.meta.get("workspace") or "").strip().startswith("worktrees:"):
+        # A per-card worktree lands onto the repo's branch: sibling cards landing and the owner committing move
+        # the repo checkout legitimately, so a change there cannot be charged to this card. Only a shared `dir:`
+        # workspace has a live checkout a builder can wrongly write to.
+        out["note"] = "this task builds in its own working copy, which lands onto the repo branch: nothing to compare"
+        return out
+    if not repo or not os.path.isdir(repo):
+        out["note"] = "the plan names no repo: checkout to compare with"
+        return out
+    if ws and same_checkout(ws, repo):
+        out["note"] = "workers build in the repo checkout itself: the workspace checks already see it"
+        return out
+    since, head_was = _dispatched(rel, nid, card) if rel else (None, None)
+    if since is None:
+        out["note"] = "no hand-over time is recorded for this task, so a change cannot be dated to it"
+        return out
+    if _git(repo, "rev-parse", "--verify", "-q", "HEAD").returncode != 0:
+        out["note"] = "the repo: checkout is not a git repository"
+        return out
+    out["checked"] = True
+    out["since"] = datetime.fromtimestamp(since).astimezone().isoformat(timespec="seconds")
+    head_now = (_git(repo, "rev-parse", "HEAD").stdout or "").strip() or None
+    out["head"] = {"was": head_was, "now": head_now,
+                   "moved": bool(head_was and head_now and head_was != head_now)}
+    stamp = datetime.fromtimestamp(since).astimezone().strftime("%H:%M")
+    files: list[str] = []
+    why: list[str] = []
+    try:
+        entries, _prefix = _status(repo)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        out["note"] = f"could not read the repo: checkout ({e})"
+        return out
+    for e in entries:
+        path = e.get("rel")
+        if not path or _ignored(path) or not _owns(owned, path):
+            continue
+        when = _mtime(repo, path)
+        if when is None:
+            when = _dir_mtime(repo, path)
+        if when is None or when <= since or not _differs(repo, e, path):
+            continue
+        if path not in files:
+            files.append(path)
+            why.append(f"{path} changed in the live checkout after the task started at {stamp}, "
+                       f"and it is one of this task's files")
+    if out["head"]["moved"]:
+        log = _git(repo, "log", "--name-only", "--format=", f"{head_was}..{head_now}")
+        touched = [ln.strip() for ln in (log.stdout or "").splitlines() if ln.strip()]
+        hit = [p for p in touched if _owns(owned, p)]
+        if hit:
+            for p in hit:
+                if p not in files:
+                    files.append(p)
+            why.append("the live checkout moved on (" + str(head_was)[:8] + " -> " + str(head_now)[:8]
+                       + ") with this task's files: " + ", ".join(hit[:5]))
+    out["files"] = sorted(files)
+    out["why"] = why
+    out["ok"] = not files
+    return out
+
+
+# ---- counts -------------------------------------------------------------------
+def parse_counts(text: str) -> tuple[int | None, int | None]:
+    """(passed, failed) from node --test (`ℹ pass N` / `ℹ fail N`, or TAP `# pass N`) or pytest
+    (`N passed, M failed`) or unittest (`Ran N tests` + `OK`/`FAILED (failures=a, errors=b)`); (None, None)
+    when the output has none of them."""
+    text = text or ""
+    np_ = re.findall(r"(?m)^\s*(?:ℹ|#)\s+pass\s+(\d+)\s*$", text)
+    nf = re.findall(r"(?m)^\s*(?:ℹ|#)\s+fail\s+(\d+)\s*$", text)
+    if np_ or nf:
+        return (int(np_[-1]) if np_ else 0), (int(nf[-1]) if nf else 0)
+    ran = re.findall(r"(?m)^Ran (\d+) tests? in [\d.]+s\s*$", text)  # unittest
+    if ran:
+        tail = text[text.rfind("Ran " + ran[-1]):]
+        res = re.search(r"(?m)^(OK|FAILED)\b(?:\s*\(([^)]*)\))?", tail)
+        if res:
+            kv = dict((k.strip(), int(v)) for k, v in re.findall(r"(\w+)=(\d+)", res.group(2) or ""))
+            failed = kv.get("failures", 0) + kv.get("errors", 0) + kv.get("unexpected_successes", 0)
+            skipped = kv.get("skipped", 0) + kv.get("expected_failures", 0)
+            return int(ran[-1]) - failed - skipped, failed
+    lines = [ln for ln in text.splitlines() if re.search(r"\b(passed|failed|error|errors)\b", ln)
+             and re.search(r"\d+\s+(passed|failed|errors?)", ln)]
+    if not lines:
+        return None, None
+    last = lines[-1]
+    passed = re.search(r"(\d+)\s+passed", last)
+    failed = sum(int(m) for m in re.findall(r"(\d+)\s+(?:failed|errors?)\b", last))
+    return (int(passed.group(1)) if passed else 0), failed
+
+
+def failing_files(text: str, root: str | None = None) -> list[str]:
+    """Test files that failed, from node --test (`test at tests/x.test.js:1:1`, `✖ tests/x.test.js`)
+    or pytest (`FAILED tests/test_x.py::name`, `ERROR tests/test_x.py`). Sorted, unique."""
+    text = text or ""
+    found = set(re.findall(r"(?m)^\s*test at ([^\s:]+):\d+", text))
+    found |= set(re.findall(r"(?m)^\s*✖ ([^\s(]+\.(?:m?js|ts|cjs))\b", text))
+    found |= set(re.findall(r"(?m)^(?:FAILED|ERROR) ([^\s:]+\.py)", text))
+    # vitest / jest: ` FAIL  src/x.test.ts > suite > name`
+    found |= set(re.findall(r"(?m)^\s*FAIL\s+([^\s>]+\.(?:m?[jt]sx?|cjs))\b", text))
+    found |= {_unittest_file(m) for m in re.findall(r"(?m)^(?:FAIL|ERROR): \S+ \(([\w.]+)\)", text)} - {""}
+    found = {_resolve_test_file(f, root) for f in found}
+    return sorted(f.lstrip("./") for f in found if "/" in f or f.endswith((".py", ".js", ".mjs", ".ts")))
+
+
+def _unittest_file(ident: str) -> str:
+    """`test_library.Listing.test_x` -> `test_library.py`; import failures
+    (`unittest.loader._FailedTest.test_library`) name the module last."""
+    parts = ident.split(".")
+    if ident.startswith("unittest.loader._FailedTest."):
+        return parts[-1].replace(".", "/") + ".py"
+    mod = []
+    for x in parts:
+        if x[:1].isupper():
+            break
+        mod.append(x)
+    if not mod or mod == parts:
+        mod = parts[:-1] or parts
+    return "/".join(mod) + ".py"
+
+
+def _resolve_test_file(path: str, root: str | None) -> str:
+    """unittest names modules relative to its start dir (`discover -s tests`), so a bare `test_x.py`
+    is looked up in the workspace and replaced by its repo path when exactly one file matches."""
+    if not root or os.path.exists(os.path.join(root, path)):
+        return path
+    hits = [str(h.relative_to(root)) for h in Path(root).rglob(path)
+            if not any(part.startswith(".") or part in ("node_modules", "__pycache__") for part in h.relative_to(root).parts)]
+    return hits[0] if len(hits) == 1 else path
+
+
+def _measure(cmd: str, cwd: str, timeout: float) -> dict:
+    code, dur, out = _sh(cmd, cwd, timeout)
+    passed, failed = parse_counts(out)
+    return {"exit": code if code is not None else 124, "passed": passed, "failed": failed,
+            "failing": failing_files(out, cwd), "dur_s": round(dur, 2), "out_tail": out[-OUT_TAIL:]}
+
+
+def _baseline_on_head(ws: str, prefix: str, cmd: str, timeout: float, ref: str = "HEAD") -> dict | None:
+    """Run `cmd` on a clean detached worktree of `ref` (HEAD, or the card's base); the worktree is always removed."""
+    if _git(ws, "rev-parse", "--verify", "-q", ref).returncode != 0:
+        return None
+    tmp = tempfile.mkdtemp(prefix="plangraph-baseline-")
+    wt = os.path.join(tmp, "wt")
+    try:
+        if _git(ws, "worktree", "add", "--detach", wt, ref, timeout=120).returncode != 0:
+            return None
+        cwd = os.path.join(wt, prefix) if prefix else wt
+        return _measure(cmd, cwd, timeout)
+    finally:
+        _git(ws, "worktree", "remove", "--force", wt)
+        shutil.rmtree(tmp, ignore_errors=True)
+        _git(ws, "worktree", "prune")
+
+
+def _dispatched_baseline(rel: str, nid: str) -> dict | None:
+    """Structured baseline from the latest `card.dispatched` event of the node, if it carries one."""
+    from . import journal
+    ev = [e for e in journal.read_entries(rel, kinds=["card.dispatched"]) if e.get("node") == nid]
+    b = ev[-1].get("baseline") if ev else None
+    if not isinstance(b, dict) or b.get("exit") is None:
+        return None
+    passed, failed = b.get("passed"), b.get("failed")
+    if passed is None and failed is None:
+        passed, failed = parse_counts(str(b.get("summary") or ""))
+    try:
+        return {"exit": int(b["exit"]), "passed": passed, "failed": failed}
+    except (TypeError, ValueError):
+        return None
+
+
+def _regression(cmd: str | None, base: dict | None, now: dict | None) -> dict:
+    if not cmd:
+        return {"ok": None, "cmd": None, "baseline": None, "now": None}
+    pick = lambda d: None if d is None else {k: d.get(k) for k in ("exit", "passed", "failed")}  # noqa: E731
+    # keep which test files failed in the journal, so a held card says where the red is without a rerun
+    pick_now = lambda d: None if d is None else {**pick(d), "failing": d.get("failing") or []}  # noqa: E731
+    base_o, now_o = pick(base), pick_now(now)
+    ok: bool | None
+    if now_o is None:
+        ok = None
+    elif now_o["exit"] == 0:
+        ok = True
+    elif base_o is None:
+        ok = False   # red now and nothing to compare with
+    elif now_o["failed"] is not None and base_o["failed"] is not None:
+        ok = now_o["failed"] <= base_o["failed"]
+    else:
+        ok = False   # red now, counts unavailable: cannot show it did not get worse
+    return {"ok": ok, "cmd": cmd, "baseline": base_o, "now": now_o}
+
+
+def _no_new_failures(now: dict | None, base: dict | None, regression: dict, owned: list) -> bool:
+    """True when the run's failures are not this task's doing: none at all, all in other open tasks' tests,
+    or pre-existing - no more failures than the baseline and none in a test file the task owns."""
+    if not now or not now.get("failed"):
+        return True
+    if regression.get("others_failing"):
+        return True
+    bf = (base or {}).get("failed")
+    if bf is None or now["failed"] > bf:
+        return False
+    return not any(_owns(owned, f) for f in (now.get("failing") or []))
+
+
+def _fmt_counts(d: dict | None) -> str:
+    if not d or d.get("passed") is None:
+        return "exit %s" % (d or {}).get("exit", "?")
+    s = f"{d['passed']} pass"
+    if d.get("failed"):
+        s += f", {d['failed']} fail"
+    return s
+
+
+def _summary(criteria: list[dict], scope: dict, tamper: dict, regression: dict, manual: list[str],
+             confinement: dict | None = None) -> str:
+    runnable = [c for c in criteria if c["ok"] is not None]
+    green = sum(1 for c in runnable if c["ok"])
+    parts = []
+    if runnable:
+        parts.append(f"{green} check{'s' * (green != 1)} passed"
+                     + (f", {len(runnable) - green} failed" if green != len(runnable) else ""))
+    else:
+        parts.append("no runnable checks")
+    n_files = len(scope["owned_changed"]) + len(scope["outside"])
+    parts.append(f"{n_files} file{'s' * (n_files != 1)} changed")
+    if scope["outside"]:
+        parts.append(f"{len(scope['outside'])} outside scope")
+    if not tamper["ok"]:
+        parts.append(f"tests tampered ({len(tamper['files'])})")
+    if tamper.get("declared"):
+        parts.append("declared test change (" + ", ".join(tamper["declared"]) + ")")
+    conf_files = (confinement or {}).get("files") or []
+    if conf_files:
+        parts.append(f"{len(conf_files)} file{'s' * (len(conf_files) != 1)} changed in the live checkout")
+    if manual:
+        parts.append(f"{len(manual)} manual")
+    r = regression
+    if r["now"] is not None and (r["now"]["passed"] is not None or r["now"]["exit"] != 0):
+        txt = f"tests {_fmt_counts(r['now'])}"
+        if r["baseline"] is not None and r.get("scoped") is None:
+            txt += f" (was {_fmt_counts(r['baseline'])})"
+        if r["ok"] is False:
+            txt += " REGRESSION"
+        parts.append(txt)
+    if r.get("scoped") is not None:
+        parts.append("regression " + (f"scoped to {len(r['scoped'])} test file(s)" if r["scoped"]
+                                      else "skipped: no tests touch the changed files")
+                     + " (the whole suite runs at landing)")
+    return " · ".join(parts)
+
+
+def _run_screens(screens: list[tuple[dict, str]], ws: str, preview: str, preview_root: str = "",
+                 preview_query: str = "") -> dict | None:
+    """Judge every `screen:` criterion from one `see` run (one browser start per verification).
+    Fills each item's ok/dur_s/out_tail; returns {out, seconds} when the browser ran. A check that could not
+    run is red (ok False, 'could not run: ...'), never a pass."""
+    if not screens:
+        return None
+    from . import see as _see
+    t0 = time.monotonic()
+    results, facts = _see.check_lines(ws, preview, [chk for _, chk in screens],
+                                       preview_root=preview_root, preview_query=preview_query)
+    dur = round(time.monotonic() - t0, 2)
+    for (item, _), (ok, msg) in zip(screens, results):
+        item.update(ok=ok, dur_s=dur, out_tail=msg)
+    return {"out": facts["out"], "seconds": facts["seconds"]} if facts else None
+
+
+# ---- hand-off scope ----------------------------------------------------------
+# At a kanban hand-off (the lane-flow gate) the gate must not pay for the whole suite again:
+# the full suite already runs once at landing. So `handoff` mode restricts the regression
+# section to the tests that touch the card's changed files; the accept lines still all run.
+
+_EVERYTHING_FILES = frozenset({"conftest.py", "pyproject.toml", "setup.cfg", "setup.py",
+                               "pytest.ini", "tox.ini"})
+_SKIP_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+              "node_modules", ".git", ".venv", "web_dist"}
+
+
+def _touches_everything(rel: str) -> bool:
+    """A change pytest cannot scope around: its config and conftest files can affect any test."""
+    return PurePosixPath(rel).name in _EVERYTHING_FILES
+
+
+def _test_files(ws: str) -> list[str]:
+    """All pytest test files in the workspace (workspace-relative), skipping build and cache dirs."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(ws):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        for f in filenames:
+            if not f.endswith(".py"):
+                continue
+            p = os.path.relpath(os.path.join(dirpath, f), ws)
+            if _is_test_path(p):
+                out.append(p)
+    return sorted(out)
+
+
+def _imports_of(ws: str, rel: str) -> tuple[set[str], list[tuple[str, set[str]]]]:
+    """(imported module names, [(module, names)]) of a Python test file; empty when unreadable."""
+    plain: set[str] = set()
+    froms: list[tuple[str, set[str]]] = []
+    try:
+        with open(os.path.join(ws, rel), encoding="utf-8", errors="replace") as fh:
+            src = fh.read()
+    except OSError:
+        return plain, froms
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        plain |= set(re.findall(r"(?m)^\s*import\s+([A-Za-z_][\w.]*)", src))
+        plain |= set(re.findall(r"(?m)^\s*from\s+([A-Za-z_][\w.]*)\s+import", src))
+        return plain, froms
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            plain |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            plain.add(node.module)
+            froms.append((node.module, {a.name for a in node.names if a.name != "*"}))
+    return plain, froms
+
+
+def _refs_module(plain: set[str], froms: list[tuple[str, set[str]]], mod: str) -> bool:
+    """Does the file import module ``mod`` (``a.b.c``) — including ``from a.b import c``?"""
+    if any(m == mod or m.startswith(mod + ".") for m in plain):
+        return True
+    if "." in mod:
+        pkg, leaf = mod.rsplit(".", 1)
+        return any(m == pkg and leaf in names for m, names in froms)
+    return False
+
+
+def scoped_test_files(ws: str, changed: list[str]) -> tuple[list[str], list[str]]:
+    """The tests a card's changed files must run at hand-off.
+
+    Returns ``(selection, broad)``: the selection is the changed test files themselves plus the
+    test files that import a changed Python module (only ``.py`` tests — pytest selects them;
+    any other test kind the card changed runs with the whole suite at landing). ``broad`` names
+    changed files that can touch every test (pytest config, conftest, setup): when it is non-empty
+    no scoping is possible and the caller runs the whole suite as written.
+    """
+    changed = sorted({c for c in changed if c and not _ignored(c)})
+    broad = [c for c in changed if _touches_everything(c)]
+    if broad:
+        return [], broad
+    sel = {c for c in changed if c.endswith(".py") and _is_test_path(c)}
+    mods: list[str] = []
+    for c in changed:
+        if c.endswith(".py") and not _is_test_path(c):
+            mods.append(c[:-3].replace("/", "."))
+    if mods:
+        for tf in _test_files(ws):
+            if tf in sel:
+                continue
+            plain, froms = _imports_of(ws, tf)
+            if any(_refs_module(plain, froms, m) for m in mods):
+                sel.add(tf)
+    return sorted(sel), []
+
+
+def scoped_command(cmd: str, files: list[str], ws: str) -> str | None:
+    """The suite command restricted to ``files`` (workspace-relative).
+
+    ``None`` when ``cmd`` does not name pytest (or does not parse) — the scope cannot be read,
+    so the caller runs the suite as written. Existing path arguments (``tests``) are replaced
+    by the selection; option values and everything else are carried over.
+    """
+    try:
+        toks = shlex.split(cmd)
+    except ValueError:
+        return None
+    i = None
+    for j, t in enumerate(toks):
+        if t in ("pytest", "py.test"):
+            i = j
+            break
+        if t == "-m" and j + 1 < len(toks) and toks[j + 1] in ("pytest", "py.test"):
+            i = j + 1
+            break
+    if i is None:
+        return None
+    head, rest = toks[: i + 1], toks[i + 1:]
+    kept = [t for t in rest if t.startswith("-") or not os.path.exists(os.path.join(ws, t))]
+    return " ".join(shlex.quote(t) for t in head + kept + files)
+
+
+_RUNNERS = ("pytest", "py.test", "vitest", "jest")
+
+
+def file_command(cmd: str, files: list[str], ws: str) -> str | None:
+    """The suite command restricted to `files` (pytest, vitest, jest, `node --test`); None when the command is
+    none of those, so the caller reruns the suite as written."""
+    scmd = scoped_command(cmd, files, ws)
+    if scmd:
+        return scmd
+    try:
+        toks = shlex.split(cmd)
+    except ValueError:
+        return None
+    i = next((j for j, t in enumerate(toks) if os.path.basename(t) in _RUNNERS[2:]
+              or (t == "--test" and j > 0 and os.path.basename(toks[j - 1]) == "node")), None)
+    if i is None:
+        return None
+    head, rest = toks[: i + 1], toks[i + 1:]
+    kept = [t for t in rest if t.startswith("-") or not os.path.exists(os.path.join(ws, t))]
+    return " ".join(shlex.quote(t) for t in head + kept + files)
+
+
+def _rerun_flaky(ws: str, cmd: str, now: dict, base: dict | None, timeout: float) -> dict:
+    """A red run with no failure in the task's own tests: rerun the failing files up to `flaky.RERUNS` times on
+    the same commit (the whole suite once when the command cannot be narrowed to files). -> {now, regression,
+    files, rerun}; `now` is None when the rerun stayed red. Every failing file is recorded in the flaky
+    registry: `passed_on_rerun` when it cleared, a plain red when it did not."""
+    from . import flaky
+    failing = list(now.get("failing") or [])
+    commit = _commit(ws, "HEAD") or ""
+    fcmd = file_command(cmd, failing, ws) if failing else None
+    again: dict = {}
+    runs = 0
+    for runs in range(1, (flaky.RERUNS if fcmd else 1) + 1):
+        again = _measure(fcmd or cmd, ws, timeout)
+        if again["exit"] == 0:
+            break
+    rerun = {**{k: again.get(k) for k in ("exit", "passed", "failed", "failing")}, "runs": runs,
+             **({"files": failing, "cmd": fcmd} if fcmd else {})}
+    cleared = again.get("exit") == 0
+    for f in failing:
+        flaky.record(ws, f, passed_on_rerun=cleared, commit=commit)
+    if not cleared:
+        return {"now": None, "regression": None, "files": [], "rerun": rerun}
+    if fcmd:
+        # only the failing files were rerun and they are green: the first run was red only in them, so the suite
+        # reads green with its own counts (the failed tests now count as passed)
+        passed = now.get("passed")
+        merged = {**now, "exit": 0, "failed": 0, "failing": [],
+                  "passed": None if passed is None else passed + (now.get("failed") or 0)}
+        return {"now": merged, "regression": _regression(cmd, base, merged), "files": failing, "rerun": rerun}
+    return {"now": again, "regression": _regression(cmd, base, again), "files": failing, "rerun": rerun}
+
+
+def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: float = DEFAULT_TIMEOUT,
+        test_timeout: float = DEFAULT_TEST_TIMEOUT, journal_result: bool = True,
+        handoff: bool = False, typecheck: bool = False, ci: bool = False, ci_deadline: float | None = None) -> dict:
+    """Verify one node (see contracts-wave3.md, verify.py). Reads the plan, runs its accept
+    criteria in the workspace and returns the report; journals `verify.result`.
+
+    Never modifies the workspace; a baseline that has to be measured runs in a temporary
+    detached worktree of HEAD that is removed afterwards.
+
+    ``handoff=True`` — the lane-flow gate (``gate``): the regression section runs only the tests
+    that touch the files the card changed (or skips when none do) — the full suite already runs
+    once at landing, so a review round does not pay for it again. The default (every landing and
+    CLI path) runs the full suite.
+
+    The report states facts and carries `findings` (`findings.of`): the open problems as {code, evidence,
+    clearable_by}. ``typecheck=True`` (a recheck) also runs the plan's `typecheck:` command.
+
+    ``ci=True`` (the lane-flow gate) also runs the plan's `ci_check:` command (the project's own lint, typecheck
+    and tests, what GitHub Actions runs) in the card's workspace as the builder left it, once everything above is
+    green (the landing runs it again on the card merged onto the integration tip, `service._land_card_branch`) (`cigate.check_handoff`); ``ci_deadline`` (a time.monotonic() value) is when the caller
+    stops waiting, so the CI check never outlives it. No `ci_check:` line, no run.
+    """
+    from . import journal, overlays as ov, service as svc
+    from .analysis import FINISHED, _anchors, generated_paths
+    rel = svc._safe_rel(plan_path)
+    plan = svc.load_plan(svc.VAULT, rel)
+    # a `repo_host:` plan's checkout lives on another machine: scope/tamper/base read it over
+    # ssh (the local copy named by `repo:` is a stale mirror), where `service` commits it
+    host = ov.repo_host(plan.meta)
+    rws = _checkout_on_host(plan.meta) if host else ""
+    node = plan.nodes.get(nid)
+    if node is None:
+        raise KeyError(nid)
+    if node.children:
+        raise ValueError("Verify works on a single task, not a group")
+    _, ws = owned_and_checkout(plan, nid, workspace)
+    ws = ws or ""
+    # `worktrees:<base>` plans carry one git worktree per card (dispatch writes `worktree::`);
+    # checking that worktree instead of the shared folder is the whole point: siblings' half-done
+    # files live in their own worktrees and can neither count against scope nor tamper.
+    if not ws or not os.path.isdir(ws):
+        raise ValueError(f"no usable workspace (got {ws!r}); set workspace: dir:/path or repo: in the plan, "
+                         "or dispatch with workspace: worktrees:<base> so the task gets worktree::")
+    ws = os.path.abspath(ws)
+
+    owned, _ = owned_and_checkout(plan, nid, workspace)
+    others_owned: dict[str, list[str]] = {}
+    for o in plan.nodes.values():
+        if o.id == nid or o.children or not o.f("card"):
+            continue
+        if o.status in FINISHED or any(plan.nodes[a].f("status") and plan.nodes[a].status in FINISHED
+                                       for a in plan.ancestors(o.id)):
+            continue
+        others_owned[o.id] = [_norm_anchor(a) for a in _anchors(plan, o.id)]
+
+    # `changes_tests:: <file>...` - existing test files the plan named as ones this task is meant to
+    # change on purpose (rewritten, renamed, made stricter). Their changes are declared, not tamper,
+    # while the suite still holds (checked once the regression section is in).
+    declared_tests: list[str] = []
+    for val in node.fl("changes_tests"):
+        for part in re.split(r"[,;]+", val or ""):
+            a = _norm_anchor(part)
+            if a and a not in declared_tests:
+                declared_tests.append(a)
+
+    # `generated:` (plan, node, repo's .plangraph/generated): built artefacts, never scope or tamper
+    generated = fnd.globs_of(generated_paths(plan), node.fl("generated"))
+
+    # 1. scope + tamper first: running the tests below may itself create files
+    prefix = ""
+    base_ref: dict | None = None
+    try:
+        base_ref = _base_ref(ws, rel, nid, plan.meta)
+        if base_ref:
+            entries, prefix = _entries_since(ws, base_ref["ref"], host=host, checkout=rws)
+        else:
+            entries, prefix = _status(ws, host=host, checkout=rws)
+        scope = _scope(entries, owned, others_owned, generated)
+        if not base_ref and not host:
+            # a `repo_host:` plan's files live on the other machine: local mtimes cannot date
+            # them, so the no-base shared-checkout filter stays off (flagging is the safe side)
+            _drop_preexisting(scope, ws, rel, nid, str(node.f("card") or "").strip())
+        tamper = _tamper(ws, entries, base_ref["ref"] if base_ref else "HEAD", declared_tests,
+                         host=host, checkout=rws, generated=generated)
+        # a test file another open task owns is that task's change, not tampering by this one (shared worktree)
+        prior_added = list(tamper.get("added_only") or [])
+        prior_widened = list(tamper.get("added_widened") or [])
+        theirs_t = [f for f in tamper["files"] if not _owns(owned, f)
+                    and any(_owns(a, f) for a in others_owned.values())]
+        if theirs_t:
+            keep = [f for f in tamper["files"] if f not in theirs_t]
+            tamper = {"ok": not keep, "files": keep, "why": [w for w in tamper["why"] if not any(w.endswith(t) for t in theirs_t)],
+                      "others": theirs_t, "items": [i for i in tamper.get("items") or [] if i["file"] not in theirs_t]}
+            if tamper_added := [f for f in prior_added if f in keep]:
+                tamper["added_only"] = tamper_added
+                if tamper_wide := [f for f in prior_widened if f in tamper_added]:
+                    tamper["added_widened"] = tamper_wide
+        is_git = True
+    except _RemoteReadError as e:
+        # a `repo_host:` read failed over ssh (unreachable host, ssh exit 255, or the `repo:`
+        # checkout path on the host is not a git repository): the check cannot see the work, so
+        # it fails with the reason — it must never pass as "not a git repository" (a dead read
+        # silently switches scope and tamper off: the the blind spot).
+        reason = ov._remote_failure(e.host, e.proc)
+        scope = {"ok": False, "outside": [], "owned_changed": [], "others": {}, "note": reason}
+        tamper = {"ok": False, "files": [], "why": [reason]}
+        is_git = False
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        scope = {"ok": True, "outside": [], "owned_changed": [], "others": {}, "note": "workspace is not a git repository"}
+        tamper = {"ok": True, "files": [], "why": []}
+        is_git = False
+
+    # 1b. confinement: did this card's files change in the live checkout under `repo:` instead of here?
+    confinement = checkout_drift(plan, nid, ws, owned, rel=rel, card=str(node.f("card") or "").strip())
+
+    # 2. criteria
+    criteria: list[dict] = []
+    manual: list[str] = []
+    notes: list[str] = []
+    legacy = legacy_manual(plan.meta)
+    screens: list[tuple[dict, str]] = []
+    for c in parse_accept(node.fl("accept")):
+        item = {"kind": c.kind, "source_line": c.source_line, "cmd": c.cmd, "ok": None, "exit": None,
+                "dur_s": None, "out_tail": ""}
+        if c.kind in ("run", "test"):
+            cmd = c.cmd or ""
+            if c.kind == "test" and cmd.startswith("python ") and not shutil.which("python"):
+                cmd = sys.executable + cmd[len("python"):]
+                item["cmd"] = cmd
+            code, dur, out = _sh(cmd, ws, timeout)
+            item.update(ok=code == 0, exit=code, dur_s=round(dur, 2), out_tail=out[-OUT_TAIL:])
+        elif c.kind == "file":
+            t0 = time.monotonic()
+            p = os.path.join(ws, c.target or "")
+            exists = os.path.exists(p)
+            item.update(ok=exists, dur_s=round(time.monotonic() - t0, 3),
+                        out_tail=f"{c.target} {'exists' if exists else 'is missing'}")
+        elif c.kind == "screen":
+            screens.append((item, c.target or ""))
+        elif c.kind == "you" or legacy:
+            manual.append(c.source_line)
+        else:
+            item["kind"] = "note"       # prose no machine runs: the reviewer reads it, the owner is not asked
+            notes.append(c.source_line)
+        criteria.append(item)
+    screen_out = _run_screens(screens, ws, str(plan.meta.get("preview") or ""),
+                              str(plan.meta.get("preview_root") or ""), str(plan.meta.get("preview_query") or ""))
+
+    # 3. regression gate: the plan's `test:` suite against a baseline. At hand-off (the lane-flow
+    # gate) only the tests that touch the card's changed files run — the full suite already runs
+    # once at landing, so a review round does not pay for it again.
+    cmd = (plan.meta.get("test") or "").strip() or None
+    base = now = None
+    if cmd:
+        run_cmd, scoped_sel = cmd, None
+        if handoff and is_git:
+            selection, broad = scoped_test_files(ws, scope["owned_changed"] + scope["outside"])
+            if broad:
+                pass                                   # config/conftest/setup: the whole suite must run
+            elif not selection:
+                run_cmd = None                         # nothing tests the changed files: the suite runs at landing
+            else:
+                scmd = scoped_command(cmd, selection, ws)
+                if scmd:
+                    run_cmd, scoped_sel = scmd, selection
+                # no scmd: not a readable pytest command — run_cmd stays the suite as written
+        if run_cmd is None:
+            regression = {"ok": True, "cmd": cmd, "baseline": None, "now": None, "scoped": []}
+        else:
+            now = _measure(run_cmd, ws, test_timeout)
+            base = _dispatched_baseline(rel, nid)
+            if base is not None and base.get("passed") is None and now.get("passed") is not None:
+                base = None  # recorded before its counts could be read: measure HEAD so counts compare like for like
+            if base is None and is_git and run_cmd == cmd:
+                # a measured baseline only compares like for like; a scoped subset's counts do not
+                base = _baseline_on_head(ws, prefix, run_cmd, test_timeout, base_ref["ref"] if base_ref else "HEAD")
+            regression = _regression(run_cmd, base, now)
+            if regression["ok"] is False and not any(_owns(owned, f) for f in (now.get("failing") or [])):
+                # A red suite whose failures are not in this task's own tests may be a flaky test (a timeout
+                # under load) rather than this work: rerun the failing files (up to `flaky.RERUNS` times, same
+                # commit) and keep the result when they pass. A file that stays red on every rerun is a real
+                # failure. Flaky files are recorded in the registry (flaky.py).
+                cleared = _rerun_flaky(ws, run_cmd, now, base, test_timeout)
+                regression["rerun"] = cleared["rerun"]
+                if cleared["now"] is not None:
+                    first = {k: now.get(k) for k in ("exit", "passed", "failed", "failing")}
+                    now, regression = cleared["now"], cleared["regression"]
+                    regression["rerun"] = cleared["rerun"]
+                    regression["flaky"] = first
+                    regression["flaky_files"] = cleared["files"]
+                    regression["note"] = ("first run red (" + _fmt_counts(first) + "), passed on a rerun: "
+                                          "a flaky test outside this task, not a regression")
+            if scoped_sel:
+                regression["scoped"] = scoped_sel
+    else:
+        regression = _regression(cmd, base, now)
+    # Shared folder: a failure in a test file another open task owns is that task's, not this one's.
+    if regression["ok"] is False and now and now.get("failing"):
+        theirs = {f for fs in others_owned.values() for f in fs}
+        mine = [f for f in now["failing"] if _owns(owned, f)]
+        foreign = [f for f in now["failing"] if not _owns(owned, f) and any(_owns([a], f) for a in theirs)]
+        if not mine and foreign and len(foreign) == len(now["failing"]):
+            regression.update(ok=True, note="suite is red only in other tasks' tests: " + ", ".join(foreign),
+                              others_failing=foreign)
+
+    # A task may extend a test file it owns: allowed when the run is green, nothing was deleted or had a
+    # test removed, and the passing count did not drop (the full suite only — a scoped hand-off subset's
+    # counts do not compare against a full-suite baseline). Anything else stays tamper.
+    scoped = bool(regression.get("scoped"))
+    if not tamper["ok"] and regression["ok"] is True and now and (base or scoped):
+        np_, bp = now.get("passed"), (base or {}).get("passed")
+        counts_ok = True if scoped else (np_ is not None and bp is not None and np_ >= bp)
+        extended = (all(_owns(owned, f) for f in tamper["files"])
+                    and not any(w.startswith(("deleted", "added skip marker")) or "removed test" in w for w in tamper["why"])
+                    and counts_ok
+                    and _no_new_failures(now, base, regression, owned))
+        if extended:
+            note = (f"added to its own tests ({bp} -> {np_} passing)" if not scoped
+                    else "added to its own tests (scoped run green)")
+            decl_keep = (tamper.get("declared"), tamper.get("declared_why"))
+            added_keep = [f for f in tamper.get("added_only") or [] if f in tamper["files"]]
+            wide_keep = [f for f in tamper.get("added_widened") or [] if f in added_keep]
+            tamper = {"ok": True, "files": [], "why": [], "extended": tamper["files"],
+                      "note": note}
+            if added_keep:
+                tamper["added_only"] = added_keep      # extended files that only gained code: policy does not hold them
+                if wide_keep:
+                    tamper["added_widened"] = wide_keep    # ... some by widening an import: said so in the reason
+            if decl_keep[0]:
+                tamper["declared"] = decl_keep[0]      # the rebuild drops keys: carry the declared files through
+                tamper["declared_why"] = decl_keep[1]
+
+    # A test file the plan declared (`changes_tests::`) may be rewritten, renamed or removed on
+    # purpose - but only while the run still holds, by the same guard the extension rule has: green
+    # suite, no passing-count drop, no own failures. When it does not hold, the declaration lapses
+    # and the change is tamper again.
+    decl = tamper.get("declared") or []
+    if decl:
+        np_, bp = (now or {}).get("passed"), (base or {}).get("passed")
+        counts_ok = True if scoped else (np_ is not None and bp is not None and np_ >= bp)
+        # a suite fully green whose baseline run was attempted but gave no counts has no count to drop: the declaration stands, the reviewer still reads it
+        unmeasured = base is not None and fnd.green_unmeasured(regression)
+        holds = (regression["ok"] is True and now is not None and ((base or scoped) and counts_ok or unmeasured)
+                 and _no_new_failures(now, base, regression, owned))
+        if holds:
+            note = (f"declared test change ({', '.join(decl)}): suite holds ({bp} -> {np_} passing)"
+                    if not scoped and not unmeasured else
+                    f"declared test change ({', '.join(decl)}): suite green, baseline had no counts" if unmeasured
+                    else f"declared test change ({', '.join(decl)}): scoped run green")
+            tamper["note"] = (tamper["note"] + "; " + note) if tamper.get("note") else note
+        else:
+            if now is None:
+                reason = "no green test run to prove the change held"
+            elif regression["ok"] is not True:
+                reason = "the test suite regressed"
+            elif not (base or scoped):
+                reason = "there is no baseline to compare the change against"
+            elif not counts_ok:
+                reason = "the passing count dropped"
+            else:
+                reason = "its own tests fail"
+            tamper["ok"] = False
+            tamper["files"] = sorted(set(tamper["files"]) | set(decl))
+            tamper["why"] = [f"declared test change {d} lapsed: {reason}" for d in decl] + tamper["why"]
+            tamper["items"] = ([{"file": d, "code": "declared_change_lapsed", "reason": reason,
+                                 "why": f"declared test change {d} lapsed: {reason}"} for d in decl]
+                               + list(tamper.get("items") or []))
+            tamper["declared"] = []
+
+    tc_res = None
+    tcmd = str(plan.meta.get("typecheck") or "").strip()
+    if typecheck and tcmd:
+        code, dur, out = _sh(tcmd, ws, test_timeout)
+        tc_res = {"cmd": tcmd, "ok": code == 0, "exit": code, "dur_s": round(dur, 2), "out_tail": out[-OUT_TAIL:]}
+    ok = (all(c["ok"] for c in criteria if c["ok"] is not None) and scope["ok"] and tamper["ok"]
+          and confinement["ok"] and regression["ok"] is not False and (tc_res is None or tc_res["ok"]))
+    ci_res = None
+    if ci and ok:    # the project's own CI is the last and slowest check: never spent on work that is already red
+        from . import cigate
+        ci_res = cigate.check_handoff(plan, ws, None if ci_deadline is None else ci_deadline - time.monotonic())
+        if ci_res is not None and not ci_res.get("skipped") and ci_res.get("ok") is not True:
+            ok = False
+    summary = _summary(criteria, scope, tamper, regression, manual, confinement)
+    if ci_res is not None and not ci_res.get("skipped"):
+        summary += ", CI check " + ("passed" if ci_res.get("ok") else "FAILED")
+    if regression.get("others_failing"):
+        summary += " (failures are in other tasks' tests)"
+    report = {"ok": bool(ok), "at": _now_iso(), "criteria": criteria, "manual": manual, "notes": notes, "scope": scope,
+              "tamper": tamper, "confinement": confinement, "regression": regression, "summary": summary}
+    if tc_res is not None:
+        report["typecheck"] = tc_res
+    if ci_res is not None:
+        report["ci"] = ci_res
+    if generated:
+        report["generated"] = generated
+    report["findings"] = fnd.of(report)       # facts -> typed problems (code, evidence, clearable_by)
+    if screen_out:
+        report["screen"] = screen_out
+    if base_ref:
+        report["base"] = base_ref
+    if journal_result:
+        journal.verify_result(
+            rel, nid, report["ok"],
+            criteria=[{"kind": c["kind"], "cmd": c["cmd"], "ok": c["ok"], "exit": c["exit"], "dur": c["dur_s"]}
+                      for c in criteria],
+            scope_violations=scope["outside"], tamper=not tamper["ok"], regression=regression["ok"] is False,
+            live_checkout_changed=list(confinement["files"]), summary=report["summary"], report=report)
+    return report
+
+
+def format_report(r: dict) -> str:
+    """Compact text for the CLI / MCP."""
+    lines = [("PASS" if r["ok"] else "FAIL") + ": " + r["summary"]]
+    for c in r["criteria"]:
+        mark = {True: "\u2713", False: "\u2717", None: "\u00b7"}[c["ok"]]
+        what = c["cmd"] or c["source_line"]
+        extra = f" (exit {c['exit']}, {c['dur_s']}s)" if c["exit"] is not None or c["dur_s"] else ""
+        if c["kind"] == "screen":
+            lines.append(f"  {mark} {what}")
+            lines += ["      " + ln for ln in (c["out_tail"] or "").splitlines()]
+            continue
+        lines.append(f"  {mark} {c['kind']}: {what}{extra}")
+        if c["ok"] is False and c["out_tail"]:
+            lines += ["      " + ln for ln in c["out_tail"].strip().splitlines()[-6:]]
+    if r.get("screen"):
+        lines.append("  screenshots and facts.json: " + r["screen"]["out"])
+    if r["scope"]["outside"]:
+        lines.append("  outside scope: " + ", ".join(r["scope"]["outside"]))
+    if r["scope"].get("others"):
+        lines.append("  other workers' files (ignored): " + ", ".join(r["scope"]["others"]))
+    for w in r["tamper"]["why"]:
+        lines.append("  tamper: " + w)
+    if r["tamper"].get("declared"):
+        note = r["tamper"].get("note")
+        lines.append("  declared test change (the plan named this change): " + ", ".join(r["tamper"]["declared"])
+                     + (f" - {note}" if note else ""))
+    for w in (r.get("confinement") or {}).get("why") or []:
+        lines.append("  outside the workspace (live checkout): " + w)
+    ci = r.get("ci")
+    if isinstance(ci, dict) and not ci.get("skipped"):
+        from . import cigate
+        if ci.get("ok") is not True:
+            lines.append("  " + cigate.format_failure(ci).replace("\n", "\n      "))
+        else:
+            lines.append(f"  \u2713 CI check: {ci.get('cmd')} ({ci.get('dur')}s)")
+        if cigate.skipped_note(ci):
+            lines.append("  " + cigate.skipped_note(ci))
+    elif isinstance(ci, dict):
+        lines.append("  CI check not run: " + str(ci.get("skipped")))
+    g = r["regression"]
+    if g["ok"] is False:
+        was = f", was {_fmt_counts(g['baseline'])}" if g.get("scoped") is None else ""
+        lines.append(f"  regression: `{g['cmd']}` now {_fmt_counts(g['now'])}{was}")
+        if g.get("scoped"):
+            files = ", ".join(g["scoped"][:6]) + (f" (+{len(g['scoped']) - 6} more)" if len(g["scoped"]) > 6 else "")
+            lines.append(f"  scope: only the {len(g['scoped'])} test file(s) that touch the changed files ran: {files}")
+    return "\n".join(lines)
+
+
+# ---- lane-flow gate (hermes/plugins/plangraph-gate) -------------------------------------------------------
+
+def parse_lane_key(key: str | None) -> tuple[str, str] | None:
+    """A lane-flow card's idempotency key `plangraph:<plan>.md:<node>` -> (plan, node). The old flow's
+    `...:<node>:build:<n>` and `...:<node>:review-retry:<card>` keys give None."""
+    if not key or not key.startswith("plangraph:"):
+        return None
+    plan, _, node = key[len("plangraph:"):].rpartition(":")
+    return (plan, node) if plan.endswith(".md") and node else None
+
+
+def report_hash(report: dict) -> str:
+    """Short, stable id of a verify report: what the gate stamps into hand-off metadata."""
+    blob = json.dumps(report, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def gate_info(plan_path: str, nid: str) -> dict:
+    """{"lane": bool, "reviewer": str, "node": nid}: is this a lane-flow plan with that leaf node.
+    Cheap (reads the plan only); never raises."""
+    from . import service as svc
+    try:
+        plan = svc.load_plan(svc.VAULT, svc._safe_rel(plan_path))
+    except (OSError, ValueError, KeyError):
+        return {"lane": False, "reviewer": "", "node": nid}
+    node = plan.nodes.get(nid)
+    lane = (str(plan.meta.get("flow") or "").strip().lower() == "lane" and node is not None and not node.children)
+    return {"lane": bool(lane), "reviewer": str(plan.meta.get("reviewer") or "").strip() if lane else "", "node": nid}
+
+
+def gate(plan_path: str, nid: str, workspace: str | None = None) -> dict:
+    """What the Hermes gate plugin needs, as one JSON-able dict. {"lane": False} when the plan is not
+    lane flow or the node is not one of its tasks; else verify runs (and journals) and the result has
+    ok, text (the report as `plangraph verify` prints it), hash and the report. A verify that cannot
+    run gives {"lane": True, "error": why}: the gate holds the hand-off rather than waving it through."""
+    info = gate_info(plan_path, nid)
+    if not info["lane"]:
+        return {"lane": False}
+    try:
+        # hand-off: the accept lines plus the tests that touch the card's changed files — the full
+        # suite runs once at landing, so a review round does not re-pay it
+        # the CI check gets what is left of the caller's time (the Hermes hook limit, handed over by the plugin)
+        try:
+            budget = float(os.environ.get("PLANGRAPH_GATE_BUDGET") or 0) or None
+        except ValueError:
+            budget = None
+        report = run(plan_path, nid, workspace or None, handoff=True, ci=True,
+                     ci_deadline=None if budget is None else time.monotonic() + budget - 15.0)
+    except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as e:
+        return {"lane": True, "reviewer": info["reviewer"], "error": f"{type(e).__name__}: {e}"}
+    return {"lane": True, "reviewer": info["reviewer"], "ok": bool(report["ok"]), "text": format_report(report),
+            "hash": report_hash(report), "report": report}
+
+
+def _main(argv: list[str]) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(prog="python -m plangraph.verify",
+                                 description="Lane-flow gate entry point: one JSON line on stdout.")
+    ap.add_argument("--gate", nargs=2, metavar=("PLAN", "NODE"), required=True)
+    ap.add_argument("--workspace", default="")
+    a = ap.parse_args(argv)
+    try:
+        out = gate(a.gate[0], a.gate[1], a.workspace or None)
+    except Exception as e:  # never a traceback instead of the JSON line
+        out = {"lane": True, "error": f"{type(e).__name__}: {e}"}
+    print(json.dumps(out, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

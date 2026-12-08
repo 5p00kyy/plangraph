@@ -1,0 +1,5909 @@
+{
+ "factory": {
+  "plans": [
+   {
+    "path": "Projects/Window Garden/Plan.md",
+    "title": "Window Garden",
+    "project": "Window Garden",
+    "mtime": "#-30",
+    "leaves": 17,
+    "done": 3,
+    "ready": 2,
+    "errors": 0,
+    "warnings": 0
+   },
+   {
+    "path": "Projects/Old Shed/Plan.md",
+    "title": "Old Shed",
+    "project": "Old Shed",
+    "mtime": "#-1500000",
+    "leaves": 6,
+    "done": 2,
+    "ready": 0,
+    "errors": 0,
+    "warnings": 0
+   }
+  ],
+  "plan": {
+   "path": "Projects/Window Garden/Plan.md",
+   "title": "Window Garden",
+   "meta": {
+    "type": "plan",
+    "project": "Window Garden",
+    "autonomy": "shadow"
+   },
+   "root": "root",
+   "base": {
+    "Projects/Window Garden/Plan.md": "0000000000000000"
+   },
+   "files": [
+    "Projects/Window Garden/Plan.md"
+   ],
+   "nodes": [
+    {
+     "id": "root",
+     "title": "Window Garden",
+     "parent": null,
+     "children": [
+      "g-found",
+      "g-feat",
+      "g-rel"
+     ],
+     "depth": 0,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 1,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "A small app that reminds you to water your plants.",
+     "progress": {
+      "done": 3,
+      "total": 17,
+      "weight_done": 6.0,
+      "weight_total": 34.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "checks": [],
+     "wave": null,
+     "held": null
+    },
+    {
+     "id": "g-found",
+     "title": "Foundations",
+     "parent": "root",
+     "children": [
+      "schema",
+      "storage",
+      "seed",
+      "settings"
+     ],
+     "depth": 1,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 3,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 3,
+      "total": 4,
+      "weight_done": 6.0,
+      "weight_total": 8.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "checks": [],
+     "wave": null,
+     "held": null
+    },
+    {
+     "id": "g-feat",
+     "title": "Features",
+     "parent": "root",
+     "children": [
+      "reminders",
+      "photo",
+      "search",
+      "tags",
+      "export",
+      "notif",
+      "offline",
+      "sync",
+      "widget",
+      "share"
+     ],
+     "depth": 1,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 3,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 10,
+      "weight_done": 0.0,
+      "weight_total": 20.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "checks": [],
+     "wave": null,
+     "held": null
+    },
+    {
+     "id": "g-rel",
+     "title": "Release",
+     "parent": "root",
+     "children": [
+      "name",
+      "store",
+      "beta"
+     ],
+     "depth": 1,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 3,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 3,
+      "weight_done": 0.0,
+      "weight_total": 6.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "checks": [],
+     "wave": null,
+     "held": null
+    },
+    {
+     "id": "schema",
+     "title": "Plant database schema",
+     "parent": "g-found",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [],
+     "code": [
+      "app/db/schema.py"
+     ],
+     "accept": [
+      "test: tests/test_schema.py"
+     ],
+     "card": "c-schema",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": null,
+     "held": null,
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T0",
+      "reasons": [
+       "owns one new file, nothing depends on it yet"
+      ],
+      "summary": "2 checks green · 1 file changed · tests 24 pass (was 18)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_schema.py",
+         "cmd": "pytest tests/test_schema.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        },
+        {
+         "kind": "file",
+         "source_line": "file: app/db/schema.py",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/db/schema.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 18,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 24,
+         "failed": 0
+        }
+       },
+       "summary": "2 checks green · 1 file changed · tests 24 pass (was 18)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Schema matches the plan; migration is reversible."
+       ],
+       "card": "rv-101",
+       "model": "reviewer-large"
+      },
+      "commit": "a1b2c3d",
+      "landed_at": "@-240",
+      "since": null
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Plant database schema",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "storage",
+     "title": "Local storage layer",
+     "parent": "g-found",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "schema"
+     ],
+     "code": [
+      "app/storage.py"
+     ],
+     "accept": [
+      "test: tests/test_storage.py"
+     ],
+     "card": "c-storage",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": null,
+     "held": null,
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T1",
+      "reasons": [
+       "owns storage.py, 5 files import it"
+      ],
+      "summary": "3 checks green · 2 files changed · tests 31 pass (was 24)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_storage.py",
+         "cmd": "pytest tests/test_storage.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        },
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_roundtrip.py",
+         "cmd": "pytest tests/test_roundtrip.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        },
+        {
+         "kind": "file",
+         "source_line": "file: app/storage.py",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/storage.py",
+         "tests/test_storage.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 24,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        }
+       },
+       "summary": "3 checks green · 2 files changed · tests 31 pass (was 24)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Round-trip test is real; no mocks of the file system."
+       ],
+       "card": "rv-102",
+       "model": "reviewer-large"
+      },
+      "commit": "e4f5a6b",
+      "landed_at": "@-1500",
+      "since": null
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Local storage layer",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "seed",
+     "title": "Seed data importer",
+     "parent": "g-found",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "schema"
+     ],
+     "code": [
+      "app/seed.py"
+     ],
+     "accept": [
+      "run: python -m app.seed --dry"
+     ],
+     "card": "c-seed",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": null,
+     "held": null,
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T0",
+      "reasons": [
+       "picked for a spot check was off; low risk"
+      ],
+      "summary": "1 check green · 1 file changed",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "run: python -m app.seed --dry",
+         "cmd": "python -m app.seed --dry",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/seed.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        }
+       },
+       "summary": "1 check green · 1 file changed"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [],
+       "card": "rv-103",
+       "model": "reviewer-large"
+      },
+      "commit": "9c8d7e6",
+      "landed_at": "@-900",
+      "since": null
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Seed data importer",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "settings",
+     "title": "Settings screen",
+     "parent": "g-found",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "next",
+     "eff": "ready",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/ui/settings.py"
+     ],
+     "accept": [
+      "test: tests/test_settings.py"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": true,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "reopened after you undid it"
+      ],
+      "summary": "2 checks green · 1 file changed",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_settings.py",
+         "cmd": "pytest tests/test_settings.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/ui/settings.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": null,
+        "now": null
+       },
+       "summary": "2 checks green · 1 file changed"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [],
+       "card": "rv-100",
+       "model": "reviewer-large"
+      },
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "reminders",
+     "title": "Watering reminders",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/reminders.py",
+      "app/schedule.py"
+     ],
+     "accept": [
+      "test: tests/test_reminders.py",
+      "run: python -m app.reminders --list"
+     ],
+     "card": "c-reminders",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "building",
+      "tier": null,
+      "reasons": [
+       "owns schedule.py, 4 files import it"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-130"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Watering reminders",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "photo",
+     "title": "Photo log",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/photos.py"
+     ],
+     "accept": [
+      "test: tests/test_photos.py"
+     ],
+     "card": "c-photo",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "rework",
+      "tier": null,
+      "reasons": [
+       "second try: the first one failed a check"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-300"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Photo log",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "search",
+     "title": "Plant search",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/search.py"
+     ],
+     "accept": [
+      "test: tests/test_search.py"
+     ],
+     "card": "c-search",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "verifying",
+      "tier": null,
+      "reasons": [
+       "running its checks"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-40"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Plant search",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "tags",
+     "title": "Tags and filters",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "review",
+     "eff": "review",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/tags.py"
+     ],
+     "accept": [
+      "test: tests/test_tags.py"
+     ],
+     "card": "c-tags",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "reviewing",
+      "tier": "T0",
+      "reasons": [
+       "a reviewer is reading it; lands itself if they approve"
+      ],
+      "summary": "2 checks green · 1 file changed · tests 33 pass (was 31)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_tags.py",
+         "cmd": "pytest tests/test_tags.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        },
+        {
+         "kind": "file",
+         "source_line": "file: app/tags.py",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/tags.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 33,
+         "failed": 0
+        }
+       },
+       "summary": "2 checks green · 1 file changed · tests 33 pass (was 31)"
+      },
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-60"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Tags and filters",
+       "status": "review",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "export",
+     "title": "Export to CSV",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "review",
+     "eff": "review",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/export.py"
+     ],
+     "accept": [
+      "test: tests/test_export.py",
+      "you: opens cleanly in a spreadsheet"
+     ],
+     "card": "c-export",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "reviewing",
+      "tier": "T2",
+      "reasons": [
+       "one check is yours: it opens cleanly in a spreadsheet",
+       "the file format is public"
+      ],
+      "summary": "1 check green · 1 for you · 1 file changed · tests 34 pass (was 31)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_export.py",
+         "cmd": "pytest tests/test_export.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        },
+        {
+         "kind": "manual",
+         "source_line": "you: opens cleanly in a spreadsheet",
+         "cmd": null,
+         "ok": null,
+         "exit": null,
+         "dur_s": null,
+         "out_tail": ""
+        }
+       ],
+       "manual": [
+        "opens cleanly in a spreadsheet"
+       ],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/export.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 34,
+         "failed": 0
+        }
+       },
+       "summary": "1 check green · 1 for you · 1 file changed · tests 34 pass (was 31)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Quoting of commas in plant names is handled.",
+        "Did not open the file in a real spreadsheet; that is the manual check."
+       ],
+       "card": "rv-109",
+       "model": "reviewer-large"
+      },
+      "commit": null,
+      "landed_at": null,
+      "since": "@-500"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Export to CSV",
+       "status": "review",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "notif",
+     "title": "Push notifications",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "blocked",
+     "eff": "blocked",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "reminders"
+     ],
+     "code": [
+      "app/push.py"
+     ],
+     "accept": [
+      "test: tests/test_push.py",
+      "file: app/push.py"
+     ],
+     "card": "c-notif",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 2,
+     "held": null,
+     "pipeline": {
+      "stage": "stopped",
+      "tier": "T3",
+      "reasons": [
+       "a check failed: tests/test_push.py (1 of 4 tests)",
+       "it edited a test file it does not own"
+      ],
+      "summary": "1 check red · 3 files changed · tests 28 pass (was 31)",
+      "verify": {
+       "ok": false,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_push.py",
+         "cmd": "pytest tests/test_push.py",
+         "ok": false,
+         "exit": 1,
+         "dur_s": 3.1,
+         "out_tail": "FAILED test_push_retries - assert 2 == 3"
+        },
+        {
+         "kind": "file",
+         "source_line": "file: app/push.py",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": false,
+        "outside": [
+         "tests/test_schema.py"
+        ],
+        "owned_changed": [
+         "app/push.py",
+         "tests/test_push.py"
+        ]
+       },
+       "tamper": {
+        "ok": false,
+        "files": [
+         "tests/test_push.py"
+        ],
+        "why": [
+         "a failing assertion was loosened"
+        ]
+       },
+       "regression": {
+        "ok": false,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        },
+        "now": {
+         "exit": 1,
+         "passed": 28,
+         "failed": 3
+        }
+       },
+       "summary": "1 check red · 3 files changed · tests 28 pass (was 31)"
+      },
+      "review": {
+       "verdict": "block",
+       "lines": [
+        "The retry test was weakened to pass.",
+        "Changed tests/test_schema.py, which belongs to another task."
+       ],
+       "card": "rv-110",
+       "model": "reviewer-large"
+      },
+      "commit": null,
+      "landed_at": null,
+      "since": "@-200"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Push notifications",
+       "status": "review",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "offline",
+     "title": "Offline cache",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "blocked",
+     "eff": "blocked",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/cache.py"
+     ],
+     "accept": [
+      "test: tests/test_cache.py"
+     ],
+     "card": "c-offline",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "stopped",
+      "tier": "T3",
+      "reasons": [
+       "it touched config/protected.example, a protected file"
+      ],
+      "summary": "2 checks green · 2 files changed · outside its files",
+      "verify": {
+       "ok": false,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_cache.py",
+         "cmd": "pytest tests/test_cache.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": false,
+        "outside": [
+         "config/protected.example"
+        ],
+        "owned_changed": [
+         "app/cache.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 35,
+         "failed": 0
+        }
+       },
+       "summary": "2 checks green · 2 files changed · outside its files"
+      },
+      "review": {
+       "verdict": "changes",
+       "lines": [
+        "Cache works, but it also rewrote a protected config file."
+       ],
+       "card": "rv-111",
+       "model": "reviewer-large"
+      },
+      "commit": null,
+      "landed_at": null,
+      "since": "@-700"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Offline cache",
+       "status": "review",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "sync",
+     "title": "Cloud sync",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "next",
+     "eff": "ready",
+     "kind": "task",
+     "size": "L",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/sync.py"
+     ],
+     "accept": [
+      "test: tests/test_sync.py"
+     ],
+     "card": "c-sync",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": true,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "queued",
+      "tier": null,
+      "reasons": [
+       "queued, not started: press Start"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Cloud sync",
+       "status": "blocked",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "widget",
+     "title": "Home screen widget",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "next",
+     "eff": "ready",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/widget.py"
+     ],
+     "accept": [
+      "test: tests/test_widget.py"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": true,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "ready to send"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "share",
+     "title": "Share a plant card",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "photo"
+     ],
+     "code": [
+      "app/share.py"
+     ],
+     "accept": [
+      "test: tests/test_share.py"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [
+      "photo"
+     ],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 2,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Photo log"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "name",
+     "title": "Pick the app name",
+     "parent": "g-rel",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "decision",
+     "size": "S",
+     "owner": "you",
+     "needs": [
+      "reminders"
+     ],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [
+      {
+       "label": "Sprig",
+       "detail": "short, easy to say",
+       "text": "Sprig"
+      },
+      {
+       "label": "Window Garden",
+       "detail": "says what it is",
+       "text": "Window Garden"
+      }
+     ],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [
+      "reminders"
+     ],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 2,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "store",
+     "title": "Store listing",
+     "parent": "g-rel",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "name",
+      "export"
+     ],
+     "code": [
+      "store/listing.md"
+     ],
+     "accept": [
+      "file: store/listing.md"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [
+      "name",
+      "export"
+     ],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 3,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Pick the app name"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "beta",
+     "title": "Try it on your phone",
+     "parent": "g-rel",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "gate",
+     "size": "S",
+     "owner": "you",
+     "needs": [
+      "store"
+     ],
+     "code": [],
+     "accept": [
+      "you: plants reminders arrive on time"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [
+      "store"
+     ],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 4,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    }
+   ],
+   "edges": [
+    {
+     "source": "schema",
+     "target": "storage"
+    },
+    {
+     "source": "schema",
+     "target": "seed"
+    },
+    {
+     "source": "storage",
+     "target": "settings"
+    },
+    {
+     "source": "storage",
+     "target": "reminders"
+    },
+    {
+     "source": "storage",
+     "target": "photo"
+    },
+    {
+     "source": "storage",
+     "target": "search"
+    },
+    {
+     "source": "storage",
+     "target": "tags"
+    },
+    {
+     "source": "storage",
+     "target": "export"
+    },
+    {
+     "source": "reminders",
+     "target": "notif"
+    },
+    {
+     "source": "storage",
+     "target": "offline"
+    },
+    {
+     "source": "storage",
+     "target": "sync"
+    },
+    {
+     "source": "storage",
+     "target": "widget"
+    },
+    {
+     "source": "photo",
+     "target": "share"
+    },
+    {
+     "source": "reminders",
+     "target": "name"
+    },
+    {
+     "source": "name",
+     "target": "store"
+    },
+    {
+     "source": "export",
+     "target": "store"
+    },
+    {
+     "source": "store",
+     "target": "beta"
+    }
+   ],
+   "leaf_deps": {
+    "schema": [],
+    "storage": [
+     "schema"
+    ],
+    "seed": [
+     "schema"
+    ],
+    "settings": [
+     "schema",
+     "storage"
+    ],
+    "reminders": [
+     "schema",
+     "storage"
+    ],
+    "photo": [
+     "schema",
+     "storage"
+    ],
+    "search": [
+     "schema",
+     "storage"
+    ],
+    "tags": [
+     "schema",
+     "storage"
+    ],
+    "export": [
+     "schema",
+     "storage"
+    ],
+    "notif": [
+     "schema",
+     "storage",
+     "reminders"
+    ],
+    "offline": [
+     "schema",
+     "storage"
+    ],
+    "sync": [
+     "schema",
+     "storage"
+    ],
+    "widget": [
+     "schema",
+     "storage"
+    ],
+    "share": [
+     "schema",
+     "storage",
+     "photo"
+    ],
+    "name": [
+     "schema",
+     "storage",
+     "reminders"
+    ],
+    "store": [
+     "schema",
+     "storage",
+     "reminders",
+     "name",
+     "export"
+    ],
+    "beta": [
+     "schema",
+     "storage",
+     "reminders",
+     "name",
+     "export",
+     "store"
+    ]
+   },
+   "critical": [
+    "storage",
+    "reminders",
+    "notif",
+    "store",
+    "beta"
+   ],
+   "critical_weight": 10.0,
+   "waves": [
+    {
+     "index": 1,
+     "nodes": [
+      "settings",
+      "reminders",
+      "photo",
+      "search",
+      "tags",
+      "export",
+      "offline",
+      "sync",
+      "widget"
+     ],
+     "deferred": [],
+     "weight": 18.0
+    },
+    {
+     "index": 2,
+     "nodes": [
+      "notif",
+      "share",
+      "name"
+     ],
+     "deferred": [],
+     "weight": 6.0
+    },
+    {
+     "index": 3,
+     "nodes": [
+      "store"
+     ],
+     "deferred": [],
+     "weight": 2.0
+    },
+    {
+     "index": 4,
+     "nodes": [
+      "beta"
+     ],
+     "deferred": [],
+     "weight": 2.0
+    }
+   ],
+   "conflicts": [],
+   "checks": [],
+   "cycles": [],
+   "repo": null,
+   "summary": {
+    "leaves": 17,
+    "done": 3,
+    "active": 3,
+    "ready": 3,
+    "errors": 0,
+    "warnings": 0,
+    "waves": 4,
+    "conflicts": 0
+   },
+   "generated": 0
+  },
+  "acts": {
+   "reminders": {
+    "card": "c-reminders",
+    "status": "running",
+    "board": "garden",
+    "session": "s-reminders",
+    "model": "worker-small",
+    "tools": 14,
+    "tokens_in": 41000,
+    "tokens_out": 3200,
+    "started": "#-150",
+    "last": "#-3",
+    "steps": [
+     {
+      "t": "#-36",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "reading app/storage.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-27",
+      "kind": "think",
+      "tool": null,
+      "text": "how should the schedule repeat across months",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-18",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "writing app/schedule.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-9",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing app/reminders.py",
+      "result": null,
+      "ok": null
+     }
+    ]
+   },
+   "photo": {
+    "card": "c-photo",
+    "status": "running",
+    "board": "garden",
+    "session": "s-photo",
+    "model": "worker-small",
+    "tools": 14,
+    "tokens_in": 41000,
+    "tokens_out": 3200,
+    "started": "#-150",
+    "last": "#-3",
+    "steps": [
+     {
+      "t": "#-36",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "reading tests/test_photos.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-27",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing app/photos.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-18",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "pytest tests/test_photos.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-9",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing app/photos.py",
+      "result": null,
+      "ok": null
+     }
+    ]
+   }
+  },
+  "digest": {
+   "items": [
+    {
+     "node": "schema",
+     "title": "Plant database schema",
+     "commit": "a1b2c3d",
+     "tier": "T0",
+     "summary": "2 checks green · 1 file changed · tests 24 pass (was 18)",
+     "verdict": "approve",
+     "at": "@-240",
+     "undone": false
+    },
+    {
+     "node": "seed",
+     "title": "Seed data importer",
+     "commit": "9c8d7e6",
+     "tier": "T0",
+     "summary": "1 check green · 1 file changed",
+     "verdict": "approve",
+     "at": "@-900",
+     "undone": false
+    },
+    {
+     "node": "storage",
+     "title": "Local storage layer",
+     "commit": "e4f5a6b",
+     "tier": "T1",
+     "summary": "3 checks green · 2 files changed · tests 31 pass (was 24)",
+     "verdict": "approve",
+     "at": "@-1500",
+     "undone": false
+    },
+    {
+     "node": "settings",
+     "title": "Settings screen",
+     "commit": "5d4c3b2",
+     "tier": "T1",
+     "summary": "2 checks green · 1 file changed",
+     "verdict": "approve",
+     "at": "@-14000",
+     "undone": true
+    }
+   ],
+   "since": "@-86400"
+  },
+  "autopilot": {
+   "mode": "shadow",
+   "paused": false,
+   "flow": "lane"
+  },
+  "journal": [
+   {
+    "ts": "#-60",
+    "time": "@-60",
+    "plan": "Projects/Window Garden/Plan.md",
+    "actor": "dispatch",
+    "kind": "card.dispatched",
+    "node": "tags",
+    "card": "c-tags"
+   },
+   {
+    "ts": "#-200",
+    "time": "@-200",
+    "plan": "Projects/Window Garden/Plan.md",
+    "actor": "verify",
+    "kind": "verify.result",
+    "node": "notif",
+    "ok": false
+   },
+   {
+    "ts": "#-240",
+    "time": "@-240",
+    "plan": "Projects/Window Garden/Plan.md",
+    "actor": "web",
+    "kind": "owner.action",
+    "node": "schema",
+    "action": "accept"
+   }
+  ],
+  "needs": [
+   {
+    "kind": "stopped",
+    "plan": "Projects/Window Garden/Plan.md",
+    "plan_title": "Window Garden",
+    "node": "notif",
+    "title": "Push notifications",
+    "reason": "Stopped: a check failed",
+    "since": "#-7200",
+    "url": "#/plan/Projects/Pocket%20Garden/Plan.md/notif"
+   },
+   {
+    "kind": "check",
+    "plan": "Projects/Window Garden/Plan.md",
+    "plan_title": "Window Garden",
+    "node": "export",
+    "title": "Export to a spreadsheet",
+    "reason": "One thing only you can check",
+    "since": "#-90000",
+    "url": "#/plan/Projects/Pocket%20Garden/Plan.md/export"
+   },
+   {
+    "kind": "stopped",
+    "plan": "Projects/Old Shed/Plan.md",
+    "plan_title": "Old Shed",
+    "node": "roof",
+    "title": "Roof panel list",
+    "reason": "Stopped: the worker stopped",
+    "since": "#-1300000",
+    "url": "#/plan/Projects/Old%20Shed/Plan.md/roof"
+   },
+   {
+    "kind": "decision",
+    "plan": "Projects/Old Shed/Plan.md",
+    "plan_title": "Old Shed",
+    "node": "paint",
+    "title": "Pick the paint",
+    "reason": "A choice only you can make",
+    "since": "#-1500000",
+    "url": "#/plan/Projects/Old%20Shed/Plan.md/paint"
+   }
+  ],
+  "extra_plans": [
+   {
+    "path": "Projects/Old Shed/Plan.md",
+    "title": "Old Shed",
+    "meta": {
+     "type": "plan",
+     "project": "Old Shed",
+     "autonomy": "shadow"
+    },
+    "root": "root",
+    "base": {
+     "Projects/Window Garden/Plan.md": "0000000000000000"
+    },
+    "files": [
+     "Projects/Window Garden/Plan.md"
+    ],
+    "nodes": [
+     {
+      "id": "root",
+      "title": "Old Shed",
+      "parent": null,
+      "children": [
+       "roof",
+       "paint"
+      ],
+      "depth": 0,
+      "file": "Projects/Old Shed/Plan.md",
+      "line": 1,
+      "status": "idea",
+      "eff": "active",
+      "kind": "task",
+      "size": "",
+      "owner": "",
+      "needs": [],
+      "code": [],
+      "accept": [],
+      "card": "",
+      "branch": "",
+      "subplan": "",
+      "answer": "",
+      "option": [],
+      "options": [],
+      "fields": {},
+      "desc": "Fix up the shed.",
+      "progress": {
+       "done": 2,
+       "total": 6,
+       "weight_done": 2.0,
+       "weight_total": 6.0
+      },
+      "ready": false,
+      "waiting_on": [],
+      "critical": false,
+      "slack": null,
+      "checks": [],
+      "wave": null,
+      "held": null
+     },
+     {
+      "id": "roof",
+      "title": "Roof panel list",
+      "parent": "root",
+      "children": [],
+      "depth": 1,
+      "file": "Projects/Old Shed/Plan.md",
+      "line": 10,
+      "status": "blocked",
+      "eff": "blocked",
+      "kind": "task",
+      "size": "M",
+      "owner": "",
+      "needs": [
+       "reminders"
+      ],
+      "code": [
+       "app/push.py"
+      ],
+      "accept": [
+       "test: tests/test_push.py",
+       "file: app/push.py"
+      ],
+      "card": "c-notif",
+      "branch": "",
+      "subplan": "",
+      "answer": "",
+      "option": [],
+      "options": [],
+      "fields": {},
+      "desc": "",
+      "progress": null,
+      "ready": false,
+      "waiting_on": [],
+      "critical": true,
+      "slack": 0.0,
+      "checks": [],
+      "wave": 2,
+      "held": null,
+      "pipeline": {
+       "stage": "stopped",
+       "tier": "T3",
+       "reasons": [
+        "the worker stopped: no measurements for the back wall"
+       ],
+       "summary": "1 check red · 3 files changed · tests 28 pass (was 31)",
+       "verify": {
+        "ok": false,
+        "criteria": [
+         {
+          "kind": "test",
+          "source_line": "test: tests/test_push.py",
+          "cmd": "pytest tests/test_push.py",
+          "ok": false,
+          "exit": 1,
+          "dur_s": 3.1,
+          "out_tail": "FAILED test_push_retries - assert 2 == 3"
+         },
+         {
+          "kind": "file",
+          "source_line": "file: app/push.py",
+          "cmd": null,
+          "ok": true,
+          "exit": 0,
+          "dur_s": 2.4,
+          "out_tail": ""
+         }
+        ],
+        "manual": [],
+        "scope": {
+         "ok": false,
+         "outside": [
+          "tests/test_schema.py"
+         ],
+         "owned_changed": [
+          "app/push.py",
+          "tests/test_push.py"
+         ]
+        },
+        "tamper": {
+         "ok": false,
+         "files": [
+          "tests/test_push.py"
+         ],
+         "why": [
+          "a failing assertion was loosened"
+         ]
+        },
+        "regression": {
+         "ok": false,
+         "cmd": "pytest -q",
+         "baseline": {
+          "exit": 0,
+          "passed": 31,
+          "failed": 0
+         },
+         "now": {
+          "exit": 1,
+          "passed": 28,
+          "failed": 3
+         }
+        },
+        "summary": "1 check red · 3 files changed · tests 28 pass (was 31)"
+       },
+       "review": {
+        "verdict": "block",
+        "lines": [
+         "The retry test was weakened to pass.",
+         "Changed tests/test_schema.py, which belongs to another task."
+        ],
+        "card": "rv-110",
+        "model": "reviewer-large"
+       },
+       "commit": null,
+       "landed_at": null,
+       "since": "@-1300000"
+      },
+      "live": {
+       "kanban": {
+        "board": "garden",
+        "title": "Push notifications",
+        "status": "review",
+        "assignee": "builder",
+        "last_run": {
+         "status": "completed",
+         "outcome": "completed",
+         "summary": "Built it; ran the tests."
+        }
+       },
+       "worker_done": true
+      }
+     },
+     {
+      "id": "paint",
+      "title": "Pick the paint",
+      "parent": "root",
+      "children": [],
+      "depth": 1,
+      "file": "Projects/Old Shed/Plan.md",
+      "line": 10,
+      "status": "idea",
+      "eff": "waiting",
+      "kind": "decision",
+      "size": "S",
+      "owner": "you",
+      "needs": [
+       "reminders"
+      ],
+      "code": [],
+      "accept": [],
+      "card": "",
+      "branch": "",
+      "subplan": "",
+      "answer": "",
+      "option": [],
+      "options": [
+       {
+        "label": "Sprig",
+        "detail": "short, easy to say",
+        "text": "Sprig"
+       },
+       {
+        "label": "Window Garden",
+        "detail": "says what it is",
+        "text": "Window Garden"
+       }
+      ],
+      "fields": {},
+      "desc": "",
+      "progress": null,
+      "ready": false,
+      "waiting_on": [
+       "reminders"
+      ],
+      "critical": false,
+      "slack": 0.0,
+      "checks": [],
+      "wave": 2,
+      "held": null,
+      "pipeline": {
+       "stage": "planned",
+       "tier": null,
+       "reasons": [],
+       "summary": null,
+       "verify": null,
+       "review": null,
+       "commit": null,
+       "landed_at": null,
+       "since": null
+      }
+     }
+    ],
+    "edges": [],
+    "leaf_deps": {},
+    "critical": [],
+    "critical_weight": 10.0,
+    "waves": [],
+    "conflicts": [],
+    "checks": [],
+    "cycles": [],
+    "repo": null,
+    "summary": {
+     "leaves": 17,
+     "done": 3,
+     "active": 3,
+     "ready": 3,
+     "errors": 0,
+     "warnings": 0,
+     "waves": 4,
+     "conflicts": 0
+    },
+    "generated": 0
+   }
+  ]
+ },
+ "empty": {
+  "plans": [
+   {
+    "path": "Projects/Window Garden/Plan.md",
+    "title": "Window Garden",
+    "project": "Window Garden",
+    "mtime": "#-30",
+    "leaves": 17,
+    "done": 3,
+    "ready": 2,
+    "errors": 0,
+    "warnings": 0
+   }
+  ],
+  "plan": {
+   "path": "Projects/Window Garden/Plan.md",
+   "title": "Window Garden",
+   "meta": {
+    "type": "plan",
+    "project": "Window Garden",
+    "autonomy": "shadow"
+   },
+   "root": "root",
+   "base": {
+    "Projects/Window Garden/Plan.md": "0000000000000000"
+   },
+   "files": [
+    "Projects/Window Garden/Plan.md"
+   ],
+   "nodes": [
+    {
+     "id": "root",
+     "title": "Window Garden",
+     "parent": null,
+     "children": [
+      "g-found",
+      "g-feat",
+      "g-rel"
+     ],
+     "depth": 0,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 1,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "A small app that reminds you to water your plants.",
+     "progress": {
+      "done": 3,
+      "total": 17,
+      "weight_done": 6.0,
+      "weight_total": 34.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "checks": [],
+     "wave": null,
+     "held": null
+    },
+    {
+     "id": "g-found",
+     "title": "Foundations",
+     "parent": "root",
+     "children": [
+      "schema",
+      "storage",
+      "seed",
+      "settings"
+     ],
+     "depth": 1,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 3,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 3,
+      "total": 4,
+      "weight_done": 6.0,
+      "weight_total": 8.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "checks": [],
+     "wave": null,
+     "held": null
+    },
+    {
+     "id": "g-feat",
+     "title": "Features",
+     "parent": "root",
+     "children": [
+      "reminders",
+      "photo",
+      "search",
+      "tags",
+      "export",
+      "notif",
+      "offline",
+      "sync",
+      "widget",
+      "share"
+     ],
+     "depth": 1,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 3,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 10,
+      "weight_done": 0.0,
+      "weight_total": 20.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "checks": [],
+     "wave": null,
+     "held": null
+    },
+    {
+     "id": "g-rel",
+     "title": "Release",
+     "parent": "root",
+     "children": [
+      "name",
+      "store",
+      "beta"
+     ],
+     "depth": 1,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 3,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 3,
+      "weight_done": 0.0,
+      "weight_total": 6.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "checks": [],
+     "wave": null,
+     "held": null
+    },
+    {
+     "id": "schema",
+     "title": "Plant database schema",
+     "parent": "g-found",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [],
+     "code": [
+      "app/db/schema.py"
+     ],
+     "accept": [
+      "test: tests/test_schema.py"
+     ],
+     "card": "c-schema",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": null,
+     "held": null,
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T0",
+      "reasons": [
+       "owns one new file, nothing depends on it yet"
+      ],
+      "summary": "2 checks green · 1 file changed · tests 24 pass (was 18)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_schema.py",
+         "cmd": "pytest tests/test_schema.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        },
+        {
+         "kind": "file",
+         "source_line": "file: app/db/schema.py",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/db/schema.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 18,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 24,
+         "failed": 0
+        }
+       },
+       "summary": "2 checks green · 1 file changed · tests 24 pass (was 18)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Schema matches the plan; migration is reversible."
+       ],
+       "card": "rv-101",
+       "model": "reviewer-large"
+      },
+      "commit": "a1b2c3d",
+      "landed_at": "@-240",
+      "since": null
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Plant database schema",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "storage",
+     "title": "Local storage layer",
+     "parent": "g-found",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "schema"
+     ],
+     "code": [
+      "app/storage.py"
+     ],
+     "accept": [
+      "test: tests/test_storage.py"
+     ],
+     "card": "c-storage",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": null,
+     "held": null,
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T1",
+      "reasons": [
+       "owns storage.py, 5 files import it"
+      ],
+      "summary": "3 checks green · 2 files changed · tests 31 pass (was 24)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_storage.py",
+         "cmd": "pytest tests/test_storage.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        },
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_roundtrip.py",
+         "cmd": "pytest tests/test_roundtrip.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        },
+        {
+         "kind": "file",
+         "source_line": "file: app/storage.py",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/storage.py",
+         "tests/test_storage.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 24,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        }
+       },
+       "summary": "3 checks green · 2 files changed · tests 31 pass (was 24)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Round-trip test is real; no mocks of the file system."
+       ],
+       "card": "rv-102",
+       "model": "reviewer-large"
+      },
+      "commit": "e4f5a6b",
+      "landed_at": "@-1500",
+      "since": null
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Local storage layer",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "seed",
+     "title": "Seed data importer",
+     "parent": "g-found",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "schema"
+     ],
+     "code": [
+      "app/seed.py"
+     ],
+     "accept": [
+      "run: python -m app.seed --dry"
+     ],
+     "card": "c-seed",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": null,
+     "held": null,
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T0",
+      "reasons": [
+       "picked for a spot check was off; low risk"
+      ],
+      "summary": "1 check green · 1 file changed",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "run: python -m app.seed --dry",
+         "cmd": "python -m app.seed --dry",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/seed.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 31,
+         "failed": 0
+        }
+       },
+       "summary": "1 check green · 1 file changed"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [],
+       "card": "rv-103",
+       "model": "reviewer-large"
+      },
+      "commit": "9c8d7e6",
+      "landed_at": "@-900",
+      "since": null
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Seed data importer",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "settings",
+     "title": "Settings screen",
+     "parent": "g-found",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "next",
+     "eff": "ready",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/ui/settings.py"
+     ],
+     "accept": [
+      "test: tests/test_settings.py"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": true,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "picked for a spot check"
+      ],
+      "summary": "2 checks green · 1 file changed",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "test: tests/test_settings.py",
+         "cmd": "pytest tests/test_settings.py",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.4,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "app/ui/settings.py"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "pytest -q",
+        "baseline": null,
+        "now": null
+       },
+       "summary": "2 checks green · 1 file changed"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [],
+       "card": "rv-100",
+       "model": "reviewer-large"
+      },
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "reminders",
+     "title": "Watering reminders",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/reminders.py",
+      "app/schedule.py"
+     ],
+     "accept": [
+      "test: tests/test_reminders.py",
+      "run: python -m app.reminders --list"
+     ],
+     "card": "c-reminders",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "building",
+      "tier": null,
+      "reasons": [
+       "owns schedule.py, 4 files import it"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-130"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Watering reminders",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "photo",
+     "title": "Photo log",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/photos.py"
+     ],
+     "accept": [
+      "test: tests/test_photos.py"
+     ],
+     "card": "c-photo",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "rework",
+      "tier": null,
+      "reasons": [
+       "second try: the first one failed a check"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-300"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Photo log",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "search",
+     "title": "Plant search",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/search.py"
+     ],
+     "accept": [
+      "test: tests/test_search.py"
+     ],
+     "card": "c-search",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "verifying",
+      "tier": null,
+      "reasons": [
+       "running its checks"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-40"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Plant search",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "tags",
+     "title": "Tags and filters",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "next",
+     "eff": "ready",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/tags.py"
+     ],
+     "accept": [
+      "test: tests/test_tags.py"
+     ],
+     "card": "c-tags",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": true,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "queued",
+      "tier": null,
+      "reasons": [
+       "queued, not started: press Start"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-60"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Tags and filters",
+       "status": "blocked",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "export",
+     "title": "Export to CSV",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/export.py"
+     ],
+     "accept": [
+      "test: tests/test_export.py",
+      "you: opens cleanly in a spreadsheet"
+     ],
+     "card": "c-export",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "verifying",
+      "tier": null,
+      "reasons": [
+       "running its checks"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-500"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Export to CSV",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "notif",
+     "title": "Push notifications",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "reminders"
+     ],
+     "code": [
+      "app/push.py"
+     ],
+     "accept": [
+      "test: tests/test_push.py",
+      "file: app/push.py"
+     ],
+     "card": "c-notif",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 2,
+     "held": null,
+     "pipeline": {
+      "stage": "building",
+      "tier": null,
+      "reasons": [
+       "owns the file, 3 files import it"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-200"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Push notifications",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "offline",
+     "title": "Offline cache",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/cache.py"
+     ],
+     "accept": [
+      "test: tests/test_cache.py"
+     ],
+     "card": "c-offline",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "building",
+      "tier": null,
+      "reasons": [
+       "owns the file, 3 files import it"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-700"
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Offline cache",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "sync",
+     "title": "Cloud sync",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "next",
+     "eff": "ready",
+     "kind": "task",
+     "size": "L",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/sync.py"
+     ],
+     "accept": [
+      "test: tests/test_sync.py"
+     ],
+     "card": "c-sync",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": true,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "queued",
+      "tier": null,
+      "reasons": [
+       "queued, not started: press Start"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     },
+     "live": {
+      "kanban": {
+       "board": "garden",
+       "title": "Cloud sync",
+       "status": "blocked",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "widget",
+     "title": "Home screen widget",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "next",
+     "eff": "ready",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "storage"
+     ],
+     "code": [
+      "app/widget.py"
+     ],
+     "accept": [
+      "test: tests/test_widget.py"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": true,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 1,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "ready to send"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "share",
+     "title": "Share a plant card",
+     "parent": "g-feat",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "photo"
+     ],
+     "code": [
+      "app/share.py"
+     ],
+     "accept": [
+      "test: tests/test_share.py"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [
+      "photo"
+     ],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 2,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Photo log"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "name",
+     "title": "Pick the app name",
+     "parent": "g-rel",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "reminders"
+     ],
+     "code": [],
+     "accept": [
+      "file: docs/name.md"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [
+      {
+       "label": "Sprig",
+       "detail": "short, easy to say",
+       "text": "Sprig"
+      },
+      {
+       "label": "Window Garden",
+       "detail": "says what it is",
+       "text": "Window Garden"
+      }
+     ],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [
+      "reminders"
+     ],
+     "critical": false,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 2,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "store",
+     "title": "Store listing",
+     "parent": "g-rel",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "name",
+      "export"
+     ],
+     "code": [
+      "store/listing.md"
+     ],
+     "accept": [
+      "file: store/listing.md"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [
+      "name",
+      "export"
+     ],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 3,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Pick the app name"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    },
+    {
+     "id": "beta",
+     "title": "Try it on your phone",
+     "parent": "g-rel",
+     "children": [],
+     "depth": 2,
+     "file": "Projects/Window Garden/Plan.md",
+     "line": 10,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "store"
+     ],
+     "code": [],
+     "accept": [
+      "test: tests/test_smoke.py"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": null,
+     "ready": false,
+     "waiting_on": [
+      "store"
+     ],
+     "critical": true,
+     "slack": 0.0,
+     "checks": [],
+     "wave": 4,
+     "held": null,
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null
+     }
+    }
+   ],
+   "edges": [
+    {
+     "source": "schema",
+     "target": "storage"
+    },
+    {
+     "source": "schema",
+     "target": "seed"
+    },
+    {
+     "source": "storage",
+     "target": "settings"
+    },
+    {
+     "source": "storage",
+     "target": "reminders"
+    },
+    {
+     "source": "storage",
+     "target": "photo"
+    },
+    {
+     "source": "storage",
+     "target": "search"
+    },
+    {
+     "source": "storage",
+     "target": "tags"
+    },
+    {
+     "source": "storage",
+     "target": "export"
+    },
+    {
+     "source": "reminders",
+     "target": "notif"
+    },
+    {
+     "source": "storage",
+     "target": "offline"
+    },
+    {
+     "source": "storage",
+     "target": "sync"
+    },
+    {
+     "source": "storage",
+     "target": "widget"
+    },
+    {
+     "source": "photo",
+     "target": "share"
+    },
+    {
+     "source": "reminders",
+     "target": "name"
+    },
+    {
+     "source": "name",
+     "target": "store"
+    },
+    {
+     "source": "export",
+     "target": "store"
+    },
+    {
+     "source": "store",
+     "target": "beta"
+    }
+   ],
+   "leaf_deps": {
+    "schema": [],
+    "storage": [
+     "schema"
+    ],
+    "seed": [
+     "schema"
+    ],
+    "settings": [
+     "schema",
+     "storage"
+    ],
+    "reminders": [
+     "schema",
+     "storage"
+    ],
+    "photo": [
+     "schema",
+     "storage"
+    ],
+    "search": [
+     "schema",
+     "storage"
+    ],
+    "tags": [
+     "schema",
+     "storage"
+    ],
+    "export": [
+     "schema",
+     "storage"
+    ],
+    "notif": [
+     "schema",
+     "storage",
+     "reminders"
+    ],
+    "offline": [
+     "schema",
+     "storage"
+    ],
+    "sync": [
+     "schema",
+     "storage"
+    ],
+    "widget": [
+     "schema",
+     "storage"
+    ],
+    "share": [
+     "schema",
+     "storage",
+     "photo"
+    ],
+    "name": [
+     "schema",
+     "storage",
+     "reminders"
+    ],
+    "store": [
+     "schema",
+     "storage",
+     "reminders",
+     "name",
+     "export"
+    ],
+    "beta": [
+     "schema",
+     "storage",
+     "reminders",
+     "name",
+     "export",
+     "store"
+    ]
+   },
+   "critical": [
+    "storage",
+    "reminders",
+    "notif",
+    "store",
+    "beta"
+   ],
+   "critical_weight": 10.0,
+   "waves": [
+    {
+     "index": 1,
+     "nodes": [
+      "settings",
+      "reminders",
+      "photo",
+      "search",
+      "tags",
+      "export",
+      "offline",
+      "sync",
+      "widget"
+     ],
+     "deferred": [],
+     "weight": 18.0
+    },
+    {
+     "index": 2,
+     "nodes": [
+      "notif",
+      "share",
+      "name"
+     ],
+     "deferred": [],
+     "weight": 6.0
+    },
+    {
+     "index": 3,
+     "nodes": [
+      "store"
+     ],
+     "deferred": [],
+     "weight": 2.0
+    },
+    {
+     "index": 4,
+     "nodes": [
+      "beta"
+     ],
+     "deferred": [],
+     "weight": 2.0
+    }
+   ],
+   "conflicts": [],
+   "checks": [],
+   "cycles": [],
+   "repo": null,
+   "summary": {
+    "leaves": 17,
+    "done": 3,
+    "active": 6,
+    "ready": 4,
+    "errors": 0,
+    "warnings": 0,
+    "waves": 4,
+    "conflicts": 0
+   },
+   "generated": 0
+  },
+  "acts": {
+   "reminders": {
+    "card": "c-reminders",
+    "status": "running",
+    "board": "garden",
+    "session": "s-reminders",
+    "model": "worker-small",
+    "tools": 14,
+    "tokens_in": 41000,
+    "tokens_out": 3200,
+    "started": "#-150",
+    "last": "#-3",
+    "steps": [
+     {
+      "t": "#-36",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "reading app/storage.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-27",
+      "kind": "think",
+      "tool": null,
+      "text": "how should the schedule repeat across months",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-18",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "writing app/schedule.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-9",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing app/reminders.py",
+      "result": null,
+      "ok": null
+     }
+    ]
+   },
+   "photo": {
+    "card": "c-photo",
+    "status": "running",
+    "board": "garden",
+    "session": "s-photo",
+    "model": "worker-small",
+    "tools": 14,
+    "tokens_in": 41000,
+    "tokens_out": 3200,
+    "started": "#-150",
+    "last": "#-3",
+    "steps": [
+     {
+      "t": "#-36",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "reading tests/test_photos.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-27",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing app/photos.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-18",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "pytest tests/test_photos.py",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-9",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing app/photos.py",
+      "result": null,
+      "ok": null
+     }
+    ]
+   },
+   "notif": {
+    "card": "c-notif",
+    "status": "running",
+    "board": "garden",
+    "session": "s-notif",
+    "model": "worker-small",
+    "tools": 14,
+    "tokens_in": 41000,
+    "tokens_out": 3200,
+    "started": "#-150",
+    "last": "#-3",
+    "steps": [
+     {
+      "t": "#-9",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "writing app/push.py",
+      "result": null,
+      "ok": null
+     }
+    ]
+   },
+   "offline": {
+    "card": "c-offline",
+    "status": "running",
+    "board": "garden",
+    "session": "s-offline",
+    "model": "worker-small",
+    "tools": 14,
+    "tokens_in": 41000,
+    "tokens_out": 3200,
+    "started": "#-150",
+    "last": "#-3",
+    "steps": [
+     {
+      "t": "#-9",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing app/cache.py",
+      "result": null,
+      "ok": null
+     }
+    ]
+   }
+  },
+  "digest": {
+   "items": [
+    {
+     "node": "schema",
+     "title": "Plant database schema",
+     "commit": "a1b2c3d",
+     "tier": "T0",
+     "summary": "2 checks green · 1 file changed · tests 24 pass (was 18)",
+     "verdict": "approve",
+     "at": "@-240",
+     "undone": false
+    },
+    {
+     "node": "seed",
+     "title": "Seed data importer",
+     "commit": "9c8d7e6",
+     "tier": "T0",
+     "summary": "1 check green · 1 file changed",
+     "verdict": "approve",
+     "at": "@-900",
+     "undone": false
+    },
+    {
+     "node": "storage",
+     "title": "Local storage layer",
+     "commit": "e4f5a6b",
+     "tier": "T1",
+     "summary": "3 checks green · 2 files changed · tests 31 pass (was 24)",
+     "verdict": "approve",
+     "at": "@-1500",
+     "undone": false
+    },
+    {
+     "node": "settings",
+     "title": "Settings screen",
+     "commit": "5d4c3b2",
+     "tier": "T1",
+     "summary": "2 checks green · 1 file changed",
+     "verdict": "approve",
+     "at": "@-14000",
+     "undone": false
+    }
+   ],
+   "since": "@-86400"
+  },
+  "autopilot": {
+   "mode": "shadow",
+   "paused": false
+  },
+  "journal": [
+   {
+    "ts": "#-60",
+    "time": "@-60",
+    "plan": "Projects/Window Garden/Plan.md",
+    "actor": "dispatch",
+    "kind": "card.dispatched",
+    "node": "tags",
+    "card": "c-tags"
+   },
+   {
+    "ts": "#-200",
+    "time": "@-200",
+    "plan": "Projects/Window Garden/Plan.md",
+    "actor": "verify",
+    "kind": "verify.result",
+    "node": "notif",
+    "ok": false
+   },
+   {
+    "ts": "#-240",
+    "time": "@-240",
+    "plan": "Projects/Window Garden/Plan.md",
+    "actor": "web",
+    "kind": "owner.action",
+    "node": "schema",
+    "action": "accept"
+   }
+  ]
+ },
+ "readme": {
+  "plans": [
+   {
+    "path": "Projects/Recipe box/Plan.md",
+    "title": "Recipe box",
+    "project": "Recipe box",
+    "mtime": "#-30",
+    "leaves": 13,
+    "done": 5,
+    "ready": 0,
+    "errors": 0,
+    "warnings": 0
+   }
+  ],
+  "plan": {
+   "path": "Projects/Recipe box/Plan.md",
+   "title": "Recipe box",
+   "meta": {
+    "type": "plan",
+    "project": "Recipe box",
+    "flow": "lane",
+    "board": "recipes",
+    "autonomy": "auto",
+    "assignee": "builder",
+    "reviewer": "reviewer",
+    "test": "node --test"
+   },
+   "root": "root",
+   "base": {
+    "Projects/Recipe box/Plan.md": "e5ae56a6276a6dbc"
+   },
+   "files": [
+    "Projects/Recipe box/Plan.md"
+   ],
+   "nodes": [
+    {
+     "id": "root",
+     "title": "Recipe box",
+     "parent": null,
+     "children": [
+      "stack",
+      "model",
+      "seed",
+      "list",
+      "search",
+      "detail",
+      "photos",
+      "shop",
+      "scale",
+      "export",
+      "speed",
+      "a11y",
+      "launch"
+     ],
+     "depth": 0,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 11,
+     "status": "idea",
+     "eff": "active",
+     "kind": "task",
+     "size": "",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "A small web app for keeping the recipes you actually cook: search them, scale the servings, build a shopping list.",
+     "progress": {
+      "done": 5,
+      "total": 13,
+      "weight_done": 6.0,
+      "weight_total": 18.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "wave": null,
+     "held": null,
+     "checks": []
+    },
+    {
+     "id": "stack",
+     "title": "Choose the stack",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 14,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [],
+     "code": [],
+     "accept": [
+      "file: package.json"
+     ],
+     "card": "t_b26dc72d",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 1,
+      "total": 1,
+      "weight_done": 1.0,
+      "weight_total": 1.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "wave": null,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T0",
+      "reasons": [
+       "owns its own files"
+      ],
+      "summary": "1 check green · 1 file changed",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "file",
+         "source_line": "file: package.json",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.0,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "package.json"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": null,
+       "summary": "1 check green · 1 file changed"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Matches the plan."
+       ],
+       "card": "t_3f8ae11a",
+       "model": "reviewer"
+      },
+      "commit": "a0b10c0",
+      "landed_at": "@-3000",
+      "since": "@-3000",
+      "lane_stage": "landed",
+      "round": 1
+     },
+     "live": {
+      "kanban": {
+       "board": "recipes",
+       "title": "Choose the stack",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "model",
+     "title": "Recipe data model",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 20,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "stack"
+     ],
+     "code": [
+      "web/data/recipes.json"
+     ],
+     "accept": [
+      "run: node --test web/test/model.test.js"
+     ],
+     "card": "t_1d06a0d7",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 1,
+      "total": 1,
+      "weight_done": 1.0,
+      "weight_total": 1.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "wave": null,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T1",
+      "reasons": [
+       "owns its own files"
+      ],
+      "summary": "1 check green · 1 file changed · tests 9 pass (was 4)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "run: node --test web/test/model.test.js",
+         "cmd": "node --test web/test/model.test.js",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.0,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "web/data/recipes.json"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "node --test",
+        "baseline": {
+         "exit": 0,
+         "passed": 4,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 9,
+         "failed": 0
+        }
+       },
+       "summary": "1 check green · 1 file changed · tests 9 pass (was 4)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Matches the plan."
+       ],
+       "card": "t_94045f67",
+       "model": "reviewer"
+      },
+      "commit": "a0b10c1",
+      "landed_at": "@-2400",
+      "since": "@-2400",
+      "lane_stage": "landed",
+      "round": 1
+     },
+     "live": {
+      "kanban": {
+       "board": "recipes",
+       "title": "Recipe data model",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "seed",
+     "title": "Seed recipes",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 28,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "model"
+     ],
+     "code": [
+      "web/data/seed.json"
+     ],
+     "accept": [
+      "run: node --test web/test/seed.test.js"
+     ],
+     "card": "t_92713d47",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 1,
+      "total": 1,
+      "weight_done": 1.0,
+      "weight_total": 1.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "wave": null,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T0",
+      "reasons": [
+       "owns its own files"
+      ],
+      "summary": "1 check green · 1 file changed · tests 12 pass (was 9)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "run: node --test web/test/seed.test.js",
+         "cmd": "node --test web/test/seed.test.js",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.0,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "web/data/seed.json"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "node --test",
+        "baseline": {
+         "exit": 0,
+         "passed": 9,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 12,
+         "failed": 0
+        }
+       },
+       "summary": "1 check green · 1 file changed · tests 12 pass (was 9)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Matches the plan."
+       ],
+       "card": "t_cd03219a",
+       "model": "reviewer"
+      },
+      "commit": "a0b10c2",
+      "landed_at": "@-1700",
+      "since": "@-1700",
+      "lane_stage": "landed",
+      "round": 1
+     },
+     "live": {
+      "kanban": {
+       "board": "recipes",
+       "title": "Seed recipes",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "list",
+     "title": "Recipe list",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 36,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "seed"
+     ],
+     "code": [
+      "web/list.js"
+     ],
+     "accept": [
+      "run: node --test web/test/list.test.js"
+     ],
+     "card": "t_38b62be4",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 1,
+      "total": 1,
+      "weight_done": 2.0,
+      "weight_total": 2.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "wave": null,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T1",
+      "reasons": [
+       "owns its own files"
+      ],
+      "summary": "1 check green · 1 file changed · tests 19 pass (was 12)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "run: node --test web/test/list.test.js",
+         "cmd": "node --test web/test/list.test.js",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.0,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "web/list.js"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "node --test",
+        "baseline": {
+         "exit": 0,
+         "passed": 12,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 19,
+         "failed": 0
+        }
+       },
+       "summary": "1 check green · 1 file changed · tests 19 pass (was 12)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Matches the plan."
+       ],
+       "card": "t_0d53e43d",
+       "model": "reviewer"
+      },
+      "commit": "a0b10c3",
+      "landed_at": "@-900",
+      "since": "@-900",
+      "lane_stage": "landed",
+      "round": 1
+     },
+     "live": {
+      "kanban": {
+       "board": "recipes",
+       "title": "Recipe list",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "search",
+     "title": "Search and tags",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 44,
+     "status": "done",
+     "eff": "done",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "list"
+     ],
+     "code": [
+      "web/search.js"
+     ],
+     "accept": [
+      "run: node --test web/test/search.test.js"
+     ],
+     "card": "t_3559d7ac",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 1,
+      "total": 1,
+      "weight_done": 1.0,
+      "weight_total": 1.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": null,
+     "wave": null,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "landed",
+      "tier": "T0",
+      "reasons": [
+       "owns its own files"
+      ],
+      "summary": "1 check green · 1 file changed · tests 24 pass (was 19)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "test",
+         "source_line": "run: node --test web/test/search.test.js",
+         "cmd": "node --test web/test/search.test.js",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 2.0,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "web/search.js"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "node --test",
+        "baseline": {
+         "exit": 0,
+         "passed": 19,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 24,
+         "failed": 0
+        }
+       },
+       "summary": "1 check green · 1 file changed · tests 24 pass (was 19)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Matches the plan."
+       ],
+       "card": "t_2471d443",
+       "model": "reviewer"
+      },
+      "commit": "a0b10c4",
+      "landed_at": "@-300",
+      "since": "@-300",
+      "lane_stage": "landed",
+      "round": 1
+     },
+     "live": {
+      "kanban": {
+       "board": "recipes",
+       "title": "Search and tags",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "detail",
+     "title": "Recipe page",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 52,
+     "status": "review",
+     "eff": "review",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "list"
+     ],
+     "code": [
+      "web/recipe.js",
+      "web/recipe.json"
+     ],
+     "accept": [
+      "run: node --test web/test/recipe.test.js",
+      "screen: element-visible .ingredient @phone",
+      "screen: no-page-errors"
+     ],
+     "card": "t_b7f90d4c",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 1,
+      "weight_done": 0,
+      "weight_total": 2.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": true,
+     "slack": 0.0,
+     "wave": 1,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "reviewing",
+      "tier": "T2",
+      "reasons": [
+       "a reviewer has read it; your turn",
+       "it is the page people open first"
+      ],
+      "summary": "3 checks green · 2 files changed · tests 17 pass (was 14)",
+      "verify": {
+       "ok": true,
+       "criteria": [
+        {
+         "kind": "run",
+         "source_line": "run: node --test web/test/recipe.test.js",
+         "cmd": "node --test web/test/recipe.test.js",
+         "ok": true,
+         "exit": 0,
+         "dur_s": 1.8,
+         "out_tail": ""
+        },
+        {
+         "kind": "screen",
+         "source_line": "screen: element-visible .ingredient @phone",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 4.2,
+         "out_tail": ""
+        },
+        {
+         "kind": "screen",
+         "source_line": "screen: no-page-errors",
+         "cmd": null,
+         "ok": true,
+         "exit": 0,
+         "dur_s": 0.1,
+         "out_tail": ""
+        }
+       ],
+       "manual": [],
+       "scope": {
+        "ok": true,
+        "outside": [],
+        "owned_changed": [
+         "web/recipe.js",
+         "web/recipe.json"
+        ]
+       },
+       "tamper": {
+        "ok": true,
+        "files": [],
+        "why": []
+       },
+       "regression": {
+        "ok": true,
+        "cmd": "node --test",
+        "baseline": {
+         "exit": 0,
+         "passed": 14,
+         "failed": 0
+        },
+        "now": {
+         "exit": 0,
+         "passed": 17,
+         "failed": 0
+        }
+       },
+       "summary": "3 checks green · 2 files changed · tests 17 pass (was 14)"
+      },
+      "review": {
+       "verdict": "approve",
+       "lines": [
+        "Ingredients render on a phone and the JSON matches the page.",
+        "Quantities and units match the recipe card."
+       ],
+       "card": "t_df450d1b",
+       "model": "reviewer"
+      },
+      "commit": null,
+      "landed_at": null,
+      "since": "@-300",
+      "lane_stage": "approved",
+      "round": 1
+     },
+     "live": {
+      "kanban": {
+       "board": "recipes",
+       "title": "Recipe page",
+       "status": "done",
+       "assignee": "builder",
+       "last_run": {
+        "status": "completed",
+        "outcome": "completed",
+        "summary": "Built it; ran the tests."
+       }
+      },
+      "worker_done": true
+     }
+    },
+    {
+     "id": "photos",
+     "title": "Photo upload",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 62,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "model"
+     ],
+     "code": [
+      "web/img/index.json"
+     ],
+     "accept": [
+      "run: node --test web/test/photos.test.js"
+     ],
+     "card": "t_2e58e0c1",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 1,
+      "weight_done": 0,
+      "weight_total": 2.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "wave": 1,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "building",
+      "tier": null,
+      "reasons": [],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-700",
+      "lane_stage": "building",
+      "round": 1
+     },
+     "live": {
+      "kanban": {
+       "board": "recipes",
+       "title": "Photo upload",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "shop",
+     "title": "Shopping list",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 70,
+     "status": "active",
+     "eff": "active",
+     "kind": "task",
+     "size": "M",
+     "owner": "",
+     "needs": [
+      "model"
+     ],
+     "code": [
+      "server/list.js"
+     ],
+     "accept": [
+      "run: node --test web/test/shop.test.js"
+     ],
+     "card": "t_5042d146",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 1,
+      "weight_done": 0,
+      "weight_total": 2.0
+     },
+     "ready": false,
+     "waiting_on": [],
+     "critical": false,
+     "slack": 0.0,
+     "wave": 1,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "building",
+      "tier": null,
+      "reasons": [],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": "@-500",
+      "lane_stage": "building",
+      "round": 1
+     },
+     "live": {
+      "kanban": {
+       "board": "recipes",
+       "title": "Shopping list",
+       "status": "running",
+       "assignee": "builder",
+       "last_run": null
+      },
+      "worker_done": false
+     }
+    },
+    {
+     "id": "scale",
+     "title": "Scale servings",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 78,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "detail"
+     ],
+     "code": [
+      "web/scale.js"
+     ],
+     "accept": [
+      "run: node --test web/test/scale.test.js"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 1,
+      "weight_done": 0,
+      "weight_total": 1.0
+     },
+     "ready": false,
+     "waiting_on": [
+      "detail"
+     ],
+     "critical": true,
+     "slack": 0.0,
+     "wave": 2,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Recipe page"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null,
+      "lane_stage": "planned",
+      "round": 1
+     }
+    },
+    {
+     "id": "export",
+     "title": "Export to JSON",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 85,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "shop"
+     ],
+     "code": [
+      "server/export.js"
+     ],
+     "accept": [
+      "run: node --test web/test/export.test.js"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 1,
+      "weight_done": 0,
+      "weight_total": 1.0
+     },
+     "ready": false,
+     "waiting_on": [
+      "shop"
+     ],
+     "critical": false,
+     "slack": 0.0,
+     "wave": 2,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Shopping list"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null,
+      "lane_stage": "planned",
+      "round": 1
+     }
+    },
+    {
+     "id": "speed",
+     "title": "Speed check",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 92,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "list",
+      "photos"
+     ],
+     "code": [],
+     "accept": [
+      "screen: load-under 2s @phone"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 1,
+      "weight_done": 0,
+      "weight_total": 1.0
+     },
+     "ready": false,
+     "waiting_on": [
+      "photos"
+     ],
+     "critical": false,
+     "slack": 0.0,
+     "wave": 2,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Photo upload"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null,
+      "lane_stage": "planned",
+      "round": 1
+     }
+    },
+    {
+     "id": "a11y",
+     "title": "Accessibility pass",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 98,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "task",
+     "size": "S",
+     "owner": "",
+     "needs": [
+      "detail",
+      "search",
+      "shop"
+     ],
+     "code": [],
+     "accept": [
+      "screen: no-page-errors"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 1,
+      "weight_done": 0,
+      "weight_total": 1.0
+     },
+     "ready": false,
+     "waiting_on": [
+      "detail",
+      "shop"
+     ],
+     "critical": false,
+     "slack": 0.0,
+     "wave": 2,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Recipe page"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null,
+      "lane_stage": "planned",
+      "round": 1
+     }
+    },
+    {
+     "id": "launch",
+     "title": "Launch",
+     "parent": "root",
+     "children": [],
+     "depth": 1,
+     "file": "Projects/Recipe box/Plan.md",
+     "line": 104,
+     "status": "idea",
+     "eff": "waiting",
+     "kind": "milestone",
+     "size": "",
+     "owner": "",
+     "needs": [
+      "a11y",
+      "speed",
+      "export",
+      "scale"
+     ],
+     "code": [],
+     "accept": [
+      "you: a friend found a recipe without help"
+     ],
+     "card": "",
+     "branch": "",
+     "subplan": "",
+     "answer": "",
+     "option": [],
+     "options": [],
+     "fields": {},
+     "desc": "",
+     "progress": {
+      "done": 0,
+      "total": 1,
+      "weight_done": 0,
+      "weight_total": 2.0
+     },
+     "ready": false,
+     "waiting_on": [
+      "a11y",
+      "export",
+      "scale",
+      "speed"
+     ],
+     "critical": true,
+     "slack": 0.0,
+     "wave": 3,
+     "held": null,
+     "checks": [],
+     "pipeline": {
+      "stage": "planned",
+      "tier": null,
+      "reasons": [
+       "waits for Accessibility pass"
+      ],
+      "summary": null,
+      "verify": null,
+      "review": null,
+      "commit": null,
+      "landed_at": null,
+      "since": null,
+      "lane_stage": "planned",
+      "round": 1
+     }
+    }
+   ],
+   "edges": [
+    {
+     "source": "stack",
+     "target": "model"
+    },
+    {
+     "source": "model",
+     "target": "seed"
+    },
+    {
+     "source": "seed",
+     "target": "list"
+    },
+    {
+     "source": "list",
+     "target": "search"
+    },
+    {
+     "source": "list",
+     "target": "detail"
+    },
+    {
+     "source": "model",
+     "target": "photos"
+    },
+    {
+     "source": "model",
+     "target": "shop"
+    },
+    {
+     "source": "detail",
+     "target": "scale"
+    },
+    {
+     "source": "shop",
+     "target": "export"
+    },
+    {
+     "source": "list",
+     "target": "speed"
+    },
+    {
+     "source": "photos",
+     "target": "speed"
+    },
+    {
+     "source": "detail",
+     "target": "a11y"
+    },
+    {
+     "source": "search",
+     "target": "a11y"
+    },
+    {
+     "source": "shop",
+     "target": "a11y"
+    },
+    {
+     "source": "a11y",
+     "target": "launch"
+    },
+    {
+     "source": "speed",
+     "target": "launch"
+    },
+    {
+     "source": "export",
+     "target": "launch"
+    },
+    {
+     "source": "scale",
+     "target": "launch"
+    }
+   ],
+   "leaf_deps": {
+    "stack": [],
+    "model": [
+     "stack"
+    ],
+    "seed": [
+     "model"
+    ],
+    "list": [
+     "seed"
+    ],
+    "search": [
+     "list"
+    ],
+    "detail": [
+     "list"
+    ],
+    "photos": [
+     "model"
+    ],
+    "shop": [
+     "model"
+    ],
+    "scale": [
+     "detail"
+    ],
+    "export": [
+     "shop"
+    ],
+    "speed": [
+     "list",
+     "photos"
+    ],
+    "a11y": [
+     "detail",
+     "search",
+     "shop"
+    ],
+    "launch": [
+     "a11y",
+     "export",
+     "scale",
+     "speed"
+    ]
+   },
+   "critical": [
+    "detail",
+    "scale",
+    "launch"
+   ],
+   "critical_weight": 5.0,
+   "waves": [
+    {
+     "index": 1,
+     "nodes": [
+      "detail",
+      "photos",
+      "shop"
+     ],
+     "deferred": [],
+     "weight": 2.0
+    },
+    {
+     "index": 2,
+     "nodes": [
+      "scale",
+      "export",
+      "speed",
+      "a11y"
+     ],
+     "deferred": [],
+     "weight": 1.0
+    },
+    {
+     "index": 3,
+     "nodes": [
+      "launch"
+     ],
+     "deferred": [],
+     "weight": 2.0
+    }
+   ],
+   "conflicts": [],
+   "checks": [],
+   "cycles": [],
+   "repo": null,
+   "summary": {
+    "leaves": 13,
+    "done": 5,
+    "active": 3,
+    "ready": 0,
+    "errors": 0,
+    "warnings": 1,
+    "waves": 3,
+    "conflicts": 0
+   },
+   "generated": 0
+  },
+  "acts": {
+   "photos": {
+    "card": "t_2e58e0c1",
+    "status": "running",
+    "board": "recipes",
+    "session": "s-t_2e58e0c1",
+    "model": "builder",
+    "tools": 14,
+    "tokens_in": 41000,
+    "tokens_out": 3200,
+    "started": "#-700",
+    "last": "#-3",
+    "steps": [
+     {
+      "t": "#-36",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "reading tests/photos.test.js",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-18",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing web/img/index.json",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-9",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing web/img/index.json",
+      "result": null,
+      "ok": null
+     }
+    ]
+   },
+   "shop": {
+    "card": "t_5042d146",
+    "status": "running",
+    "board": "recipes",
+    "session": "s-t_5042d146",
+    "model": "builder",
+    "tools": 14,
+    "tokens_in": 41000,
+    "tokens_out": 3200,
+    "started": "#-500",
+    "last": "#-3",
+    "steps": [
+     {
+      "t": "#-36",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "reading web/test/shop.test.js",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-18",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing server/list.js",
+      "result": null,
+      "ok": null
+     },
+     {
+      "t": "#-9",
+      "kind": "tool",
+      "tool": "terminal",
+      "text": "editing server/list.js",
+      "result": null,
+      "ok": null
+     }
+    ]
+   }
+  },
+  "digest": {
+   "items": [
+    {
+     "node": "search",
+     "title": "Search and tags",
+     "commit": "a0b10c4",
+     "tier": "T0",
+     "summary": "1 check green · 1 file changed · tests 24 pass (was 19)",
+     "verdict": "approve",
+     "at": "@-300",
+     "undone": false
+    },
+    {
+     "node": "list",
+     "title": "Recipe list",
+     "commit": "a0b10c3",
+     "tier": "T1",
+     "summary": "1 check green · 1 file changed · tests 19 pass (was 12)",
+     "verdict": "approve",
+     "at": "@-900",
+     "undone": false
+    },
+    {
+     "node": "seed",
+     "title": "Seed recipes",
+     "commit": "a0b10c2",
+     "tier": "T0",
+     "summary": "1 check green · 1 file changed · tests 12 pass (was 9)",
+     "verdict": "approve",
+     "at": "@-1700",
+     "undone": false
+    }
+   ],
+   "since": "@-86400"
+  },
+  "autopilot": {
+   "mode": "auto",
+   "paused": false,
+   "flow": "lane"
+  },
+  "journal": [
+   {
+    "ts": "#-300",
+    "time": "@-300",
+    "plan": "Projects/Recipe box/Plan.md",
+    "actor": "factory",
+    "kind": "review.verdict",
+    "node": "detail",
+    "card": "t_df450d1b",
+    "verdict": "approve"
+   },
+   {
+    "ts": "#-500",
+    "time": "@-500",
+    "plan": "Projects/Recipe box/Plan.md",
+    "actor": "dispatch",
+    "kind": "card.dispatched",
+    "node": "shop",
+    "card": "t_5042d146",
+    "role": "build"
+   },
+   {
+    "ts": "#-700",
+    "time": "@-700",
+    "plan": "Projects/Recipe box/Plan.md",
+    "actor": "dispatch",
+    "kind": "card.dispatched",
+    "node": "photos",
+    "card": "t_2e58e0c1",
+    "role": "build"
+   },
+   {
+    "ts": "#-780",
+    "time": "@-780",
+    "plan": "Projects/Recipe box/Plan.md",
+    "actor": "dispatch",
+    "kind": "card.dispatched",
+    "node": "detail",
+    "card": "t_df450d1b",
+    "role": "review"
+   },
+   {
+    "ts": "#-960",
+    "time": "@-960",
+    "plan": "Projects/Recipe box/Plan.md",
+    "actor": "verify",
+    "kind": "verify.result",
+    "node": "detail",
+    "card": "t_b7f90d4c",
+    "ok": true
+   },
+   {
+    "ts": "#-7200",
+    "time": "@-7200",
+    "plan": "Projects/Recipe box/Plan.md",
+    "actor": "dispatch",
+    "kind": "card.dispatched",
+    "node": "detail",
+    "card": "t_b7f90d4c",
+    "role": "build"
+   },
+   {
+    "ts": "#-8000",
+    "time": "@-8000",
+    "plan": "Projects/Recipe box/Plan.md",
+    "actor": "web",
+    "kind": "owner.action",
+    "node": "search",
+    "card": "",
+    "action": "accept"
+   }
+  ],
+  "needs": [
+   {
+    "kind": "check",
+    "plan": "Projects/Recipe box/Plan.md",
+    "plan_title": "Recipe box",
+    "node": "detail",
+    "title": "Recipe page",
+    "reason": "One thing only you can check",
+    "since": "#-300",
+    "url": "#/plan/Projects/Recipe%20box/Plan.md/detail"
+   }
+  ],
+  "extra_plans": []
+ }
+}

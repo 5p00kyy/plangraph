@@ -1,0 +1,46 @@
+[project]
+name = "plangraph"
+version = "0.1.0"
+description = "Markdown plans as a live, code-aware dependency graph: CLI, MCP server and web UI."
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+authors = [{ name = "5p00kyy" }]
+keywords = ["planning", "dependency-graph", "ai-agents", "markdown", "hermes"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Operating System :: POSIX",
+  "Topic :: Software Development",
+]
+dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "mcp>=2.3", "pyyaml>=6"]
+
+[project.optional-dependencies]
+dev = ["pytest", "httpx", "build"]
+
+[project.urls]
+Homepage = "https://github.com/5p00kyy/plangraph"
+Issues = "https://github.com/5p00kyy/plangraph/issues"
+Changelog = "https://github.com/5p00kyy/plangraph/blob/main/CHANGELOG.md"
+
+[project.scripts]
+plangraph = "plangraph.cli:main"
+plangraph-mcp = "plangraph.mcp_server:main"
+plangraph-serve = "plangraph.api:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["plangraph*"]
+
+[tool.setuptools.package-data]
+plangraph = ["see.mjs", "examples/*.md", "web_dist/*", "web_dist/assets/*", "hermes_assets/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: needs a live Hermes Agent or a headless Chromium (CI deselects these)"]

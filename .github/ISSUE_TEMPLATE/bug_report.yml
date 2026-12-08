@@ -1,0 +1,39 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got. Paste the exact error line if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: A small plan file or the commands that show it, if you can.
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: plangraph version
+      description: Output of `plangraph --version`
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS and Python
+      placeholder: Ubuntu 24.04, Python 3.12
+  - type: input
+    id: hermes
+    attributes:
+      label: Hermes Agent version (if it involves builders or review)
+      description: Output of `hermes --version`
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots are welcome. Please remove personal paths and keys first.

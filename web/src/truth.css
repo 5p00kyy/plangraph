@@ -1,0 +1,16 @@
+/* Home's one line about when the factory last checked: calm is quiet text, quiet-for-too-long is amber, a failing check is red. */
+.live { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 8px; font-size: 13px; color: var(--text-3) }
+.live-t { display: inline-flex; align-items: center; gap: 6px }
+.live-t::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex: none }
+.live-d { flex: 1 1 100%; margin: 0; line-height: 1.4 }
+.live.warn { padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--you) 55%, transparent); border-radius: 8px; background: var(--you-soft); color: var(--you-ink) }
+.live.warn .live-t { font-weight: 600 } .live.warn .live-t::before { background: var(--you) }
+.live.bad { padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--red) 55%, transparent); border-radius: 8px; color: var(--red) }
+.live.bad .live-t { font-weight: 600 } .live.bad .live-t::before { background: var(--red) }
+.live.bad .live-d { color: var(--text-2) } .live.warn .live-d { color: var(--text-2) }
+.live .btn.sm { margin-left: auto }
+@media (max-width: 720px) { .live { font-size: 14px } .live .btn.sm { min-height: 40px } }
+
+/* A worker crash that was retried: one muted line, not a red failure. */
+.rd-step.t-muted { border-left-color: var(--line-2); color: var(--text-3) } .rd-step.t-muted .rd-label { font-weight: 400 }
+.rd-round.o-restarted .hx-dot { background: var(--text-4); border-color: var(--text-4) } .rd-round.o-restarted .rd-out { color: var(--text-3) }

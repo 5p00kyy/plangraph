@@ -1,0 +1,78 @@
+# The plan format
+
+A plan is a plain markdown file. Headings are tasks, `key:: value` lines are fields.
+
+```markdown
+---
+type: plan
+repo: ~/projects/example         # turns on git + code-graph overlays
+test: python3 -m pytest -q       # your suite: lets verify measure it (see "Tests and the gate")
+---
+# Plan title
+Goal paragraph.
+
+## Build                          (H2 = node; H3+ = its children, i.e. the zoomed-in graph)
+needs:: design                    (dependencies; apply to every child)
+code:: src/api.py, src/ui/        (file/dir anchors in repo)
+accept:: endpoints return 200     (repeatable; a worker's definition of done)
+accept:: you: restart feels right (only the owner can check this: it sends the task to the owner as a "your check")
+size:: S|M|L|XL
+kind:: task|decision|milestone|gate|risk|research
+status:: idea|next|active|review|blocked|done|dropped
+owner:: you                       (you, me or owner = you; anything else is someone else's)
+card:: t_1234abcd                 (Kanban card: live status overlay)
+branch:: feature/x                (git: ahead/behind/merged overlay)
+plan:: [[Sub plan]]               (children continue in another file)
+id:: stable-id                    (pinned automatically on rename/link)
+```
+
+Every field is optional, but a plan whose tasks change code should have `test:` (next section). A plain outline of headings is already a valid plan — the example in `~/plangraph/first-plan.md` is a complete one to adapt.
+
+## Sending on its own: `autosend:`
+
+`autosend:` is a plan frontmatter switch. It only matters when the plan runs with `autonomy: auto`; with any other autonomy the factory never sends a task by itself.
+
+| Value | What the factory does |
+|---|---|
+| absent, or `true` | Sends ready tasks that have no ticket yet each time it checks the plan (a plan with `flow: lane` sends all of them; the older flow sends the next round when nothing is in flight). It needs `board:` and `assignee:` on the plan. |
+| `false` (also `no`, `0`) | Sends nothing by itself. Tasks are sent only when you press Send (or run `plangraph dispatch --go`). The factory still builds, checks, reviews and lands what was sent. |
+
+`plangraph new` and New plan write `autosend: false`, so a freshly drafted plan sends nothing until you say so. The first Send in the web UI is that say-so: the dialog has a tick, "Keep going: send the rest of this plan as tasks become ready", on by default, which writes `autosend: true`. Under "Ready for builders" on Home, "Let the factory send these" switches it on or off later. Both write the same edit (`meta` op, field `autosend`), and you can change it by hand in the frontmatter or with `plangraph apply`. `autosend` is one of the plan's own switches, so an edit made by an agent is held as a proposal for you to accept; the web UI accepts it for you because the click is yours.
+
+## Tests and the gate
+
+When a builder hands a task over, `plangraph verify` runs the task's `accept:: run:` lines and checks what the builder touched. Changing an existing test file counts as **tampering** and the hand-off is refused (`tamper_undeclared_edit`), unless verify can prove the suite still holds. That proof needs a measured suite run, which needs the plan's `test:` line. These are the keys:
+
+| Key | Where | What it does |
+|---|---|---|
+| `test: <command>` | plan frontmatter | Your whole suite (`python3 -m pytest -q`, `python3 -m unittest discover -s tests`, `npm test`, `cargo test`). verify runs it before and after the builder's change (only the tests near the change at hand-off; the whole suite when the task lands). Without it nothing is measured and any edit to an existing test file is refused. |
+| `code:: src/x.py, tests/test_x.py` | task | List the test file the task extends next to the source file. A task may only change files it lists (or creates). With `test:` set, **adding** tests to a listed existing test file is accepted when the suite is green, nothing was removed or skipped and the passing count did not drop. When the file only gained code (no line deleted, no existing test changed or defined twice) the work still lands by itself under `autonomy: auto`, with the reason "added tests only, no existing line changed". In a Python file an existing top-level import may also gain names (`from m import a` -> `from m import a, b`) as long as the new names do not rebind anything the file already uses; the reason then reads "added tests and widened an import". An edit to a line that was already there waits for you. |
+| `changes_tests:: tests/test_x.py` | task | For a task that **rewrites, renames or removes** tests on purpose (it also needs `test:` and the file in `code::`). The declaration holds only while the suite stays green. |
+
+So the usual task, "add a function and a test for it in the existing test file", needs exactly `test:` in the frontmatter and the test file in the task's `code::`. A task that only creates a new test file needs neither. `plangraph check` and `plangraph hermes doctor` warn (`no-test-line`) when a plan has code tasks and no `test:`. `plangraph new` writes `test:` for you from the repo's runner when it can tell which one it is.
+
+```markdown
+---
+type: plan
+repo: ~/src/hello
+test: python3 -m unittest discover -s tests
+---
+# Hello
+
+## Add farewell
+id:: add-farewell
+code:: hello.py, tests/test_hello.py
+accept:: run: python3 -m unittest discover -s tests
+Add `farewell(name)` returning `"bye <name>"`, and a test for it in `tests/test_hello.py`.
+```
+
+## What plangraph computes
+
+- **Lifted dependencies.** `needs:: X` on a parent applies to all its leaves. A need on a parent means all of that parent's leaves.
+- **Readiness and rollups.** Effective status of every node, with progress by count and by size weight.
+- **Critical path and slack.** Computed over the size-weighted leaf DAG.
+- **Clashes.** Two open leaves that are not ordered relative to each other and share code anchors are a *hard* clash and are never scheduled in the same wave. Overlap through the Graphify import/call graph is a *soft* clash: reported, not blocking.
+- **Dispatch waves.** Dependency-ready leaves are list-scheduled by longest remaining chain, with a cap of four per wave.
+- **Health checks.** Cycles, dangling needs, missing acceptance, oversized leaves, decisions without an owner, decisions that bottleneck downstream work, large nodes on the critical path, active nodes with no card or branch, parents marked done while they still have open children, missing anchors, and live collisions.
+- **Drift.** The card is done but the plan isn't (or the reverse), a branch is merged but its node is still open, code under a node's anchors has changed since the plan was edited, or an anchor no longer exists.
+- **Effects of an edit.** Every edit can be dry-run first. The dry run shows the diff plus what the edit disturbs: status changes, newly ready and no-longer-ready nodes, the critical path and its weight before and after, the wave count, and checks that appear or clear.
