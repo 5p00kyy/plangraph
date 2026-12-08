@@ -268,3 +268,36 @@ def test_py_added_only_widening_unit():
     assert f(base, "from m import a, b\n\n\ndef test_a():\n    assert a\n", w) and w
     w = []
     assert f(base, base + "\n\ndef test_b():\n    pass\n", w) and not w
+
+
+def _decide_scored(report, score):
+    node = {"id": "ship", "kind": "task", "code": ["tests/test_old.py"],
+            "accept": ["run: true"], "risk": {"score": score}}
+    review = {"verdict": "approve", "probes": 1, "lines": ["ran it"], "card": "c1"}
+    return policy.decide(node, report, review, {"autonomy": "auto"}, record=False)
+
+
+def test_a_mid_risk_score_does_not_read_as_a_miss_on_tests_only_work(env):
+    # the build changes only a test file, by adding to it: the tests-only rule lands it, not the score
+    (env.vault / env.plan).write_text(
+        f"---\ntype: plan\nworkspace: dir:{env.repo}\ntest: {PY} -m pytest -q tests\n---\n# Game\n\n"
+        f"## Ship\nid:: ship\ncode:: tests/test_old.py\naccept:: run: true\n")
+    _write(env, CLS_BASE + "\n    def test_c(self):\n        self.assertTrue(True)\n")
+    r = env.verify()
+    assert r["scope"]["owned_changed"] == ["tests/test_old.py"], r["scope"]
+    d = _decide_scored(r, 37)
+    assert d["tier"] == "T1", d
+    assert "risk 37, but tests-only work lands without Accept" in d["reasons"], d
+    assert "risk 37 (>= 25)" not in d["reasons"], d
+    assert "added tests only, no existing line changed: tests/test_old.py" in d["reasons"], d
+
+
+def test_a_mid_risk_score_still_reads_as_before_when_other_files_changed(env):
+    # tests plus source: the score is part of why this lands in the digest, so the old wording stays
+    _write(env, CLS_BASE + "\n    def test_c(self):\n        self.assertTrue(True)\n")
+    (env.repo / "src").mkdir(exist_ok=True)
+    (env.repo / "src" / "ship.py").write_text("X = 2  # changed by the build\n")
+    r = env.verify()
+    d = _decide_scored(r, 37)
+    assert "risk 37 (>= 25)" in d["reasons"], d
+    assert not any("tests-only work" in x for x in d["reasons"]), d

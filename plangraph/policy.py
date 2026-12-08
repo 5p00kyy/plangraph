@@ -295,6 +295,17 @@ def failing_set(v: dict | None) -> tuple[str, ...]:
 DOC_SUFFIXES = (".md", ".mdx", ".txt", ".rst")
 
 
+def tests_only(v: dict | None) -> bool:
+    """True when every file the verified build changed is a test file (by path) and there is at least one.
+    Used only to word the risk reason: the tests-only rule, not the score, decides such work. False when the
+    report is old or can't tell (no changed-file list)."""
+    if not isinstance(v, dict):
+        return False
+    sc = v.get("scope") or {}
+    changed = list(sc.get("owned_changed") or []) + list(sc.get("outside") or [])
+    return bool(changed) and all(isinstance(p, str) and is_test_path(p) for p in changed)
+
+
 def docs_only(v: dict | None) -> bool:
     """True when the verified build changed only documents (Markdown, plain text) and nothing outside its
     owned files. A reviewer can't run a probe against prose, so a probe-less approval of a docs-only card is
@@ -389,10 +400,12 @@ def decide(node: dict, verification: dict | None, review: dict | None, meta: dic
     tests_changed = changed_tests(v)
     suite_ok = ((v or {}).get("regression") or {}).get("ok") is True
     pure_add = added_only_tests(v) if suite_ok else []
+    tests_only_lands = False    # the tests-only rule is what lets this build land, whatever its risk score
     if pure_add and ((v or {}).get("tamper") or {}).get("ok") is not False:
         tests_changed = [t for t in tests_changed if t not in pure_add]
         wide = added_widened_tests(v)
         plain = [p for p in pure_add if p not in wide]
+        tests_only_lands = tests_only(v)
         for files, text in ((plain, "added tests only, no existing line changed: "),
                             (wide, "added tests and widened an import, no existing test changed: ")):
             if files:
@@ -440,7 +453,10 @@ def decide(node: dict, verification: dict | None, review: dict | None, meta: dic
                 else:
                     floor("T2", f"risk {s:g} (>= {RISK_T2_FROM})", step="heavy_review" if heavy_profile else "")
             elif s >= RISK_T0_BELOW:
-                floor("T1", f"risk {s:g} (>= {RISK_T0_BELOW})")
+                # the tests-only rule already holds this at T1 (a landing into the digest, no Accept): say so,
+                # so a score over the line does not read as a miss. The tier is the same either way.
+                floor("T1", f"risk {s:g}, but tests-only work lands without Accept" if tests_only_lands
+                      else f"risk {s:g} (>= {RISK_T0_BELOW})")
             else:
                 reasons.append(f"risk {s:g} (< {RISK_T0_BELOW})")
 

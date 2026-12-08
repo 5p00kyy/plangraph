@@ -6,6 +6,9 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The reason for work that only adds tests no longer reads as if a risk score went past the line. A task at risk 37 that landed because it only added tests now says "risk 37, but tests-only work lands without Accept" instead of "risk 37 (>= 25)". Nothing about what lands or waits changed.
+
 ## [0.1.0] - 2026-12-08
 
 First public release.
