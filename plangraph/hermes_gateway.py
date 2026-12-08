@@ -18,7 +18,9 @@ import threading
 import time
 from typing import Callable
 
-CLIENT = {"name": "plangraph", "version": "0.1.0"}
+from . import __version__
+
+CLIENT = {"name": "plangraph", "version": __version__}
 
 
 class GatewayError(RuntimeError):

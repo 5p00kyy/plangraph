@@ -54,6 +54,8 @@ def edit(path, pattern, repl, want=1):
     open(path, "w", encoding="utf-8").write(s)
 
 edit("pyproject.toml", r'(?m)^version\s*=\s*"[^"]+"', f'version = "{new}"')
+# The Hermes gate plugin carries the plangraph version too.
+edit("plangraph/hermes_assets/plugins/plangraph-gate/plugin.yaml", r"(?m)^version: .+$", f"version: {new}")
 # The install and update steps name the release to check out.
 edit("README.md", r"git clone --branch v\d+\.\d+\.\d+ ", f"git clone --branch v{new} ")
 edit("docs/hermes.md", r"git checkout v\d+\.\d+\.\d+ ", f"git checkout v{new} ")
@@ -65,7 +67,7 @@ c = re.sub(r"(?m)^\[Unreleased\]:.*$", f"[Unreleased]: {repo}/compare/v{new}...H
 open("CHANGELOG.md", "w", encoding="utf-8").write(c)
 PY
 
-git add pyproject.toml CHANGELOG.md README.md docs/hermes.md
+git add pyproject.toml CHANGELOG.md README.md docs/hermes.md plangraph/hermes_assets/plugins/plangraph-gate/plugin.yaml
 git commit -q -m "Release $tag"
 
 echo "Committed the $new release on $(git rev-parse --abbrev-ref HEAD). Nothing was pushed or tagged. Next:"

@@ -10,7 +10,7 @@ plangraph uses [Semantic Versioning](https://semver.org). The version lives in o
        git switch -c release/v0.2.0
        scripts/release.sh 0.2.0
 
-   It bumps `version` in `pyproject.toml`, turns `## [Unreleased]` into `## [0.2.0] - <today>` (and opens a fresh empty `## [Unreleased]` above it), updates the compare links at the bottom, points the install steps in `README.md` and `docs/hermes.md` at `v0.2.0`, and commits as `Release v0.2.0`. It never pushes and does not tag.
+   It bumps `version` in `pyproject.toml` (and in the bundled Hermes gate plugin's `plugin.yaml`), turns `## [Unreleased]` into `## [0.2.0] - <today>` (and opens a fresh empty `## [Unreleased]` above it), updates the compare links at the bottom, points the install steps in `README.md` and `docs/hermes.md` at `v0.2.0`, and commits as `Release v0.2.0`. It never pushes and does not tag.
 3. Push the branch, open a pull request and merge it once the checks pass.
 4. Tag the merged commit on `main` (a squash merge replaces the branch's commit, so tagging before the merge would tag a commit that never reaches `main`):
 

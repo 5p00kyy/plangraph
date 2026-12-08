@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parent.parent
-FILES = ("scripts/release.sh", "pyproject.toml", "CHANGELOG.md", "README.md", "docs/hermes.md")
+GATE = "plangraph/hermes_assets/plugins/plangraph-gate/plugin.yaml"
+FILES = ("scripts/release.sh", "pyproject.toml", "CHANGELOG.md", "README.md", "docs/hermes.md", GATE)
 
 
 def _version():
@@ -31,6 +32,9 @@ def repo(tmp_path, monkeypatch):
     for f in FILES:
         (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / f, tmp_path / f)
+    # the real Unreleased section may be empty (it is right after a release): give the copy something to release
+    log = tmp_path / "CHANGELOG.md"
+    log.write_text(log.read_text().replace("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n- A test entry.\n", 1))
     git = lambda *a: subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
     git("init", "-q", "-b", "main")
     git("add", "-A")
@@ -49,6 +53,8 @@ def test_bump_points_the_docs_at_the_new_release_and_does_not_tag(repo):
     assert 'version = "9.9.9"' in (path / "pyproject.toml").read_text()
     assert "git clone --branch v9.9.9 " in (path / "README.md").read_text()
     assert "git checkout v9.9.9 " in (path / "docs/hermes.md").read_text()
+    assert "\nversion: 9.9.9\n" in (path / GATE).read_text()
+    assert git("status", "--porcelain").strip() == ""                 # everything it changed is committed
     assert re.search(r"(?m)^## \[9\.9\.9\] - \d{4}-\d{2}-\d{2}$", (path / "CHANGELOG.md").read_text())
     assert git("log", "-1", "--format=%s").strip() == "Release v9.9.9"
     assert git("tag").strip() == ""
@@ -65,3 +71,9 @@ def test_tag_step_tags_only_the_released_version(repo):
     assert git("tag").split() == ["v9.9.9"]
     assert git("cat-file", "-t", "v9.9.9").strip() == "tag"          # annotated
     assert _run(path, "--tag", "9.9.9").returncode != 0               # never re-tags
+
+
+def test_the_gateway_client_reports_the_installed_version():
+    import plangraph
+    from plangraph import hermes_gateway
+    assert hermes_gateway.CLIENT["version"] == plangraph.__version__
