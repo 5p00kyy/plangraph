@@ -6,7 +6,7 @@ These need the `hermes` command on your PATH, and say so in one line when it is 
 
 - `plangraph dispatch` and the web Send / Start / Retry buttons: they create and release Kanban cards (`hermes kanban`).
 - The factory (`tick`, autopilot, send back, review and rework cards).
-- The chat agent, only if you set `command` in `agent.yaml` to `hermes chat`. The chat is off until that file exists; see [Talk to an agent inside plangraph](../README.md#talk-to-an-agent-inside-plangraph). Point it at another CLI agent and it doesn't need Hermes.
+- The chat agent, only if you set `command` in `agent.yaml` to `hermes -p planner chat` (the planner profile has your model provider; the default profile may not). The chat is off until that file exists; see [Talk to an agent inside plangraph](../README.md#talk-to-an-agent-inside-plangraph). Point it at another CLI agent and it doesn't need Hermes.
 
 ## Setting it up
 

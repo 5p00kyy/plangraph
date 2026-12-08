@@ -150,10 +150,12 @@ plangraph can chat with an agent about a plan. Each plan has one chat thread. Th
 The file is `$XDG_CONFIG_HOME/plangraph/agent.yaml` (default `~/.config/plangraph/agent.yaml`), or the path in `PLANGRAPH_AGENT`. This is a minimal one for Hermes:
 
     name: Hermes
-    command: [hermes, chat, --query-file, "-", --format, stream-json]
+    command: [hermes, -p, planner, chat, --query-file, "-", --format, stream-json]
     resume: [--resume, "{session}"]
     format: stream-json
     timeout: 900
+
+`-p planner` runs the chat as the planner profile that `plangraph hermes setup` made, which already has your model provider. Without it, Hermes uses its default profile, which has no provider on a fresh install (the chat then answers "Hermes is not connected to any AI provider yet") until you run `hermes model`.
 
 - `name`: what the UI calls the agent. Default `Agent`.
 - `command`: the program and its arguments. plangraph sends the prompt on stdin. Any CLI agent that reads a prompt on stdin and prints a reply works. A plain string is split on spaces.

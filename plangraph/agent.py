@@ -3,7 +3,7 @@
 Configure in $PLANGRAPH_AGENT or $XDG_CONFIG_HOME/plangraph/agent.yaml (default ~/.config/plangraph/agent.yaml). Without a config the chat is off.
 
     name: Helper                       # what the UI calls it
-    command: [hermes, chat, --query-file, "-", --format, stream-json]
+    command: [hermes, -p, planner, chat, --query-file, "-", --format, stream-json]   # -p planner: the profile setup gave a model
     resume: [--resume, "{session}"]    # optional: appended on later turns to keep context
     format: stream-json                # stream-json (tool steps + result) or text (stdout is the reply)
     cwd: ~/vault                       # optional working directory
