@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
-import { newer, offerFor, shouldAutoOpen, tickedWord } from '../src/getting-started'
+import { newer, offerFor, recheckAfter, shouldAutoOpen, tickedWord } from '../src/getting-started'
+import { GatewayDown } from '../src/components/Settings'
 import { GettingStartedView } from '../src/components/GettingStarted'
 import type { GettingStarted, GettingStep } from '../src/api'
 
@@ -130,4 +131,26 @@ test('while only the quick answer is in, the panel says it is still checking', (
   const html = view(doc({ quick: true }, ['gateway', { fix: 'hermes gateway install' }]))
   assert.match(html, /gs-checking/)
   assert.doesNotMatch(view(doc()), /gs-checking/)
+})
+
+test('a gateway step that is only starting is looked at again by itself; a stalled or finished one is not', () => {
+  const starting = doc({ quick: false }, ['gateway', { say: 'The Hermes gateway is starting.', fix: '', retry: 4 }])
+  assert.equal(recheckAfter(starting), 4000)
+  assert.equal(recheckAfter({ ...starting, quick: true }), null, 'a quick read is replaced by the full one anyway')
+  assert.equal(recheckAfter(doc({ quick: false }, ['gateway', { fix: 'hermes gateway restart' }])), null)
+  assert.equal(recheckAfter(doc({ quick: false })), null)
+  assert.equal(recheckAfter(null), null)
+  const h = view(starting)
+  assert.match(h, /gateway is starting/)
+  assert.ok(!/gs-copy-gateway/.test(h), 'no command while it is starting')
+})
+
+test('the hosted form says the gateway is starting, with no install command and a Check now button', () => {
+  const h = renderToStaticMarkup(createElement(GatewayDown, { gw: { up: false, starting: true, retry: 4, fix: '', say: 'The Hermes gateway is starting. That can take a minute.' }, onRecheck: noop }))
+  assert.match(h, /data-testid="st-gateway-starting"/)
+  assert.match(h, /is starting/)
+  assert.ok(!/<code/.test(h) && !/isn&#x27;t running|isn't running/.test(h))
+  assert.match(h, /data-testid="st-gateway-recheck"/)
+  const down = renderToStaticMarkup(createElement(GatewayDown, { gw: { up: false, say: "The Hermes gateway isn't running.", fix: 'hermes gateway install' }, onRecheck: noop }))
+  assert.match(down, /<code>hermes gateway install<\/code>/)
 })

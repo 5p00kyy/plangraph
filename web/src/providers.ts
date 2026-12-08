@@ -7,8 +7,15 @@ export interface Provider {
   how?: 'gateway' | 'server' | ''
   why?: string
 }
-/** Whether the Hermes gateway answered; `fix` is the command that starts it. */
-export interface GatewayState { up: boolean; say: string; fix: string }
+/** Whether the Hermes gateway answered; `fix` is the command that starts it (empty while it is only starting).
+ *  `starting`: its process is up but it does not answer yet, `retry` seconds is when to ask again. `stalled`: it has
+ *  been silent for about two minutes. */
+export interface GatewayState { up: boolean; say: string; fix: string; starting?: boolean; stalled?: boolean; retry?: number }
+
+/** How long to wait before asking again by itself, in ms, or null when nothing should be asked again: only a gateway
+ *  that is starting is re-checked; the server stops saying so after about two minutes, so this ends by itself. */
+export const recheckDelay = (gw: { starting?: boolean; retry?: number } | null | undefined): number | null =>
+  gw?.starting ? Math.max(1, gw.retry ?? 4) * 1000 : null
 
 /** Usable now: it has a key (or sign-in), or the user defined it themselves (a server they added). */
 export const usable = (provs: Provider[]): Provider[] => provs.filter((p) => p.ready || p.user)

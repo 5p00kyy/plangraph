@@ -212,7 +212,7 @@ export const newPlanTitle = async (path: string, title: string): Promise<void> =
 // ------------------------------------------------------------------------------------------------ getting started
 /** One step of the first-run checklist (GET /api/getting-started). `fix` is the exact command for a step that is not
  *  ticked; `action` names a screen the app can open instead (`settings:agent`). */
-export interface GettingStep { id: string; title: string; ok: boolean; say: string; fix: string; action: string }
+export interface GettingStep { id: string; title: string; ok: boolean; say: string; fix: string; action: string; retry?: number }
 export interface GettingStarted { steps: GettingStep[]; all_ok: boolean; dismissed: boolean; checked_at: number; quick?: boolean }
 /** `quick` reads files only, so it answers at once on any host; the full check can take many seconds when `hermes` is slow. */
 export const gettingStarted = async (refresh = false, quick = false): Promise<GettingStarted> =>

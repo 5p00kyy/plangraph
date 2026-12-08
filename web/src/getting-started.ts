@@ -14,6 +14,13 @@ export const shouldAutoOpen = (doc: GettingStarted | null, planCount: number, se
 /** A newer answer replaces the one on screen unless it is older (a slow full check must not undo a later one). */
 export const newer = (cur: GettingStarted | null, next: GettingStarted): GettingStarted => (cur && !cur.quick && next.quick ? cur : next)
 
+/** When to ask again by itself, in ms: a step that says it is only starting (`retry` seconds) is looked at again until the
+ *  server stops saying so. Null when nothing is waiting. */
+export const recheckAfter = (doc: GettingStarted | null): number | null => {
+  const r = doc && !doc.quick ? doc.steps.find((s) => !s.ok && s.retry)?.retry : undefined
+  return r ? r * 1000 : null
+}
+
 /** What an unticked step offers: a button that opens a screen, a command to copy, or only its sentence. */
 export type StepOffer = { kind: 'screen'; screen: string; label: string } | { kind: 'command'; command: string } | { kind: 'none' }
 export function offerFor(s: GettingStep): StepOffer {

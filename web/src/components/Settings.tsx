@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, jsonHeaders } from '../api'
 import GettingStarted from './GettingStarted'
 import { copyText } from '../getting-started'
-import { defaultHosted, hostedBlocked, hostedChoices, pickable, signInOnly, usable, type GatewayState, type Provider } from '../providers'
+import { defaultHosted, hostedBlocked, hostedChoices, pickable, recheckDelay, signInOnly, usable, type GatewayState, type Provider } from '../providers'
 
 /** Settings: plangraph's own (from the server's schema, so every setting appears here with its help text)
  *  and the agent side (which profile does each job, what model it runs, which providers exist).
@@ -157,6 +157,13 @@ function AgentPage({ toast, openAdd = false, onAdded }: { toast: Parameters<type
     } catch (e) { setErr((e as Error).message) }
   }
   useEffect(() => { void load() }, [])
+  // a gateway that is only starting is asked again by itself; the server stops calling it "starting" after about two minutes
+  const wait = recheckDelay(gw)
+  useEffect(() => {
+    if (wait === null) return
+    const t = setTimeout(() => void load(true), wait)
+    return () => clearTimeout(t)
+  }, [wait, gw])  // eslint-disable-line react-hooks/exhaustive-deps
   // the catalogue lists every provider Hermes knows; these screens only offer the ones that can run
   const ready = useMemo(() => pickable(provs ?? []).filter((p) => p.ready), [provs])
   const have = useMemo(() => usable(provs ?? []), [provs])
@@ -333,9 +340,14 @@ function AddProvider({ provs, signIn, gateway, onRecheck, onDone }: { provs: Pro
   </div>
 }
 
-/** The hosted form cannot work without the gateway: say so, with the command that starts it. */
-function GatewayDown({ gw, onRecheck }: { gw: GatewayState; onRecheck: () => void }) {
+/** The hosted form cannot work without the gateway: say so, with the command that starts it, or (while it is only
+ *  starting) that it is starting and will be checked again by itself. */
+export function GatewayDown({ gw, onRecheck }: { gw: GatewayState; onRecheck: () => void }) {
   const [copied, setCopied] = useState(false)
+  if (gw.starting) return <div className="st-note" data-testid="st-gateway-starting" role="status">
+    <p>{gw.say}</p>
+    <p className="hint"><button className="btn sm" onClick={onRecheck} data-testid="st-gateway-recheck">Check now</button> A server you run yourself (the other choice above) doesn't need the gateway.</p>
+  </div>
   return <div className="st-note fix" data-testid="st-gateway-down" role="status">
     <p>{gw.say}</p>
     {gw.fix && <div className="gs-cmd"><code>{gw.fix}</code>
