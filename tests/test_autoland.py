@@ -202,7 +202,7 @@ def test_failed_refresh_is_journaled_and_never_blocks_the_landing(env, monkeypat
     approve_alpha(env)
     r = env.tick()
     assert "landed" in dids(r) and env.status() == "done"
-    assert "graphify missing" in env.kinds("factory.refresh_failed")[-1]["error"]
+    assert "graphify missing" in env.kinds("graph.refresh_failed")[-1]["error"]
 
 
 def test_refresh_after_landing_journals_when_graphify_is_not_installed(env, monkeypatch):
@@ -213,7 +213,7 @@ def test_refresh_after_landing_journals_when_graphify_is_not_installed(env, monk
     approve_alpha(env)
     r = env.tick()
     assert "landed" in dids(r) and env.status() == "done"
-    assert [e["error"] for e in env.kinds("factory.refresh_failed")] == ["graphify not installed"]
+    assert [e["error"] for e in env.kinds("graph.refresh_failed")] == ["graphify not installed"]
 
 
 def test_refresh_after_landing_journals_a_graphify_failure(env, monkeypatch):
@@ -221,4 +221,59 @@ def test_refresh_after_landing_journals_a_graphify_failure(env, monkeypatch):
     approve_alpha(env)
     r = env.tick()
     assert "landed" in dids(r)
-    assert len(env.kinds("factory.refresh_failed")) == 1
+    assert len(env.kinds("graph.refresh_failed")) == 1
+
+
+def test_every_landing_journals_its_map_refresh_once(env, monkeypatch):
+    """The refresh right after a landing is a real refresh, so the journal says so: one graph.refreshed per
+    landing (seconds and node count), never none and never two. Before, only the failures were written."""
+    calls = []
+    monkeypatch.setattr(factory.svc, "refresh_code_graph",
+                        lambda rel: calls.append(rel) or {"ok": True, "seconds": 1.5})
+    approve_alpha(env)
+    r = env.tick()
+    assert "landed" in dids(r) and calls == [P]
+    got = env.kinds("graph.refreshed")
+    assert len(got) == 1 and got[0]["seconds"] == 1.5 and "nodes" in got[0], got
+    assert env.kinds("graph.refresh_failed") == [] and env.kinds("factory.refresh_failed") == []
+
+
+def test_a_failed_landing_refresh_is_journaled_once_as_graph_refresh_failed(env, monkeypatch):
+    monkeypatch.setattr(factory.svc, "refresh_code_graph", lambda rel: {"ok": False, "error": "graphify timed out after 300s"})
+    approve_alpha(env)
+    r = env.tick()
+    assert "landed" in dids(r)
+    got = env.kinds("graph.refresh_failed")
+    assert [e["error"] for e in got] == ["graphify timed out after 300s"], got
+    assert env.kinds("graph.refreshed") == []
+
+
+def test_landing_refresh_and_the_tick_check_do_not_journal_twice(env, monkeypatch):
+    """With the background map check switched on and a fake graphify, a landing's refresh leaves the map fresh,
+    so the tick's own check starts nothing: exactly one graph.refreshed for the landing."""
+    import json
+    from plangraph import dispatch, overlays
+    calls = []
+
+    def fake_refresh(repo, ref=None, timeout=300, host=""):
+        calls.append((repo, ref, overlays._git(repo, "rev-parse", "master"), overlays._git(repo, "rev-parse", "HEAD")))
+        out = overlays.GRAPHIFY_CACHE / overlays.cache_key(repo) / "graphify-out"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "graph.json").write_text(json.dumps({"nodes": [{"id": "a.py::A", "source_file": "a.py"}], "edges": []}))
+        overlays.write_rev_sidecar(repo, ref=ref)
+        overlays._load_graph.cache_clear()
+        return {"ok": True, "seconds": 0.5}
+
+    monkeypatch.setattr(overlays, "GRAPHIFY_CACHE", env.repo.parent / "cache")
+    monkeypatch.setattr(overlays, "refresh_graph", fake_refresh)
+    monkeypatch.setattr(dispatch, "MAP_REFRESH_ENABLED", True)
+    approve_alpha(env)                       # the first tick sent the card and mapped the repo (no map yet)
+    dispatch.join_map_refresh(timeout=15)
+    before_calls, before_entries = len(calls), len(env.kinds("graph.refreshed"))
+    assert before_calls == before_entries == 1, (calls, env.kinds("graph.refreshed"))
+    r = env.tick()
+    dispatch.join_map_refresh(timeout=15)
+    assert "landed" in dids(r)
+    got = env.kinds("graph.refreshed")[before_entries:]
+    assert len(calls) - before_calls == 1, calls          # the landing rebuilt the map once ...
+    assert len(got) == 1 and got[0]["nodes"] == 1, got     # ... and journaled it once

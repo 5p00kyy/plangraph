@@ -2246,13 +2246,24 @@ def _send_next(rel: str, plan, kan: dict) -> list[dict]:
 def _refresh_after_landing(rel: str) -> None:
     """Re-map the plan's code right after a landing, so the next card's risk score doesn't see a stale graph
     (a stale graph floors any hub-owning card at T2 and sends correct work to the owner; seen in practice).
-    Best effort: a failed refresh is journaled (a missing graphify too) and the stale floor stays the safety net."""
+    Best effort: the outcome is journaled the way every other map refresh is (graph.refreshed with seconds and
+    node count, or graph.refresh_failed with the error, a missing graphify too), and the stale floor stays the
+    safety net. The map this rebuilds is fresh by the time the tick's own background check looks, so that check
+    starts nothing and this is the one entry for the refresh."""
     try:
         r = svc.refresh_code_graph(rel)
     except Exception as e:  # noqa: BLE001
         r = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-    if not (isinstance(r, dict) and r.get("ok")):
-        journal.emit("factory.refresh_failed", rel, "factory", None, error=str((r or {}).get("error"))[:300])
+    try:
+        from . import dispatch
+        plan = svc.load_plan(svc.VAULT, rel)
+        repo = svc._repo(plan)
+        if not repo:
+            return          # nothing was refreshed, so nothing to say
+        dispatch.journal_map_refresh(rel, repo, r, ref=ov.plan_base_ref(plan.meta),
+                                     host=ov.repo_host(plan.meta), once=False)
+    except Exception:  # noqa: BLE001  the journal must never fail a landing
+        pass
 
 
 def _land(rel: str, nid: str, card: str, d: dict, rep: dict, review: dict) -> dict:
