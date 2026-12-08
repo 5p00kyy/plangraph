@@ -5,6 +5,7 @@ import { api } from '../src/api'
 import { factoryItems, QUEUED_WORDS } from '../src/pipeline'
 import { autosendOff, builderNote, factorySends, offersKeepGoing, startNowDefault } from '../src/send'
 import { heldCardOf, setAutosend } from '../src/hold'
+import { needsAll } from '../src/plan-text'
 import scenarios from '../e2e/fixtures/factory.json'
 import type { PlanView, PNode } from '../src/types'
 
@@ -93,4 +94,22 @@ test('setAutosend writes a meta op on a fresh base and accepts the proposal the 
     assert.deepEqual((calls.filter((c) => c.url === '/api/apply').pop()!.body as { ops: unknown[] }).ops, [{ op: 'meta', field: 'autosend', value: 'false' }])
   } finally { globalThis.fetch = orig }
   void api
+})
+
+test('a card sent held is queued: it is never listed under Needs you as Blocked', () => {
+  for (const pipeline of [undefined, null] as const) {
+    const { n, ix } = held({}, pipeline as never)
+    n.eff = 'blocked'
+    assert.equal(needsAll(ix).some((x) => x.id === n.id), false, `pipeline ${String(pipeline)}`)
+  }
+})
+
+test('a card that really stopped is still a problem under Needs you', () => {
+  const stopped = held({}, { stage: 'stopped', tier: 'T3', reasons: ['the worker stopped: x'] })
+  stopped.n.eff = 'blocked'
+  const need = needsAll(stopped.ix).find((x) => x.id === stopped.n.id)!
+  assert.equal(need.cls, 'problem')
+  const ran = held({ kanban: { board: 'b', status: 'blocked', assignee: 'builder', last_run: { status: 'crashed', outcome: 'crashed' } } } as never, null)
+  ran.n.eff = 'blocked'
+  assert.equal(needsAll(ran.ix).find((x) => x.id === ran.n.id)?.cls, 'problem')
 })

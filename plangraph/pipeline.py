@@ -152,6 +152,21 @@ def _one(v) -> str:
     return ls[0].strip() if ls else ""
 
 
+def _sent_held(n: dict) -> bool:
+    """A task whose ticket was created held (Kanban status `blocked`) and that no worker has touched yet. Send
+    creates the ticket held and starts it a moment later, and a plan sent with Start right away off waits here
+    until the owner presses Start. Either way it is queued, so it must not read as a blocked task. The factory's
+    own verdict (`pipeline.stage` queued) wins; a plan without one falls back to the ticket: no run ever."""
+    k = ((n.get("live") or {}).get("kanban") or {})
+    if not n.get("card") or k.get("missing") or k.get("status") != "blocked":
+        return False
+    p = n.get("pipeline")
+    if p:
+        return p.get("stage") == "queued"
+    lr = k.get("last_run") or {}
+    return not (lr.get("outcome") or lr.get("status"))
+
+
 def need_class(n: dict, by: dict[str, dict]) -> dict | None:
     """What kind of thing this open leaf is for the owner, or None when it is not waiting on them.
 
@@ -181,6 +196,8 @@ def need_class(n: dict, by: dict[str, dict]) -> dict | None:
             return {"class": "your_check"}
         return None
     if n["eff"] == "blocked":
+        if _sent_held(n):
+            return None   # queued and waiting for its start, not a worker that stopped: never a problem
         pk = parked_by(n, by)
         if pk:
             return {"class": "parked", "parked_by": pk}

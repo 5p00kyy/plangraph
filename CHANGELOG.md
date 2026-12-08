@@ -12,6 +12,7 @@ All notable changes to plangraph are recorded here. The format follows
 ### Fixed
 - The code map rebuilt after a landing is now written to the journal. Before, only a failed rebuild was recorded (as `factory.refresh_failed`), so a landing that rebuilt the map left no `graph.refreshed` entry and you could not tell from the journal whether the map was current when a later decision was made. Every rebuild now leaves one `graph.refreshed` (seconds and node count) or one `graph.refresh_failed`.
 - **A gateway that is still starting is no longer reported as not running.** Right after `hermes gateway install` the gateway process is up for about a minute before it answers. Settings > Add a model provider > A hosted provider used to say "The Hermes gateway isn't running" and show the install command, and Check again did not help, while Getting started already ticked the gateway. Now both say the gateway is starting, show no command, and look again by themselves every few seconds. After about two minutes without an answer they say it still isn't answering and suggest `hermes gateway restart` or `hermes logs gateway`. Getting started only ticks the gateway once it answers, and Check again always asks afresh instead of repeating an earlier failure.
+- A task you have just sent no longer flashes up under Needs you as a "Blocked" problem for a few seconds. A task that is queued and waiting to start now reads as queued; only a task that a worker or reviewer really stopped, or one you blocked yourself, shows as a problem.
 
 ## [0.1.0] - 2026-12-08
 
