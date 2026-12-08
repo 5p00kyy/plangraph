@@ -15,7 +15,7 @@ plangraph uses [Semantic Versioning](https://semver.org). The version lives in o
        git push origin main
        git push origin v0.2.0
 
-4. The `release` workflow (`.github/workflows/release.yml`) takes it from there. On a `v*` tag it checks the tag matches `pyproject.toml`, rebuilds the web UI, builds the sdist and wheel (with `web_dist` and the examples inside), and creates a GitHub Release with that version's CHANGELOG section as the notes and both files attached.
+4. The `release` workflow (`.github/workflows/release.yml`) takes it from there. On a `v*` tag it checks the tag matches `pyproject.toml`, rebuilds the web UI, builds the sdist and wheel (with `web_dist` and the examples inside), and creates a GitHub Release titled with the tag (`v0.2.0`), with that version's CHANGELOG section as the notes and both files attached.
 
 ## Publishing to PyPI
 
