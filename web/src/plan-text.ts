@@ -5,6 +5,7 @@ import { isFinished, isLeafTask } from './done-count'
 import { WHO_CAN, planHasRepo, serverHasWho, whoIsExplicit, whoOf, type Who } from './who'
 import { waitsOnThis } from './vocab'
 import { factorySends } from './send'
+import { heldCardOf } from './hold'
 
 /** Does the engine say this task is waiting on the owner (stopped, or a T2/T3 that a reviewer has read)? */
 export function ownerNeed(n: PNode, autonomy = ''): { kind: 'stop' | 'look'; tier: Tier | null } | null {
@@ -254,7 +255,11 @@ export function needsAll(ix: Index): Need[] {
     else if (n.eff === 'review') { const w = n.live?.worker_done || n.live?.kanban?.status === 'review'; kind = w ? 'look' : 'review'; why = w ? 'Look' : 'Review' }
     else if (n.kind === 'decision' && mine) { kind = 'answer'; why = 'Answer' }
     else if (n.kind === 'gate' && mine) { kind = 'check'; why = 'Your check' }
-    else if (n.eff === 'blocked') { kind = 'unblock'; why = 'Unblock' }
+    else if (n.eff === 'blocked') {
+      // sent held (and starting a moment later, or waiting for Start): queued, never a problem
+      if (heldCardOf(n)) continue
+      kind = 'unblock'; why = 'Unblock'
+    }
     else if (tooBigToSend(ix, n)) { kind = 'split'; why = 'Split it' }
     if (!kind) continue
     // a question or check that still waits on open work cannot be answered yet: it is "coming up", never a thing to do now
