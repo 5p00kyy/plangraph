@@ -85,6 +85,15 @@ export function parseHash(h: string): Route {
   if (m) { r.path = m[1]; r.node = m[2] || null }
   return r
 }
+/** The Settings tab a `#/settings/<tab>` link names (`start`, `agent`, `agent:add`, ...), or null when the hash is not a settings link.
+ *  A bare `#/settings` opens the default tab. Read once on load and again on every hash change, so the link works both ways. */
+export function settingsFromHash(h: string): string | null {
+  const m = h.replace(/^#\/?/, '').split('?')[0].match(/^settings(?:\/([^/]*))?\/?$/)
+  if (!m) return null
+  let tab = m[1] ?? ''
+  try { tab = decodeURIComponent(tab) } catch { /* keep raw */ }
+  return tab.trim() || 'agent'
+}
 export function buildHash(r: Route): string {
   if (!r.path) return ''
   const q = new URLSearchParams()
