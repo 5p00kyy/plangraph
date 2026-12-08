@@ -65,10 +65,10 @@ Optional, only for the features named:
 On Debian or Ubuntu the apt line needs `sudo` unless you are root:
 
     sudo apt install git pipx && pipx ensurepath   # once; or: brew install git pipx
-    git clone https://github.com/5p00kyy/plangraph.git ~/src/plangraph && cd ~/src/plangraph
+    git clone --branch v0.1.0 https://github.com/5p00kyy/plangraph.git ~/src/plangraph && cd ~/src/plangraph
     pipx install .                                  # adds plangraph, plangraph-mcp, plangraph-serve
 
-Or install a release without cloning: `pipx install <wheel URL>` with the `.whl` from the [releases page](https://github.com/5p00kyy/plangraph/releases). Releases are on GitHub only.
+This checks out the latest release, the version that passed a fresh-install test. Git prints a note about a "detached HEAD": that is normal for a release checkout. To install without cloning, `pipx install <wheel URL>` with the `.whl` from the [releases page](https://github.com/5p00kyy/plangraph/releases). Releases are on GitHub only. To work on plangraph itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 `pipx install .` prints nothing until it finishes, and on a fresh machine that can take several minutes while it downloads the dependencies, graphify among them (7 minutes on a clean Debian 13 container in testing, before graphify was added); it has not hung. Open a new shell afterwards so `plangraph` is on your PATH. Clone somewhere other than `~/plangraph`: that folder is where your plans live by default, so a checkout there would be taken for the plans folder (plangraph warns when it is).
 
