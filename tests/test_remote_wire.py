@@ -257,6 +257,7 @@ def test_refresh_code_graph_refreshes_over_ssh_and_pins_the_remote_rev(remote, t
     assert ov.code_graph(REPO, host=HOST).files == {"a.py", "b.py"}
 
 
+@pytest.mark.skipif(not ov.graphify_installed(), reason="runs graphify on this machine; graphify is optional")
 def test_refresh_code_graph_without_host_stays_local(remote, tmp_path, monkeypatch):
     # The same plan without `repo_host`: the refresh runs on THIS machine (graphify extract on
     # the local checkout), the host's map is never read and no ssh goes out.
