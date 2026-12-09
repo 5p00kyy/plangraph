@@ -58,7 +58,7 @@ First look at the task in the web view (the needs-you list says why it stopped) 
 
 From your clone, check out the newest release (listed on the [releases page](https://github.com/5p00kyy/plangraph/releases)) and reinstall:
 
-    cd ~/src/plangraph && git fetch --tags && git checkout v0.1.1 && pipx install --force .
+    cd ~/src/plangraph && git fetch --tags && git checkout v0.2.0 && pipx install --force .
 
 Then run setup again with the preset you used before:
 

@@ -65,7 +65,7 @@ Optional, only for the features named:
 On Debian or Ubuntu the apt line needs `sudo` unless you are root:
 
     sudo apt install git pipx && pipx ensurepath   # once; or: brew install git pipx
-    git clone --branch v0.1.1 https://github.com/5p00kyy/plangraph.git ~/src/plangraph && cd ~/src/plangraph
+    git clone --branch v0.2.0 https://github.com/5p00kyy/plangraph.git ~/src/plangraph && cd ~/src/plangraph
     pipx install .                                  # adds plangraph, plangraph-mcp, plangraph-serve
 
 This checks out the latest release, the version that passed a fresh-install test. Git prints a note about a "detached HEAD": that is normal for a release checkout. To install without cloning, `pipx install <wheel URL>` with the `.whl` from the [releases page](https://github.com/5p00kyy/plangraph/releases). Releases are on GitHub only. To work on plangraph itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
