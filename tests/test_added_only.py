@@ -122,7 +122,9 @@ def test_an_old_report_without_the_field_decides_as_today():
 def test_added_only_with_the_suite_holding_is_t1():
     d = _decide(_report(added_only=["tests/test_old.py"]))
     assert d["tier"] == "T1" and d["action"] == "digest", d
-    assert "added tests only, no existing line changed: tests/test_old.py" in d["reasons"]
+    # the build also changed src/ship.py, so the reason must not call the whole change "tests only" (#22)
+    assert "tests extended without changing an existing line: tests/test_old.py" in d["reasons"], d
+    assert not any("added tests only" in x for x in d["reasons"]), d
     assert policy.added_only_tests(_report(added_only=["tests/test_old.py"])) == ["tests/test_old.py"]
     assert policy.added_only_tests(_report()) == [] and policy.added_only_tests(None) == []
 
