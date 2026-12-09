@@ -408,6 +408,12 @@ def plan_show_tool(path: str, focus: str = "") -> str:
     return plan_show(path, focus, cap=SHOW_CAP)
 
 
+def _clash_files(c: dict) -> list[str]:
+    """A clash's files as text. Co-change clashes carry [file_a, file_b] pairs (the files that changed
+    together), the others plain paths; a pair reads `a + b`."""
+    return [" + ".join(f) if isinstance(f, (list, tuple)) else str(f) for f in c.get("files") or []]
+
+
 def plan_node(path: str, id: str) -> str:
     """Everything about one node: fields, live card/branch state, upstream/downstream, code impact, clashes.
     (detail on request — reached through the plan tool, action 'node')"""
@@ -427,7 +433,7 @@ def plan_node(path: str, id: str) -> str:
     out.append(f"Upstream: {', '.join(d['upstream']) or '-'}")
     out.append(f"Downstream: {', '.join(d['downstream']) or '-'}")
     for c in d["conflicts"]:
-        out.append(f"Clash ({c['kind']}): {c['a']} x {c['b']} on {', '.join(c['files'][:3])}")
+        out.append(f"Clash ({c['kind']}): {c['a']} x {c['b']} on {', '.join(_clash_files(c)[:3])}")
     imp = d.get("impact")
     if imp:
         out.append(f"Code impact: {len(imp['files'])} files; dependents by depth: "
