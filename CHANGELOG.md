@@ -6,6 +6,8 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-09
+
 ### Added
 - **`test_timeout:` in a plan** sets how long the `test:` suite may run (seconds, default 300). A suite cut off by the limit used to read as failing tests; it now says "tests stopped after the N s limit (set test_timeout: in the plan)".
 
@@ -66,7 +68,8 @@ First public release.
 ### Security
 - API keys you add go straight into Hermes's `.env` (mode 600 for a new file) and never onto a command line, into plangraph's settings, the journal or a log.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/5p00kyy/plangraph/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/5p00kyy/plangraph/releases/tag/v0.1.0

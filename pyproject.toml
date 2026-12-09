@@ -1,6 +1,6 @@
 [project]
 name = "plangraph"
-version = "0.2.0"
+version = "0.2.1"
 description = "Markdown plans as a live, code-aware dependency graph: CLI, MCP server and web UI."
 requires-python = ">=3.11"
 license = "MIT"
