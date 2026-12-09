@@ -6,6 +6,12 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`land: pr` lands finished work through pull requests.** For a repository whose base branch only takes pull requests, the factory now pushes each approved task's branch and opens a pull request instead of merging locally, waits for its checks, squash-merges it when they pass, and only then marks the task done and sends the tasks that wait on it. Red checks, a conflict or a closed pull request stop the task for you once. See "Landing through pull requests" in docs/plan-format.md.
+
+### Fixed
+- `plangraph node` (and the node action of the MCP plan tool) no longer crashes on a task that has a co-change clash, files that usually change together. It printed the other clash kinds and raised a TypeError on this one; the pair now reads `a.py + b.py`.
+
 ## [0.1.1] - 2026-12-09
 
 ### Changed

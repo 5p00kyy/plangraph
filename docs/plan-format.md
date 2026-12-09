@@ -39,6 +39,16 @@ Every field is optional, but a plan whose tasks change code should have `test:` 
 
 `plangraph new` and New plan write `autosend: false`, so a freshly drafted plan sends nothing until you say so. The first Send in the web UI is that say-so: the dialog has a tick, "Keep going: send the rest of this plan as tasks become ready", on by default, which writes `autosend: true`. Under "Ready for builders" on Home, "Let the factory send these" switches it on or off later. Both write the same edit (`meta` op, field `autosend`), and you can change it by hand in the frontmatter or with `plangraph apply`. `autosend` is one of the plan's own switches, so an edit made by an agent is held as a proposal for you to accept; the web UI accepts it for you because the click is yours.
 
+## Landing through pull requests: `land:`
+
+A plan with `workspace: worktrees:<base>` and `commit_on_accept: true` lands each finished task on `<base>`. By default (`land: merge`, or the line absent) the factory merges the task's branch into `<base>` itself. A repository whose `<base>` only takes pull requests (a GitHub ruleset or branch protection with required checks) needs `land: pr` instead:
+
+1. When the reviewer approves and the checks pass, the factory commits the task's files on its own branch, pushes that branch to `origin` and opens a pull request into `<base>`. The task is not done yet; it shows "pull request #N is open".
+2. On each later check it reads the pull request. While its checks run it waits. A branch that fell behind `<base>` is brought up to date. When the checks are green and GitHub says it can merge, the factory squash-merges it.
+3. Once merged (by the factory or by you), the local `<base>` is fast-forwarded from `origin`, the task is marked done and the next tasks are cut from the new tip.
+
+Red checks, a conflict or a pull request closed without merging stop the task for you once; push a fix to the pull request and the next check picks it up. Undo cannot revert a pull-request landing locally: use the Revert button on the pull request, then reopen the task. `land: pr` needs the GitHub CLI (`gh`) signed in with push access, and `origin` pointing at GitHub.
+
 ## Tests and the gate
 
 When a builder hands a task over, `plangraph verify` runs the task's `accept:: run:` lines and checks what the builder touched. Changing an existing test file counts as **tampering** and the hand-off is refused (`tamper_undeclared_edit`), unless verify can prove the suite still holds. That proof needs a measured suite run, which needs the plan's `test:` line. These are the keys:

@@ -1150,7 +1150,7 @@ def _commit_message(title: str, rel: str, nid: str) -> str:
     return f"{title}\n\nplangraph: {stem} node {nid}"
 
 
-def commit_owned(rel: str, nid: str, ci_gate: bool = False):
+def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True):
     """When the plan opts in (`commit_on_accept: true`), commit just the files this node owns.
     With `workspace: worktrees:<base>` the commit happens in the card's own worktree and its
     branch is then landed onto the base branch, wherever that branch lives: in the worktree
@@ -1161,7 +1161,10 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False):
     short sha, None (nothing to commit / not opted in) or {"error": ...}.
 
     `ci_gate=True` (the factory's landing, not an owner's hand accept) refuses the merge while the plan's
-    `ci_check:` is red on the card merged onto the current integration branch (see `_land_card_branch`)."""
+    `ci_check:` is red on the card merged onto the current integration branch (see `_land_card_branch`).
+
+    `land=False` (a `land: pr` plan, see prland.py): commit in the card worktree and stop there; nothing is merged
+    and the worktree is kept, the pull request carries the work. Returns the worktree's short HEAD then."""
     import subprocess
     plan = load_plan(VAULT, rel)
     from .verify import owned_and_checkout
@@ -1184,19 +1187,23 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False):
     if per_card and files:   # the card's own worktree: its rebuilt output (`generated:`) lands with its source
         from .analysis import generated_paths
         files += [g for g in generated_paths(plan, repo) if g not in files and (Path(where) / g).exists()]
+    if per_card and not land:
+        landing = lambda: _git_out(wt, "rev-parse", "--short", "HEAD").stdout.strip() or None  # noqa: E731
+    else:
+        landing = lambda: _land_card_branch(repo, wt, plan, ci_gate) if per_card else None  # noqa: E731
     if not files:
-        return _land_card_branch(repo, wt, plan, ci_gate) if per_card else None
+        return landing()
     run = lambda *a: subprocess.run(["git", "-C", where, *a], capture_output=True, text=True, timeout=20)  # noqa: E731
     run("add", "--", *files)
     if run("diff", "--cached", "--quiet", "--", *files).returncode == 0:
         # nothing NEW to commit: the builder may already have committed the work on the card branch,
         # so it is still merged (it used to be thrown away with the worktree, or left unmerged)
-        return _land_card_branch(repo, wt, plan, ci_gate) if per_card else None
+        return landing()
     r = run("commit", "-m", _commit_message(n.title, rel, nid), "--", *files)
     if r.returncode != 0:
         return {"error": (r.stderr or r.stdout).strip()[-300:]}  # worktree kept: the work is still there
     sha = run("rev-parse", "--short", "HEAD").stdout.strip()
-    if per_card:
+    if per_card and land:
         err = _land_card_branch(repo, wt, plan, ci_gate)
         if isinstance(err, dict):
             return err
