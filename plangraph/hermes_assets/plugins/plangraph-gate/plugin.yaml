@@ -1,7 +1,7 @@
 name: plangraph-gate
 label: Plangraph gate
 kind: standalone
-version: 0.2.0
+version: 0.2.1
 description: Runs plangraph verify when a builder hands a lane card over, and vetoes it while red.
 provides_tools: []
 provides_hooks:

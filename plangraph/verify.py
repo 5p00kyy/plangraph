@@ -979,8 +979,20 @@ def _resolve_test_file(path: str, root: str | None) -> str:
 def _measure(cmd: str, cwd: str, timeout: float) -> dict:
     code, dur, out = _sh(cmd, cwd, timeout)
     passed, failed = parse_counts(out)
-    return {"exit": code if code is not None else 124, "passed": passed, "failed": failed,
-            "failing": failing_files(out, cwd), "dur_s": round(dur, 2), "out_tail": out[-OUT_TAIL:]}
+    m = {"exit": code if code is not None else 124, "passed": passed, "failed": failed,
+         "failing": failing_files(out, cwd), "dur_s": round(dur, 2), "out_tail": out[-OUT_TAIL:]}
+    return {**m, "timed_out": round(timeout)} if code is None else m
+
+
+def plan_test_timeout(meta: dict | None) -> float:
+    """Seconds the plan's `test:` suite may run: its `test_timeout:` frontmatter (a whole number of seconds),
+    else DEFAULT_TEST_TIMEOUT. A suite cut off by the limit exits 124 and reads as a failure, so a project whose
+    full suite takes longer than five minutes must raise it."""
+    try:
+        v = int(str((meta or {}).get("test_timeout", "")).strip())
+    except ValueError:
+        return DEFAULT_TEST_TIMEOUT
+    return float(v) if v > 0 else DEFAULT_TEST_TIMEOUT
 
 
 def _baseline_on_head(ws: str, prefix: str, cmd: str, timeout: float, ref: str = "HEAD") -> dict | None:
@@ -992,6 +1004,10 @@ def _baseline_on_head(ws: str, prefix: str, cmd: str, timeout: float, ref: str =
     try:
         if _git(ws, "worktree", "add", "--detach", wt, ref, timeout=120).returncode != 0:
             return None
+        # the same shared toolchain a card worktree gets (.venv, web/node_modules): without it a `test:` line like
+        # `.venv/bin/python -m pytest` cannot start here (exit 127) and the comparison has no baseline at all
+        from .dispatch import _link_toolchain
+        _link_toolchain(ws, wt)
         cwd = os.path.join(wt, prefix) if prefix else wt
         return _measure(cmd, cwd, timeout)
     finally:
@@ -1021,7 +1037,8 @@ def _regression(cmd: str | None, base: dict | None, now: dict | None) -> dict:
         return {"ok": None, "cmd": None, "baseline": None, "now": None}
     pick = lambda d: None if d is None else {k: d.get(k) for k in ("exit", "passed", "failed")}  # noqa: E731
     # keep which test files failed in the journal, so a held card says where the red is without a rerun
-    pick_now = lambda d: None if d is None else {**pick(d), "failing": d.get("failing") or []}  # noqa: E731
+    pick_now = lambda d: None if d is None else {**pick(d), "failing": d.get("failing") or [],  # noqa: E731
+                                                 **({"timed_out": d["timed_out"]} if d.get("timed_out") else {})}
     base_o, now_o = pick(base), pick_now(now)
     ok: bool | None
     if now_o is None:
@@ -1085,6 +1102,8 @@ def _summary(criteria: list[dict], scope: dict, tamper: dict, regression: dict, 
     r = regression
     if r["now"] is not None and (r["now"]["passed"] is not None or r["now"]["exit"] != 0):
         txt = f"tests {_fmt_counts(r['now'])}"
+        if r["now"].get("timed_out"):   # cut off, not failed: say so and how to give it longer
+            txt = f"tests stopped after the {r['now']['timed_out']} s limit (set test_timeout: in the plan)"
         if r["baseline"] is not None and r.get("scoped") is None:
             txt += f" (was {_fmt_counts(r['baseline'])})"
         if r["ok"] is False:
@@ -1321,6 +1340,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         raise KeyError(nid)
     if node.children:
         raise ValueError("Verify works on a single task, not a group")
+    if test_timeout == DEFAULT_TEST_TIMEOUT:   # a plan whose suite takes longer says so: `test_timeout: <seconds>`
+        test_timeout = plan_test_timeout(plan.meta)
     _, ws = owned_and_checkout(plan, nid, workspace)
     ws = ws or ""
     # `worktrees:<base>` plans carry one git worktree per card (dispatch writes `worktree::`);

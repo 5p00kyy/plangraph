@@ -407,7 +407,11 @@ def decide(node: dict, verification: dict | None, review: dict | None, meta: dic
         wide = added_widened_tests(v)
         plain = [p for p in pure_add if p not in wide]
         tests_only_lands = tests_only(v)
-        for files, text in ((plain, "added tests only, no existing line changed: "),
+        # "tests only" only when the build changed nothing but tests (#22); a build that also changed code says
+        # what happened to the test file without implying the rest of the change was tests too
+        plain_text = ("added tests only, no existing line changed: " if tests_only_lands
+                      else "tests extended without changing an existing line: ")
+        for files, text in ((plain, plain_text),
                             (wide, "added tests and widened an import, no existing test changed: ")):
             if files:
                 floor("T1", text + ", ".join(files[:3])

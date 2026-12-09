@@ -6,6 +6,16 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-09
+
+### Added
+- **`test_timeout:` in a plan** sets how long the `test:` suite may run (seconds, default 300). A suite cut off by the limit used to read as failing tests; it now says "tests stopped after the N s limit (set test_timeout: in the plan)".
+
+### Fixed
+- The full suite run before landing works with a `test:` line that uses the repository's own virtualenv (`.venv/bin/python -m pytest`). The "before" run happens in a fresh copy of the repository that did not get `.venv` or `web/node_modules` linked in, as a task's copy does, so it could not start (exit 127) and every task was held as a regression with nothing to compare against.
+- The landing reason "added tests only, no existing line changed" now appears only when the change touched nothing but tests. A change that also edited code says "tests extended without changing an existing line" for its test file instead (#22).
+- The "Answered ... Apply" bar for an answer you haven't applied yet stays over the map instead of running under the open task sheet. Its slide-in animation was overriding the rule that centred it, so the bar started at the map's middle and, on narrower windows, covered the next decision's Decide button and took its click (#21).
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
@@ -58,7 +68,8 @@ First public release.
 ### Security
 - API keys you add go straight into Hermes's `.env` (mode 600 for a new file) and never onto a command line, into plangraph's settings, the journal or a log.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/5p00kyy/plangraph/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/5p00kyy/plangraph/releases/tag/v0.1.0
