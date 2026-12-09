@@ -274,7 +274,9 @@ input, textarea, select { font: inherit; color: inherit }
 .tl-info b { color: var(--text); font-weight: 600 }
 
 /* ---------------------------------------------------------------- pending edit */
-.pending { position: absolute; left: 50%; bottom: 124px; transform: translateX(-50%); width: min(860px, calc(100% - 40px)); z-index: 5;
+/* centred by left/right + auto margins, never by transform: framer-motion's slide-in writes its own transform and
+   dropped a translateX(-50%), so the bar started at the map's middle and ran over the sheet's Decide button (#21) */
+.pending { position: absolute; left: 20px; right: 20px; margin: 0 auto; bottom: 124px; width: min(860px, calc(100% - 40px)); z-index: 5;
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--raised); border-radius: var(--r-2); box-shadow: var(--shadow) }
 .pd-main { flex: 1; min-width: 0 }
 .pd-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
