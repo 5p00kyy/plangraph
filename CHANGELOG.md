@@ -6,6 +6,8 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 - **`land: pr` lands finished work through pull requests.** For a repository whose base branch only takes pull requests, the factory now pushes each approved task's branch and opens a pull request instead of merging locally, waits for its checks, squash-merges it when they pass, and only then marks the task done and sends the tasks that wait on it. Red checks, a conflict or a closed pull request stop the task for you once. See "Landing through pull requests" in docs/plan-format.md.
 
@@ -56,6 +58,7 @@ First public release.
 ### Security
 - API keys you add go straight into Hermes's `.env` (mode 600 for a new file) and never onto a command line, into plangraph's settings, the journal or a log.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/5p00kyy/plangraph/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/5p00kyy/plangraph/releases/tag/v0.1.0
