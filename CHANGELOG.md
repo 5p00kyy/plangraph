@@ -6,6 +6,8 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
 ### Changed
 - The install steps in the README check out the latest release (`git clone --branch v<version> ...`) instead of whatever is on `main`, and the update steps in docs/hermes.md move to the newest release tag the same way. `scripts/release.sh` keeps both pointing at the new version, and a release is now tagged after its pull request is merged (`scripts/release.sh --tag`), see docs/RELEASING.md.
 - The reason for work that only adds tests no longer reads as if a risk score went past the line. A task at risk 37 that landed because it only added tests now says "risk 37, but tests-only work lands without Accept" instead of "risk 37 (>= 25)". Nothing about what lands or waits changed.
@@ -48,5 +50,6 @@ First public release.
 ### Security
 - API keys you add go straight into Hermes's `.env` (mode 600 for a new file) and never onto a command line, into plangraph's settings, the journal or a log.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/5p00kyy/plangraph/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/5p00kyy/plangraph/releases/tag/v0.1.0
