@@ -93,6 +93,7 @@ def fake_hermes(monkeypatch):
     fake = FakeHermes(registry)
     monkeypatch.setattr(registry, "_hermes", fake)
     registry._GATEWAY_FIX.clear()       # the kept answer of `hermes gateway status` must not outlive a test
+    registry._SERVICE_UP.clear()
     return fake
 
 

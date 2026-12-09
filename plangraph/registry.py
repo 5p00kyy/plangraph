@@ -339,6 +339,10 @@ def _git_config(key: str, repo: str | None = None) -> str:
 
 
 GATEWAY_FIX_ANY = "hermes gateway install, or hermes gateway start if the service is already installed"
+# `hermes gateway status` says the gateway is up although no gateway.pid names a live process yet: the few seconds after
+# `hermes gateway install` (or a start) while the new gateway loads, before it writes its pid file.
+GATEWAY_SERVICE_UP = "service-up"
+_STATUS_RUNNING = re.compile(r"(?im)^\s*\u2713[^\n]*\bis running\b|\bgateway service is running\b")
 
 
 def _gateway_fix() -> str:
@@ -349,12 +353,21 @@ def _gateway_fix() -> str:
     if hit and time.monotonic() - hit[0] < 60:
         return hit[1]
     out = _gateway_fix_ask()
-    if out != GATEWAY_FIX_ANY:      # an unclear answer (timeout, odd output) is asked again next time
+    # an unclear answer (timeout, odd output) is asked again next time, and so is "up": it lasts only seconds
+    if out not in (GATEWAY_FIX_ANY, GATEWAY_SERVICE_UP):
         _GATEWAY_FIX["v"] = (time.monotonic(), out)
     return out
 
 
+def gateway_service_up() -> bool:
+    """True when Hermes says its gateway is running although no live gateway.pid names it yet (it is still loading).
+    Asks `hermes gateway status` unless a stopped or missing service was seen in the last minute."""
+    return _gateway_fix() == GATEWAY_SERVICE_UP
+
+
 _GATEWAY_FIX: dict = {}
+_SERVICE_UP: dict = {}          # "at": time.monotonic() when the service was first seen up with no gateway.pid yet
+GATEWAY_STARTING_SECONDS = 120.0
 
 
 def _gateway_fix_ask() -> str:
@@ -364,6 +377,8 @@ def _gateway_fix_ask() -> str:
     except (OSError, subprocess.SubprocessError):
         text = ""
     low = text.lower()
+    if _STATUS_RUNNING.search(text):
+        return GATEWAY_SERVICE_UP
     if "service is stopped" in low or "gateway start" in low:
         return "hermes gateway start"
     if "not installed" in low or "gateway install" in low:
@@ -608,13 +623,25 @@ def doctor(plan: str | None = None, vault: Path | str | None = None, quick: bool
     _graphify_item(add)
     _screen_item(add, quick)
     pid = _gateway_pid(HERMES)
-    if pid is None:
-        add("gateway", "fix", "No Hermes gateway is running, so tasks would sit in 'ready' and nobody would pick them up.",
-            (_GATEWAY_FIX.get("v") or (0, "hermes gateway install"))[1] if quick else _gateway_fix())
+    fix = "" if pid is not None else (_GATEWAY_FIX.get("v") or (0, "hermes gateway install"))[1] if quick else _gateway_fix()
+    if pid is None and fix == GATEWAY_SERVICE_UP:
+        # the service is up and its gateway is still loading: starting, not missing, until it has had the starting time
+        since = _SERVICE_UP.setdefault("at", time.monotonic())
+        if time.monotonic() - since < GATEWAY_STARTING_SECONDS:
+            items.append({**_item("gateway", "warn", "The Hermes gateway service is up and the gateway is still starting "
+                                  "(that can take a minute after it is installed).", "wait a few seconds, then check again"),
+                          "starting": True})
+        else:
+            add("gateway", "fix", "The Hermes gateway service is up but its gateway never finished starting.",
+                "hermes gateway restart (hermes logs gateway shows what it says)")
+    elif pid is None:
+        _SERVICE_UP.clear()
+        add("gateway", "fix", "No Hermes gateway is running, so tasks would sit in 'ready' and nobody would pick them up.", fix)
     elif kc.get("dispatch_in_gateway") is False:
         add("gateway", "fix", "The gateway is running but kanban.dispatch_in_gateway is off, so it won't hand tasks to builders.",
             "hermes config set kanban.dispatch_in_gateway true, then hermes gateway restart")
     else:
+        _SERVICE_UP.clear()
         add("gateway", "ok", f"The gateway is running (pid {pid}) and handing out tasks.")
 
     # ---- Kanban settings the lane flow leans on ------------------------------------------------------------
