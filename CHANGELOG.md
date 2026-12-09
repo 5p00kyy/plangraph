@@ -12,6 +12,7 @@ All notable changes to plangraph are recorded here. The format follows
 ### Fixed
 - The full suite run before landing works with a `test:` line that uses the repository's own virtualenv (`.venv/bin/python -m pytest`). The "before" run happens in a fresh copy of the repository that did not get `.venv` or `web/node_modules` linked in, as a task's copy does, so it could not start (exit 127) and every task was held as a regression with nothing to compare against.
 - The landing reason "added tests only, no existing line changed" now appears only when the change touched nothing but tests. A change that also edited code says "tests extended without changing an existing line" for its test file instead (#22).
+- The "Answered ... Apply" bar for an answer you haven't applied yet stays over the map instead of running under the open task sheet. Its slide-in animation was overriding the rule that centred it, so the bar started at the map's middle and, on narrower windows, covered the next decision's Decide button and took its click (#21).
 
 ## [0.2.0] - 2026-12-09
 
