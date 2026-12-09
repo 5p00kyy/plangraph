@@ -160,6 +160,67 @@ def test_getting_started_after_two_minutes_offers_the_restart_command(up, monkey
     assert s["ok"] is False and s["fix"] == "hermes gateway restart" and "retry" not in s
 
 
+# ----------------------------------------------------------------- the seconds before gateway.pid exists
+# Run 18 (a real `hermes gateway install`): the service reported running about 6 s before the new gateway wrote
+# gateway.pid. In that window there is no pid, but `hermes gateway status` says the service is up.
+SERVICE_UP = ("● hermes-gateway.service - Hermes Agent Gateway\n     Active: active (running)\n"
+              "✓ User gateway service is running\n✓ Systemd linger is enabled (service survives logout)\n")
+
+
+def _service_up_no_pid(up, fake_hermes):
+    (up.env.home / "gateway.pid").unlink()
+    fake_hermes.gateway_status = SERVICE_UP
+
+
+def test_service_up_before_the_pid_file_is_starting_on_both_screens(up, monkeypatch, fake_hermes):
+    _service_up_no_pid(up, fake_hermes)
+    gw = up.client.get("/api/settings/providers?refresh=true").json()["gateway"]
+    assert gw["starting"] is True and gw["fix"] == "" and "isn't running" not in gw["say"]
+    s = _gateway_step(up.client)
+    assert s["ok"] is False and s["fix"] == "" and s["retry"] >= 1 and s["say"] == gw["say"]
+    assert "No Hermes gateway is running" not in s["say"]
+
+
+def test_the_service_up_answer_is_not_kept_so_the_next_check_sees_the_pid(up, monkeypatch, fake_hermes):
+    from plangraph import registry
+    _service_up_no_pid(up, fake_hermes)
+    assert _gateway_step(up.client)["ok"] is False
+    assert "v" not in registry._GATEWAY_FIX
+    up.env.home.joinpath("gateway.pid").write_text('{"pid": %d, "kind": "hermes-gateway"}' % __import__("os").getpid())
+    monkeypatch.setattr(agent_config, "_gateway_call", lambda *a, **k: {"providers": []})
+    assert _gateway_step(up.client)["ok"] is True
+
+
+def test_the_wait_before_the_pid_counts_toward_the_two_minutes(up, monkeypatch, fake_hermes):
+    _service_up_no_pid(up, fake_hermes)
+    assert agent_config.gateway_state(True)["starting"] is True
+    up.clock["t"] += agent_config.STARTING_SECONDS - 20
+    up.env.home.joinpath("gateway.pid").write_text('{"pid": %d, "kind": "hermes-gateway"}' % __import__("os").getpid())
+    _silent(monkeypatch)                                       # the pid is there now, still not answering
+    assert agent_config.gateway_state(True)["starting"] is True
+    up.clock["t"] += 25
+    assert agent_config.gateway_state(True)["stalled"] is True
+
+
+def test_a_service_that_never_writes_its_pid_ends_with_the_restart_command(up, monkeypatch, fake_hermes):
+    from plangraph import registry
+    _service_up_no_pid(up, fake_hermes)
+    item = next(i for i in registry.doctor(None) if i["id"] == "gateway")
+    assert item["state"] == "warn" and item.get("starting") is True
+    up.clock["t"] += registry.GATEWAY_STARTING_SECONDS + 1
+    item = next(i for i in registry.doctor(None) if i["id"] == "gateway")
+    assert item["state"] == "fix" and item["fix"].startswith("hermes gateway re")
+    s = _gateway_step(up.client)
+    assert s["ok"] is False and "retry" not in s
+
+
+def test_a_service_that_is_not_installed_still_gets_the_install_command(up, monkeypatch, fake_hermes):
+    (up.env.home / "gateway.pid").unlink()                       # the fake status prints what a fresh install prints
+    gw = up.client.get("/api/settings/providers?refresh=true").json()["gateway"]
+    assert gw["fix"] == "hermes gateway install" and not gw.get("starting")
+    assert _gateway_step(up.client)["fix"] == "hermes gateway install"
+
+
 def test_a_quick_read_makes_no_gateway_call(up, monkeypatch):
     monkeypatch.setattr(agent_config, "_gateway_call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("called")))
     doc = up.client.get("/api/getting-started?quick=true").json()

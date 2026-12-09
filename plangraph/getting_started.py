@@ -231,9 +231,13 @@ def _gateway(g: dict, quick: bool, fresh: bool) -> dict:
     `hermes gateway install` while the hosted provider form still cannot reach it; this step asks the same question the
     form does, so the two agree. A quick read makes no call, so it keeps the process-only answer until the full one."""
     title = "Hermes gateway running"
+    from . import agent_config
+    if g.get("starting"):
+        # the service is up and the gateway is still loading (no pid file yet): the form's words, and ask again soon
+        st = agent_config.starting_state()
+        return {**_step("gateway", title, False, st["say"]), "retry": st["retry"]}
     if g["state"] != "ok" or quick:
         return _step("gateway", title, g["state"] == "ok", g["say"], g["fix"])
-    from . import agent_config
     st = agent_config.gateway_answering(fresh)
     if st["up"] or "starting" not in st and "stalled" not in st:
         return _step("gateway", title, True, g["say"])

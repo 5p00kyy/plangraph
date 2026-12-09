@@ -154,14 +154,22 @@ def _gateway_trouble(e: Exception) -> dict:
         return {"up": False, "fix": "", "say": f"The Hermes gateway is running but refused to list its providers ({e}). "
                 "`hermes logs gateway` shows why."}
     pid = registry._gateway_pid(registry.HERMES)
-    if pid is None:
+    if pid is None and not registry.gateway_service_up():
         _WAITING.clear()
         return _gateway_down()
-    since = _WAITING.setdefault(pid, time.monotonic())
-    if time.monotonic() - since < STARTING_SECONDS:
-        return {"up": False, "starting": True, "fix": "", "retry": RETRY_SECONDS,
-                "say": "The Hermes gateway is starting. That can take a minute after it is installed. This checks "
-                       "again by itself every few seconds."}
+    # one wait for the whole start: the seconds before the new gateway writes its pid count, and carry over to its pid
+    since = _WAITING.setdefault(pid or 0, _WAITING.get(0, time.monotonic()))
+    return starting_state() if time.monotonic() - since < STARTING_SECONDS else stalled_state()
+
+
+def starting_state() -> dict:
+    """The gateway is up (or its service is) but not answering yet: no command, and the screen asks again by itself."""
+    return {"up": False, "starting": True, "fix": "", "retry": RETRY_SECONDS,
+            "say": "The Hermes gateway is starting. That can take a minute after it is installed. This checks "
+                   "again by itself every few seconds."}
+
+
+def stalled_state() -> dict:
     return {"up": False, "stalled": True, "fix": "hermes gateway restart",
             "say": "The Hermes gateway process is running but still isn't answering. Run this in a terminal, then press "
                    "Check again. If it keeps happening, `hermes logs gateway` shows what the gateway says."}
