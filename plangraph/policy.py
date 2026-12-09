@@ -58,6 +58,7 @@ ACTIONS = {"T0": "land", "T1": "digest", "T2": "you", "T3": "stop"}
 MODES = ("off", "shadow", "auto")
 SWITCH_VALUES = ("true", "false", "yes", "no", "1", "0")   # the values `autosend` / `commit_on_accept` read
 FLOW_VALUES = ("lane",)                                    # the value `flow` reads (or the line absent)
+LAND_VALUES = ("merge", "pr")                              # how landed work reaches the base branch (prland.py)
 RISK_T0_BELOW = 25
 RISK_T2_FROM = 55
 SPOT_CHECK_EVERY = 5
@@ -95,7 +96,7 @@ def unknown_meta_values(meta: dict) -> list[dict]:
     out: list[dict] = []
     meta = meta or {}
     for field, allowed in (("autonomy", MODES), ("flow", FLOW_VALUES),
-                           ("autosend", SWITCH_VALUES), ("commit_on_accept", SWITCH_VALUES)):
+                           ("autosend", SWITCH_VALUES), ("commit_on_accept", SWITCH_VALUES), ("land", LAND_VALUES)):
         raw = str(meta.get(field) or "").strip()
         if raw and raw.lower() not in allowed:
             out.append({"field": field, "value": raw, "allowed": allowed})

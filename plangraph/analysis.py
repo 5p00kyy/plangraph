@@ -392,7 +392,7 @@ def _unknown_meta_checks(meta: dict) -> list[dict]:
     can't say Clean while the engine silently misreads the plan's own switches. A
     frontmatter check sits above any node, so its node is null (the UI titles it 'Plan')."""
     from .policy import unknown_meta_values  # deferred: policy -> risk -> analysis (import cycle)
-    kind = {"autonomy": "a mode", "flow": "a flow", "autosend": "a switch", "commit_on_accept": "a switch"}
+    kind = {"autonomy": "a mode", "flow": "a flow", "autosend": "a switch", "commit_on_accept": "a switch", "land": "a landing mode"}
     out: list[dict] = []
     for bad in unknown_meta_values(meta):
         allowed = ", ".join(bad["allowed"]) + (" (or omit the line)" if bad["field"] == "flow" else "")

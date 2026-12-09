@@ -44,6 +44,7 @@ raises what needs the owner. Its journal events (all carry `card`):
   factory.round_cap  {rounds, cap, blocked, error?, reason}  the reviewer asked for changes more than `max_rounds:`
                                                           times (default 2); `blocked` says whether the card was stopped
   factory.land_failed {error}                             the merge or the plan write failed; never retried
+  factory.pr_opened  {pr, url, branch, commit}            `land: pr`: the card's pull request is open; it lands once merged
   factory.sent_back   {note, from_status, rounds, did}    the owner's Send back on the card (`_lane_send_back`): the note went onto the
                                                           card as a comment and the card went back to its builder, no new card.
                                                           `rounds` = changes_requested events so far; the round cap counts from there.
@@ -240,6 +241,7 @@ class Index:
         self.raised: dict[str, dict] = {}      # lane: card -> {kanban event id: factory.raised}
         self.capped: dict[str, int] = {}       # lane: card -> most rounds a factory.round_cap was recorded at
         self.land_failed: dict[str, dict] = {}  # lane: card -> latest factory.land_failed
+        self.pr_opened: dict[str, dict] = {}    # lane, `land: pr`: card -> latest factory.pr_opened
         self.sent_back: dict[str, int] = {}    # lane: card -> changes_requested count at the owner's latest Send back
         # the reviewer a card was handed to is FROZEN in the journal at dispatch (card.dispatched.reviewer):
         # editing `reviewer:` or `reviewer_light:` mid-flight does not re-route cards already in flight - they
@@ -314,6 +316,8 @@ class Index:
                 self.capped[card] = max(self.capped.get(card, 0), int(e.get("rounds") or 0))
             elif k == "factory.land_failed" and card:
                 self.land_failed[card] = e
+            elif k == "factory.pr_opened" and card:
+                self.pr_opened[card] = e
             elif k == "factory.sent_back" and card:
                 self.sent_back[card] = int(e.get("rounds") or 0)
             elif k == "review.answered" and card:
@@ -792,6 +796,10 @@ def _lane_stage(d: dict, ix: Index, kan: dict, ctx: dict) -> dict:
         lf = ix.land_failed.get(card)
         if approved and lf and lf.get("event") == eid:
             return put("stopped", "stopped", "landing failed: " + str(lf.get("error") or "see the journal")[:200], tier="T3")
+        pr = ix.pr_opened.get(card)
+        if approved and pr and pr.get("event") == eid:
+            return put("verifying", "pull request", f"pull request #{pr.get('pr')} is open; it lands when its checks pass",
+                       tier=pr.get("tier"))
         rep = ix.report(card)
         if (ix.verify.get(card) or {}).get("landing") and (ix.verify[card].get("event") != eid):
             rep = None                                       # a report on an earlier hand-off, not this one
@@ -1248,6 +1256,10 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
     if mode == "off":
         return []
     wt = n.f("worktree").strip()
+    pr = ix.pr_opened.get(card)
+    if pr and pr.get("event") == eid:                      # `land: pr`: its pull request is open, follow it
+        a = _lane_pr(rel, plan, n, card, pr, eid, ix, wt)
+        return [a] if a else []
     fp = _tree_fingerprint(wt)
     lf = ix.land_failed.get(card)
     if lf and lf.get("event") == eid and lf.get("fingerprint") == fp["id"] and not _ci_base_moved(plan, lf):
@@ -1307,6 +1319,10 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str) ->
         journal.emit("factory.land_failed", rel, "factory", n.id, card=card, event=eid,
                      fingerprint=_tree_fingerprint(wt)["id"], error=msg[:keep], **more)
         return {"node": n.id, "did": "land failed", "card": card, "errors": [msg[:300]], **more}
+    from . import prland
+    plan = svc.load_plan(svc.VAULT, rel)
+    if prland.land_mode(plan.meta) == "pr":
+        return _lane_open_pr(rel, plan, n, card, d, rep, eid, wt, fail)
     try:
         commit = svc.commit_owned(rel, n.id, ci_gate=True)
     except Exception as e:  # noqa: BLE001
@@ -1326,6 +1342,104 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str) ->
     _memory().note_landing(ev, card)
     _refresh_after_landing(rel)
     return {"node": n.id, "did": "landed", "card": card, "commit": sha, "tier": d["tier"], "why": why}
+
+
+def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt: str, fail) -> dict:
+    """`land: pr`: commit the node's files in its card worktree, push the branch and open a pull request into the
+    base branch. The task is not done yet: `_lane_pr` follows the pull request on later ticks and lands it once
+    GitHub has merged it. A failure is journaled against the committed state, so it is not retried in a loop."""
+    from . import prland
+    repo, base = svc._repo(plan), svc._plan_base(plan)
+    if not repo or not base or not wt:
+        return fail("land: pr needs repo: and workspace: worktrees:<base> in the plan")
+    try:
+        commit = svc.commit_owned(rel, n.id, land=False)
+    except Exception as e:  # noqa: BLE001
+        return fail(f"{type(e).__name__}: {e}")
+    if isinstance(commit, dict):
+        return fail(commit.get("error") or "the commit failed")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(rel).stem).strip("-.") or "plan"
+    body = ((str(rep.get("summary") or "").strip() + "\n\n") if rep.get("summary") else "") + \
+        f"Opened by the plangraph factory after review ({d.get('tier') or '?'}, {safe_word(d)}).\n\nplangraph: {stem} node {n.id}"
+    try:
+        r = prland.open_pr(repo, wt, base, n.title, body)
+    except (OSError, subprocess.SubprocessError) as e:
+        r = {"error": f"{type(e).__name__}: {e}"}
+    if r.get("error"):
+        return fail(r["error"])
+    journal.emit("factory.pr_opened", rel, "factory", n.id, card=card, event=eid, pr=r["pr"], url=r["url"],
+                 branch=r["branch"], commit=commit if isinstance(commit, str) else None, tier=d.get("tier"),
+                 why=safe_word(d), summary=rep.get("summary"))
+    return {"node": n.id, "did": "pr opened", "card": card, "pr": r["pr"], "url": r["url"]}
+
+
+def _lane_pr(rel: str, plan, n, card: str, pr: dict, eid: int, ix: Index, wt: str) -> dict | None:
+    """Follow a `land: pr` task's pull request. Running checks: wait. Behind its base: bring it up to date. Green
+    and mergeable: squash-merge it. Merged (by us or by hand): sync the local base, mark the task done, journal
+    `factory.landed`. Red checks, a conflict or a closed pull request stop the task for the owner, once per
+    distinct problem; a fix pushed to the pull request is picked up on a later tick."""
+    from . import prland
+    repo, base, num = svc._repo(plan), svc._plan_base(plan), int(pr.get("pr") or 0)
+
+    def fail(msg: str) -> dict | None:
+        lf = ix.land_failed.get(card)
+        if lf and lf.get("event") == eid and lf.get("pr") == num and lf.get("error") == msg[:300]:
+            return None                                    # already said: wait for the owner or the next push
+        e = journal.emit("factory.land_failed", rel, "factory", n.id, card=card, event=eid, pr=num,
+                         fingerprint=_tree_fingerprint(wt)["id"], error=msg[:300])
+        ix.land_failed[card] = e or {"event": eid, "pr": num, "error": msg[:300]}
+        return {"node": n.id, "did": "land failed", "card": card, "pr": num, "errors": [msg[:300]]}
+
+    try:
+        st = prland.status(repo, num)
+        if st["state"] == "OPEN" and not st["pending"] and not st["failed"] and st["merge_state"] in prland.MERGEABLE:
+            err = prland.merge(repo, num)
+            if err:
+                return fail(f"merging pull request #{num} failed: {err}")
+            st = prland.status(repo, num)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        return fail(str(e))
+    if st["state"] == "MERGED":
+        return _lane_pr_landed(rel, plan, n, card, pr, eid, st, wt)
+    if st["state"] == "CLOSED":
+        return fail(f"pull request #{num} was closed without merging")
+    if st["failed"]:
+        return fail(f"pull request #{num}: checks failed: {', '.join(st['failed'][:4])}")
+    if st["merge_state"] == "DIRTY":
+        return fail(f"pull request #{num} conflicts with {base}; fix it on the pull request")
+    if st["merge_state"] == "BEHIND" and not st["pending"]:
+        err = prland.update_branch(repo, num)
+        if err:
+            return fail(f"updating pull request #{num} from {base} failed: {err}")
+        journal.emit("factory.pr_updated", rel, "factory", n.id, card=card, event=eid, pr=num)
+        return {"node": n.id, "did": "pr updated", "card": card, "pr": num}
+    return None                                            # checks running, or GitHub still deciding: wait
+
+
+def _lane_pr_landed(rel: str, plan, n, card: str, pr: dict, eid: int, st: dict, wt: str) -> dict:
+    from . import prland
+    repo, base = svc._repo(plan), svc._plan_base(plan)
+    sync = prland.sync_base(repo, base)
+    sha = (st.get("merge_commit") or "")[:7] or None
+    try:
+        svc.apply(rel, [{"op": "status", "node": n.id, "value": "done"}], actor="factory")
+    except Exception as e:  # noqa: BLE001
+        msg = f"pull request #{pr.get('pr')} merged, but the plan could not be updated: {e}"
+        journal.emit("factory.land_failed", rel, "factory", n.id, card=card, event=eid, pr=pr.get("pr"), error=msg[:300])
+        return {"node": n.id, "did": "land failed", "card": card, "errors": [msg[:300]]}
+    ev = journal.emit("factory.landed", rel, "factory", n.id, card=card, commit=sha, tier=pr.get("tier"),
+                      why=pr.get("why"), summary=pr.get("summary"), verdict="approve", event=eid, pr=pr.get("pr"),
+                      url=pr.get("url"), sync=sync or None)
+    if wt and Path(wt).is_dir():   # the work is on origin now: the card worktree and its local branch go
+        subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", wt], capture_output=True, text=True, timeout=60)
+        subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True, text=True, timeout=60)
+    if pr.get("branch"):
+        subprocess.run(["git", "-C", repo, "branch", "-D", pr["branch"]], capture_output=True, text=True, timeout=20)
+    _memory().note_landing(ev, card)
+    _refresh_after_landing(rel)
+    out = {"node": n.id, "did": "landed", "card": card, "commit": sha, "tier": pr.get("tier"), "why": pr.get("why"),
+           "pr": pr.get("pr")}
+    return {**out, "note": sync} if sync else out
 
 
 def _ci_base_moved(plan, lf: dict) -> bool:
@@ -2663,6 +2777,9 @@ def undo(path: str, nid: str) -> dict:
         svc.apply(rel, [{"op": "status", "node": nid, "value": "next"}], actor="web")
         journal.emit("factory.undone", rel, "web", nid, commit=None, revert=None)
         return {"ok": True, "commit": None, "revert": None}
+    if land.get("pr"):   # landed by pull request: the base branch takes only pull requests, so no local revert
+        raise ValueError(f"this landed through pull request #{land['pr']}; undo it with a revert pull request "
+                         f"(the Revert button on {land.get('url') or 'the pull request'}), then reopen the task")
     commit = land.get("commit")
     where = _undo_checkout(plan, nid)
     revert, note = None, None
