@@ -6,6 +6,7 @@ gate the owner holds. Reasons are in the plain words the web uses.
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
@@ -279,15 +280,22 @@ def stale_factory(rel: str, title: str, mode: str, now: float | None = None) -> 
     A plan that has never beaten says nothing: no runner has been pointed at it yet."""
     if mode != "auto" or factory_paused(rel):
         return None
-    hb = last_heartbeat(rel)
+    return _quiet_item(rel, title, last_heartbeat(rel), now)
+
+
+def _quiet_item(rel: str, title: str, hb: dict | None, now: float | None = None) -> dict | None:
+    """The quiet-factory item from an already-read heartbeat and the clock. This is the one needs line
+    that moves with time rather than with a file - its age grows between heartbeats - so the per-plan
+    cache keeps the facts it is built from and applies the clock on every call, instead of caching the
+    item and letting it go stale between reads."""
     if not hb:
         return None
     now = time.time() if now is None else now
-    ts = float(hb.get("ts") or 0)
     try:
+        ts = float(hb.get("ts") or 0)
         every = float(hb.get("every") or 0) or DEFAULT_EVERY_S
     except (TypeError, ValueError):
-        every = DEFAULT_EVERY_S
+        return None
     if now - ts <= max(STALE_FLOOR_S, STALE_TICKS * every):
         return None
     return {"kind": "factory", "plan": rel, "plan_title": title, "node": "", "title": "The factory has stopped checking",
@@ -359,23 +367,101 @@ def factory_paused(rel: str) -> bool:
     return bool(factory.autopilot(rel)["paused"])
 
 
+# --- the per-plan cache ---------------------------------------------------------------------------------
+# needs() reads every plan in the vault on every call - the view build, the parse the split refusals need,
+# the journal tail for the heartbeat: seconds across a vault, and Home asks on first paint. The answer only
+# changes when something the items read changes, so each plan's items are kept under the same key the view
+# cache uses (the plan's files, its journal, autopilot.json, the Kanban databases and the repo's
+# HEAD/index/refs - mtime and size), and every hit is revalidated against that key however old the entry
+# is: the key watches every file an item is built from, so a vault that has not changed cannot change the
+# answer - Home's first paint stays warm however long the vault sat still. The one line that moves with
+# the clock rather than with a file - the quiet-factory item, whose age grows between heartbeats - is kept
+# out of the cache: the facts it is built from (the plan's mode, whether the factory is paused, the last
+# beat, all under the key) are cached, and the item is recomputed from them on every call, so it appears on
+# time and its wording stays true while the entry itself stays warm. Like the view cache it is off for
+# library callers (the CLI, the factory loop, tests that fake Kanban in-process: a fake the key cannot see
+# would be served stale); the API server turns it on, where every change goes through a file the key watches.
+# The key is read before each build, as the view cache reads it, so a change landing mid-build drops the
+# entry instead of being cached as fresh.
+_NEEDS_CACHE: dict[str, dict] = {}
+_NEEDS_CACHE_MAX = 160         # one entry per plan: room for a whole vault
+
+
+def _plan_items(p: dict) -> list[dict]:
+    """One plan's items (open owner items, then a quiet-factory item when the factory has gone quiet).
+    A plan that cannot be read says nothing - and, as before, skips the quiet item too - and is not
+    cached, so a plan that starts reading again simply starts speaking again. A cache hit returns a
+    copy: no caller can disturb what is kept."""
+    rel = p["path"]
+    title = p.get("title") or rel
+    hit = _NEEDS_CACHE.get(rel) if svc.CACHE_VIEWS else None
+    if hit is not None and svc._view_key(rel, hit["files"], hit["repo"]) == hit["key"]:
+        # nothing the items read has changed, however old the entry: the quiet item is the one line the
+        # clock moves, so it is recomputed from the cached facts instead of re-reading the plan
+        hit["at"] = time.monotonic()
+        items = copy.deepcopy(hit["items"])
+        quiet = _quiet_item(rel, title, hit["beat"]) if hit["mode"] == "auto" and not hit["paused"] else None
+        if quiet:
+            items = items + [quiet]
+        return items
+    # the key is read BEFORE the build, as service.view does: a change landing mid-build leaves a key
+    # that no longer matches, so the next read rebuilds instead of serving items older than their key.
+    # (Read after the build it would match the new files while the items came from the old ones - and
+    # with no clock ceiling the stale items would be served for good.)
+    files = repo = key = None
+    if svc.CACHE_VIEWS:
+        try:
+            parsed = svc.load_plan(svc.VAULT, rel)
+            files, repo = sorted(parsed.files), svc._repo(parsed)
+            key = svc._view_key(rel, files, repo)
+        except Exception:  # noqa: BLE001 - a plan that cannot be keyed is simply not cached
+            files = repo = key = None
+    try:
+        base = open_items(rel)
+    except Exception:  # noqa: BLE001 - one broken plan must not hide the others
+        return []
+    facts = None
+    try:
+        from . import factory
+        plan = svc.load_plan(svc.VAULT, rel)
+        facts = (factory.mode_of(plan.meta), factory.is_paused(rel), last_heartbeat(rel))
+    except Exception:  # noqa: BLE001 - without the quiet facts the open items still stand
+        facts = None
+    quiet = _quiet_item(rel, title, facts[2]) if facts and facts[0] == "auto" and not facts[1] else None
+    if svc.CACHE_VIEWS and key is not None:
+        try:
+            # if the build read a different set of files than the pre-build parse, re-key onto the set
+            # it actually read, as service.view re-keys from the view it built. open_items builds the
+            # view through svc.view, which leaves the set it read in the view cache; a missing entry
+            # (eviction under load) keeps the pre-build key, which is still safe: a vault that changed
+            # during the build fails the next read's key check and rebuilds.
+            built = (svc._VIEW_CACHE.get((rel, True)) or {}).get("files")
+            if built is not None:
+                built = sorted(built)
+                if built != files:
+                    files, key = built, svc._view_key(rel, built, repo)
+            # what is kept is the file-driven part only, and a copy: the quiet item is recomputed on
+            # every hit from the cached facts, and a caller that annotates an item in place must not be
+            # able to taint what is kept
+            _NEEDS_CACHE[rel] = {"at": time.monotonic(), "items": copy.deepcopy(base), "files": files,
+                                 "repo": repo, "key": key,
+                                 "mode": facts[0] if facts else None, "paused": facts[1] if facts else None,
+                                 "beat": facts[2] if facts else None}
+            if len(_NEEDS_CACHE) > _NEEDS_CACHE_MAX:
+                _NEEDS_CACHE.pop(min(_NEEDS_CACHE, key=lambda k: _NEEDS_CACHE[k]["at"]))
+        except Exception:  # noqa: BLE001 - an unreadable plan is simply not cached
+            pass
+    return base + ([quiet] if quiet else [])
+
+
 def needs() -> list[dict]:
     """Every plan's open owner items, oldest first. A plan that cannot be read is skipped, not fatal;
-    a plan marked `superseded_by:` is skipped too (its open items were replaced, not forgotten)."""
+    a plan marked `superseded_by:` is skipped too (its open items were replaced, not forgotten). In the
+    served process each plan's items are cached by mtime, like the views: a repeat call answers without
+    re-reading the vault, and any watched change rebuilds that plan."""
     items: list[dict] = []
     for p in find_plans(svc.VAULT):
         if p.get("superseded_by"):
             continue
-        try:
-            items += open_items(p["path"])
-        except Exception:  # noqa: BLE001 - one broken plan must not hide the others
-            continue
-        try:
-            from .factory import mode_of
-            plan = svc.load_plan(svc.VAULT, p["path"])
-            quiet = stale_factory(p["path"], p.get("title") or p["path"], mode_of(plan.meta))
-            if quiet:
-                items.append(quiet)
-        except Exception:  # noqa: BLE001
-            continue
+        items += _plan_items(p)
     return sorted(items, key=lambda x: (x["since"], x["plan"], x["node"]))
