@@ -6,6 +6,13 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`test_timeout:` in a plan** sets how long the `test:` suite may run (seconds, default 300). A suite cut off by the limit used to read as failing tests; it now says "tests stopped after the N s limit (set test_timeout: in the plan)".
+
+### Fixed
+- The full suite run before landing works with a `test:` line that uses the repository's own virtualenv (`.venv/bin/python -m pytest`). The "before" run happens in a fresh copy of the repository that did not get `.venv` or `web/node_modules` linked in, as a task's copy does, so it could not start (exit 127) and every task was held as a regression with nothing to compare against.
+- The landing reason "added tests only, no existing line changed" now appears only when the change touched nothing but tests. A change that also edited code says "tests extended without changing an existing line" for its test file instead (#22).
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
