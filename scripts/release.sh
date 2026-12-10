@@ -11,10 +11,18 @@ cd "$root"
 
 die() { echo "release: $*" >&2; exit 1; }
 mode=bump
-if [[ "${1:-}" == "--tag" ]]; then mode=tag; shift; fi
-new="${1:-}"
+ci_check=1
+positional=()
+for arg in "$@"; do
+  case "$arg" in
+    --tag) mode=tag ;;
+    --no-ci-check) ci_check=0 ;;
+    *) positional+=("$arg") ;;
+  esac
+done
+new="${positional[0]:-}"
 if [[ ! "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "usage: scripts/release.sh X.Y.Z | --tag X.Y.Z   (semantic version, no leading v)" >&2; exit 2
+  echo "usage: scripts/release.sh X.Y.Z | --tag X.Y.Z [--no-ci-check]   (semantic version, no leading v)" >&2; exit 2
 fi
 tag="v$new"
 
@@ -26,9 +34,36 @@ cur="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' pyproject.toml | head -1)"
 if [[ "$mode" == tag ]]; then
   [[ "$cur" == "$new" ]] || die "pyproject.toml is at $cur, not $new: merge the release pull request first, then run this on main"
   grep -q "^## \[$new\]" CHANGELOG.md || die "CHANGELOG.md has no '## [$new]' section"
+  # Every release must state, in its own section, whether the plan file format changed.
+  section="$(awk -v ver="$new" '
+    /^## \[/ { h=$0; sub(/^## \[/, "", h); sub(/\].*$/, "", h); inf=(h==ver) }
+    inf
+  ' CHANGELOG.md)"
+  grep -qE '^Plan format:[[:space:]]*(unchanged|changed)' <<<"$section" \
+    || die "the CHANGELOG.md section for $new has no 'Plan format:' line; add 'Plan format: unchanged', or 'Plan format: changed' with what to do"
   if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
     git merge-base --is-ancestor HEAD origin/main \
       || die "HEAD is not on origin/main: tag the merged release commit on main, not the release branch"
+  fi
+  # The commit being tagged must have a green CI run, unless --no-ci-check skips the check.
+  if [[ "$ci_check" == 0 ]]; then
+    echo "release: --no-ci-check given; skipping the CI check for this commit."
+  elif ! command -v gh >/dev/null 2>&1; then
+    die "gh is not installed, so the CI run for this commit cannot be checked; install gh, or pass --no-ci-check to skip this check"
+  elif ! git remote | grep -q .; then
+    echo "release: this clone has no git remote, so there is no CI run to check; tagging without one."
+  else
+    sha="$(git rev-parse HEAD)"
+    if ! conclusion="$(gh run list --commit "$sha" --workflow ci.yml --json conclusion --jq '.[0].conclusion' 2>&1)"; then
+      die "gh could not check the CI run for $sha: $conclusion"
+    fi
+    if [[ "$conclusion" != "success" ]]; then
+      if [[ -z "$conclusion" || "$conclusion" == "null" ]]; then
+        die "no CI run was found for $sha (workflow ci.yml); wait for CI to run, or pass --no-ci-check to skip this check"
+      fi
+      die "the newest CI run for $sha did not succeed (conclusion: $conclusion); fix it, or pass --no-ci-check to skip this check"
+    fi
+    echo "release: the newest CI run for $sha succeeded."
   fi
   git tag -a "$tag" -m "plangraph $new"
   echo "Tagged $tag at $(git rev-parse --short HEAD). Nothing was pushed. To publish:"
@@ -61,7 +96,8 @@ edit("README.md", r"git clone --branch v\d+\.\d+\.\d+ ", f"git clone --branch v{
 edit("docs/hermes.md", r"git checkout v\d+\.\d+\.\d+ ", f"git checkout v{new} ")
 
 c = open("CHANGELOG.md", encoding="utf-8").read()
-c = c.replace("## [Unreleased]", f"## [Unreleased]\n\n## [{new}] - {today}", 1)
+# The new section opens with a Plan format line the owner edits if the format changed.
+c = c.replace("## [Unreleased]", f"## [Unreleased]\n\n## [{new}] - {today}\n\nPlan format: unchanged", 1)
 repo = "https://github.com/5p00kyy/plangraph"
 c = re.sub(r"(?m)^\[Unreleased\]:.*$", f"[Unreleased]: {repo}/compare/v{new}...HEAD\n[{new}]: {repo}/compare/v{old}...v{new}", c, count=1)
 open("CHANGELOG.md", "w", encoding="utf-8").write(c)

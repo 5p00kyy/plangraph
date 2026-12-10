@@ -1,5 +1,6 @@
 """scripts/release.sh: the bump commit points the install docs at the new release, and the tag is a
 separate step run on main after the release pull request is merged."""
+import os
 import re
 import shutil
 import subprocess
@@ -46,6 +47,45 @@ def _run(repo, *args):
     return subprocess.run(["bash", "scripts/release.sh", *args], cwd=repo, capture_output=True, text=True)
 
 
+def _tool(name):
+    """Absolute path to a tool release.sh needs; the repo fixture skips when bash or git is absent."""
+    real = shutil.which(name)
+    assert real is not None, f"needs {name}"
+    return real
+
+
+def _run_with_env(cwd, env, *args):
+    """Like _run but with a custom environment, used to hide or fake gh."""
+    return subprocess.run([_tool("bash"), "scripts/release.sh", *args], cwd=cwd, env=env, capture_output=True, text=True)
+
+
+def _fake_gh(tmp_path, conclusion):
+    """A bin dir whose gh echoes `conclusion`, i.e. the newest run's conclusion."""
+    bin_dir = tmp_path / "fake-gh"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(f'#!/usr/bin/env bash\necho "{conclusion}"\n')
+    gh.chmod(0o755)
+    return str(bin_dir)
+
+
+def _path_without_gh(tmp_path):
+    """A PATH dir holding the tools release.sh shells out to, but no gh."""
+    farm = tmp_path / "no-gh"
+    farm.mkdir()
+    for tool in ("bash", "dirname", "git", "sed", "grep", "awk", "head"):
+        (farm / tool).symlink_to(_tool(tool))
+    return str(farm)
+
+
+def _set_version(path, version):
+    """Point the test repo's pyproject.toml at `version` so the tag step's version check passes."""
+    text = (path / "pyproject.toml").read_text()
+    new_text, n = re.subn(r'(?m)^version\s*=\s*"[^"]+"', f'version = "{version}"', text, count=1)
+    assert n == 1
+    (path / "pyproject.toml").write_text(new_text)
+
+
 def test_bump_points_the_docs_at_the_new_release_and_does_not_tag(repo):
     path, git = repo
     r = _run(path, "9.9.9")
@@ -77,3 +117,93 @@ def test_the_gateway_client_reports_the_installed_version():
     import plangraph
     from plangraph import hermes_gateway
     assert hermes_gateway.CLIENT["version"] == plangraph.__version__
+
+
+def test_bump_writes_a_plan_format_starting_line(repo):
+    path, git = repo
+    assert _run(path, "9.9.9").returncode == 0
+    changelog = (path / "CHANGELOG.md").read_text()
+    # the new section opens with a Plan format line the owner edits if the format changed
+    assert re.search(r"(?m)^## \[9\.9\.9\] - \d{4}-\d{2}-\d{2}\n\nPlan format: unchanged$", changelog)
+
+
+def test_tag_refuses_when_only_a_later_section_has_the_plan_format_line(repo):
+    path, git = repo
+    _set_version(path, "9.9.9")
+    (path / "CHANGELOG.md").write_text(
+        "# Changelog\n\n"
+        "## [Unreleased]\n\n"
+        "## [9.9.9] - 2026-12-10\n\n"
+        "### Fixed\n- This section has no plan format line.\n\n"
+        "## [9.9.8] - 2026-12-09\n\n"
+        "Plan format: unchanged\n"
+    )
+    git("add", "-A")
+    git("commit", "-q", "-m", "setup")
+    r = _run(path, "--tag", "9.9.9", "--no-ci-check")
+    assert r.returncode != 0
+    assert "Plan format" in r.stderr
+    assert git("tag").strip() == ""                                   # nothing was tagged
+
+
+def test_tag_accepts_a_changed_plan_format_line(repo):
+    path, git = repo
+    _set_version(path, "9.9.9")
+    (path / "CHANGELOG.md").write_text(
+        "# Changelog\n\n"
+        "## [Unreleased]\n\n"
+        "## [9.9.9] - 2026-12-10\n\n"
+        "Plan format: changed - update the plan parser to read the new status field\n"
+    )
+    git("add", "-A")
+    git("commit", "-q", "-m", "setup")
+    r = _run(path, "--tag", "9.9.9", "--no-ci-check")
+    assert r.returncode == 0, r.stderr
+    assert git("tag").split() == ["v9.9.9"]
+
+
+def _tag_with_fake_ci(repo, tmp_path, conclusion, *extra):
+    """Bump, give the repo a remote so CI would be checked, and tag via a fake gh."""
+    path, git = repo
+    assert _run(path, "9.9.9").returncode == 0
+    git("remote", "add", "origin", "https://github.com/example/plangraph.git")
+    env = {**os.environ, "PATH": f"{_fake_gh(tmp_path, conclusion)}:{os.environ['PATH']}"}
+    return _run_with_env(path, env, "--tag", "9.9.9", *extra), git
+
+
+def test_tag_accepts_when_the_newest_ci_run_is_green(repo, tmp_path):
+    r, git = _tag_with_fake_ci(repo, tmp_path, "success")
+    assert r.returncode == 0, r.stderr
+    assert git("tag").split() == ["v9.9.9"]
+
+
+def test_tag_refuses_when_the_newest_ci_run_is_not_green(repo, tmp_path):
+    r, git = _tag_with_fake_ci(repo, tmp_path, "failure")
+    assert r.returncode != 0
+    assert "did not succeed" in r.stderr
+    assert git("tag").strip() == ""
+
+
+def test_tag_refuses_when_no_ci_run_is_found(repo, tmp_path):
+    r, git = _tag_with_fake_ci(repo, tmp_path, "")
+    assert r.returncode != 0
+    assert "no CI run" in r.stderr
+    assert git("tag").strip() == ""
+
+
+def test_no_ci_check_skips_the_ci_check_and_says_so(repo, tmp_path):
+    # the fake gh would refuse if the CI check ran; --no-ci-check must skip it entirely
+    r, git = _tag_with_fake_ci(repo, tmp_path, "failure", "--no-ci-check")
+    assert r.returncode == 0, r.stderr
+    assert "skipping the CI check" in r.stdout
+    assert git("tag").split() == ["v9.9.9"]
+
+
+def test_tag_refuses_when_gh_is_missing(repo, tmp_path):
+    path, git = repo
+    assert _run(path, "9.9.9").returncode == 0
+    env = {**os.environ, "PATH": _path_without_gh(tmp_path)}
+    r = _run_with_env(path, env, "--tag", "9.9.9")
+    assert r.returncode != 0
+    assert "gh is not installed" in r.stderr
+    assert git("tag").strip() == ""
