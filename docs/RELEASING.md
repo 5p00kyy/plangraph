@@ -31,7 +31,19 @@ Releases are on GitHub only. The name `plangraph` on PyPI belongs to an unrelate
 - The workflow refuses with "tag does not match pyproject": the tag and `version` disagree. Delete the tag and use `scripts/release.sh`, which keeps them together.
 - A release is bad after publishing: don't reuse the version. Fix forward with the next patch release.
 
+## When to release
+
+A release is a decision, not something that follows every merge. Finished work collects on `main`; the README installs the latest tag, so `main` can sit ahead of it for weeks.
+
+- **Minor (0.x.0):** one per plan. It ships when that version's plan is done or explicitly cut, normally two to four weeks apart.
+- **Patch (0.x.y):** only for a regression in the current minor, lost or corrupted plan files, or a Hermes update that breaks plangraph. A small improvement waits for the next minor.
+- Before tagging: CI is green on the exact commit, the version's CHANGELOG section says what an upgrading user gets, and it carries a `Plan format:` line (`unchanged`, or `changed` with what to do). A check that cannot run blocks the release.
+
+## What 1.0 will mean
+
+1.0 is a promise about what won't break: the plan format, the CLI's commands and flags, the supported Hermes range and the update path from the last 0.x. Before it there must be at least one person outside the project who installed a release and upgraded across a minor, two minors in a row with no plan-format break and no emergency patch, and tests that upgrade from the previous minor.
+
 ## Versioning rules of thumb
 
-- While the major version is `0`, minor bumps may change behaviour; patch bumps are fixes only.
+- While the major version is `0`, minor bumps may change behaviour; patch bumps are fixes only. Anything removed is warned about in the minor before, where feasible.
 - A change to the plan file format that makes old plans stop working is a breaking change and gets called out under **Changed** in the CHANGELOG.
