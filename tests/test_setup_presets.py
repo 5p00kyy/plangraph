@@ -367,10 +367,16 @@ def test_a_setup_problem_writes_no_persona(env):
 
 
 def test_shipped_gate_yaml_is_a_real_file_with_the_plangraph_version(env):
-    import plangraph
+    from test_version import _compares_installed_to_checkout, _installed_distribution, _pyproject_version
     src = env.registry._gate_source() / "plugin.yaml"
     meta = yaml.safe_load(src.read_text())
-    assert meta["name"] == "plangraph-gate" and str(meta["version"]) == plangraph.__version__
+    assert meta["name"] == "plangraph-gate"
+    # The shipped yaml must carry plangraph's version. An editable install's metadata is a snapshot
+    # from install time (stale after any release bump, in any checkout), so compare against the
+    # version this checkout declares instead; a wheel's metadata is still compared directly.
+    installed = _installed_distribution()
+    declared = installed[0] if _compares_installed_to_checkout(installed) else _pyproject_version()
+    assert str(meta["version"]) == declared
     env.apply("local")
     plug = env.home / "profiles" / "builder" / "plugins" / "plangraph-gate"
     assert (plug / "plugin.yaml").read_bytes() == src.read_bytes()
