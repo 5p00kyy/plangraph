@@ -1516,6 +1516,8 @@ def _remember_setup(preset: str, roles: dict[str, str], asked: dict[str, str] | 
         given = (asked or {}).get(r)
         if (given and given != r) or r not in names:
             names[r] = n
+    if before.get("preset") == preset and before.get("names") == names:
+        return          # an idempotent rerun rewrites nothing, not even the time
     settings.save({"setup.preset": preset, "setup.names": names,
                    "setup.at": datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")})
 

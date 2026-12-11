@@ -72,6 +72,15 @@ def test_override_through_the_cli_keeps_the_others(cfg, capsys):
     assert last["preset"] == "local"
 
 
+def test_an_identical_rerun_rewrites_nothing(cfg):
+    cfg.apply("local")
+    first = cfg.cfgfile.read_bytes()
+    import time
+    time.sleep(1.1)                                   # a rewrite would carry a new `setup.at`
+    cfg.apply("local")
+    assert cfg.cfgfile.read_bytes() == first
+
+
 def test_a_later_preset_replaces_the_earlier_one(cfg):
     cfg.apply("local")
     cfg.apply("subscription")
