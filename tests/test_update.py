@@ -1,0 +1,288 @@
+"""`plangraph update --check`: the newest release, how this install got here, and the one line it prints.
+
+The HTTP call is always stubbed (update._fetch): no test touches the network, and the 24 h cache lives
+under a temp XDG_DATA_HOME, never the real data folder.
+"""
+import json
+import sys
+import time
+
+import pytest
+
+from plangraph import cli, registry, service, update
+
+WHEEL = "https://github.com/5p00kyy/plangraph/releases/download/v0.3.0/plangraph-0.3.0-py3-none-any.whl"
+
+
+def release(tag="v0.3.0", prerelease=False):
+    """A GitHub releases/latest payload: one source archive and one wheel among the assets."""
+    return {"tag_name": tag,
+            "published_at": "2026-12-11T09:00:00Z",
+            "prerelease": prerelease,
+            "assets": [
+                {"name": "Source code (zip)", "browser_download_url": "https://example.invalid/x.zip"},
+                {"name": f"{tag.lstrip('vV')}.tar.gz", "browser_download_url": "https://example.invalid/x.tar.gz"},
+                {"name": "plangraph-0.3.0-py3-none-any.whl", "browser_download_url": WHEEL},
+            ]}
+
+
+class _FakeFetch:
+    """Stands in for update._fetch: every call answers with `payload` (None = offline)."""
+
+    def __init__(self, monkeypatch, payload=None):
+        self.payload, self.calls = payload, []
+        monkeypatch.setattr(update, "_fetch", self)
+
+    def __call__(self, timeout=5):
+        self.calls.append(timeout)
+        return self.payload
+
+
+@pytest.fixture()
+def data_home(tmp_path, monkeypatch):
+    """plangraph's data folder under a temp dir, so the cache never touches the real one."""
+    home = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(home))
+    return home / "plangraph"
+
+
+@pytest.fixture()
+def vault(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "VAULT", tmp_path)
+    (tmp_path / "p.md").write_text("---\ntype: plan\n---\n# P\n\n## One\nid:: one\n")
+    return tmp_path
+
+
+def _age_cache(data_home, hours):
+    p = data_home / update.CACHE_NAME
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["cached_at"] = time.time() - hours * 3600
+    p.write_text(json.dumps(d), encoding="utf-8")
+
+
+def run(capsys, *argv):
+    code = cli.main(list(argv))
+    cap = capsys.readouterr()
+    assert "Traceback" not in cap.out + cap.err
+    return code, cap.out.strip()
+
+
+def latest_or_fail():
+    d = update.latest()
+    assert d is not None, "latest() should have answered"
+    return d
+
+
+# ---- latest(): the answer, its shape, and the 24 h cache ----
+
+def test_latest_reads_the_tag_the_wheel_and_the_published_date(data_home, monkeypatch):
+    f = _FakeFetch(monkeypatch, release())
+    d = latest_or_fail()
+    assert d["tag"] == "v0.3.0"
+    assert d["version"] == "0.3.0"                      # the tag without its v
+    assert d["wheel_url"] == WHEEL                      # the .whl asset, not the source archives
+    assert d["published"] == "2026-12-11T09:00:00Z"
+    assert f.calls == [5]                               # the default timeout
+    assert (data_home / update.CACHE_NAME).is_file()    # the answer is cached in the data folder
+
+
+def test_the_cached_answer_last_24_hours(data_home, monkeypatch):
+    f = _FakeFetch(monkeypatch, release())
+    assert latest_or_fail()["tag"] == "v0.3.0"
+    assert latest_or_fail()["tag"] == "v0.3.0"          # served from the cache, no second request
+    assert len(f.calls) == 1
+    _age_cache(data_home, 23)
+    update.latest()
+    assert len(f.calls) == 1                            # still inside the 24 h
+    _age_cache(data_home, 25)
+    update.latest()
+    assert len(f.calls) == 2                            # stale: asked again, and re-cached
+
+
+def test_a_corrupt_cache_is_no_cache(data_home, monkeypatch):
+    data_home.mkdir(parents=True)
+    (data_home / update.CACHE_NAME).write_text("{ not json", encoding="utf-8")
+    f = _FakeFetch(monkeypatch, release())
+    assert latest_or_fail()["tag"] == "v0.3.0"
+    assert len(f.calls) == 1
+
+
+def test_latest_passes_its_timeout_to_the_request(data_home, monkeypatch):
+    f = _FakeFetch(monkeypatch, release())
+    update.latest(timeout=0.5)
+    assert f.calls == [0.5]
+
+
+def test_offline_returns_none_and_caches_nothing(data_home, monkeypatch):
+    _FakeFetch(monkeypatch, None)
+    assert update.latest() is None
+    assert not (data_home / update.CACHE_NAME).exists()
+
+
+@pytest.mark.parametrize("payload", [
+    {"assets": []},                                     # no tag_name at all
+    {"tag_name": "   "},                                # a blank tag
+    [release()],                                        # a list, not one release
+    "v0.3.0",                                           # not an object
+])
+def test_malformed_answers_return_none(data_home, monkeypatch, payload):
+    _FakeFetch(monkeypatch, payload)
+    assert update.latest() is None
+
+
+def test_latest_never_raises_even_when_the_fetch_does(data_home, monkeypatch):
+    def boom(timeout=5):
+        raise RuntimeError("the stub went bad")
+    monkeypatch.setattr(update, "_fetch", boom)
+    assert update.latest() is None
+
+
+def test_a_release_without_a_wheel_still_answers(data_home, monkeypatch):
+    payload = release()
+    payload["assets"] = [{"name": "plangraph-0.3.0.tar.gz", "browser_download_url": "https://example.invalid/x.tar.gz"}]
+    _FakeFetch(monkeypatch, payload)
+    d = latest_or_fail()
+    assert d["tag"] == "v0.3.0" and d["wheel_url"] is None
+
+
+# ---- _fetch itself: the real request, stubbed at urlopen ----
+
+class _Resp:
+    def __init__(self, body):
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_fetch_returns_none_when_offline_or_rate_limited(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def offline(req, timeout=None):
+        raise urllib.error.URLError("no route to host")
+
+    def rate_limited(req, timeout=None):
+        import email.message
+        hdrs = email.message.Message()
+        hdrs["Retry-After"] = "60"
+        raise urllib.error.HTTPError(req.full_url, 403, "rate limited", hdrs, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    assert update._fetch(1) is None
+    monkeypatch.setattr(urllib.request, "urlopen", rate_limited)
+    assert update._fetch(1) is None
+
+
+def test_fetch_returns_none_on_a_malformed_body(monkeypatch):
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: _Resp(b"not json"))
+    assert update._fetch(1) is None
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, timeout=None: _Resp(json.dumps(release()).encode()))
+    assert update._fetch(1)["tag_name"] == "v0.3.0"
+
+
+# ---- how_installed(): pipx, source, pip, unknown ----
+
+def test_how_installed_sees_a_pipx_venv(monkeypatch):
+    monkeypatch.setattr(sys, "prefix", "/srv/u/.local/share/pipx/venvs/plangraph")
+    assert update.how_installed() == "pipx"
+
+
+def test_a_venv_that_is_not_pipx_is_not_pipx(monkeypatch):
+    monkeypatch.setattr(sys, "prefix", "/opt/venvs/plangraph")
+    monkeypatch.setattr(registry, "_is_checkout", lambda: False)
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "0.2.0")
+    assert update.how_installed() == "pip"
+
+
+def test_how_installed_sees_a_source_checkout(monkeypatch):
+    monkeypatch.setattr(sys, "prefix", "/opt/venvs/plangraph")
+    monkeypatch.setattr(registry, "_is_checkout", lambda: True)
+    assert update.how_installed() == "source"
+
+
+def test_how_installed_sees_a_plain_pip_install(monkeypatch):
+    monkeypatch.setattr(sys, "prefix", "/usr/local/lib/python3.12/site-packages")
+    monkeypatch.setattr(registry, "_is_checkout", lambda: False)
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "0.2.0")
+    assert update.how_installed() == "pip"
+
+
+def test_how_installed_says_unknown_when_nothing_is_known(monkeypatch):
+    from importlib.metadata import PackageNotFoundError
+
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(sys, "prefix", "/opt/venvs/plangraph")
+    monkeypatch.setattr(registry, "_is_checkout", lambda: False)
+    monkeypatch.setattr("importlib.metadata.version", missing)
+    assert update.how_installed() == "unknown"
+
+
+# ---- is_newer: the offer decision, adversarial cases included ----
+
+@pytest.mark.parametrize("tag,flag,current,expected", [
+    ("v0.3.0", False, "0.2.1", True),
+    ("0.3.0", False, "0.2.1", True),                    # a tag without its v
+    ("v10.0.0", False, "9.9.9", True),                  # numbers, not letters
+    ("v0.2.1", False, "0.2.1", False),                  # the same version
+    ("v0.2.0", False, "0.2.1", False),                  # a tag older than the running version
+    ("v0.3.0rc1", False, "0.2.1", False),               # a pre-release tag
+    ("v0.3.0-beta.1", False, "0.2.1", False),
+    ("v0.3.0", True, "0.2.1", False),                   # the payload's own prerelease flag
+    ("summer-sale", False, "0.2.1", False),             # not a version at all
+    ("v0.3", False, "0.3.0", False),                    # 0.3 and 0.3.0 are the same version
+    ("v0.3.0", False, "0.3.0rc1", False),               # running a pre-release: the stable is the same version
+    ("v0.4.0", False, "0.3.0rc1", True),                # ... but a newer stable is offered
+])
+def test_is_newer(tag, flag, current, expected):
+    assert update.is_newer({"tag": tag, "prerelease": flag}, current) is expected
+
+
+def test_is_newer_with_nothing_to_offer():
+    assert update.is_newer(None, "0.2.1") is False
+    assert update.is_newer({}, "0.2.1") is False
+
+
+# ---- plangraph update --check: one line, both ways ----
+
+def test_update_check_offers_a_newer_release(vault, data_home, capsys, monkeypatch):
+    _FakeFetch(monkeypatch, release())
+    monkeypatch.setattr("plangraph.__version__", "0.2.1")
+    monkeypatch.setattr(update, "how_installed", lambda: "pipx")
+    code, out = run(capsys, "update", "--check")
+    assert code == 0
+    assert out == "0.2.1 -> 0.3.0 (pipx): plangraph update"
+    assert "\n" not in out
+    assert (data_home / update.CACHE_NAME).is_file()    # the answer went into the data folder
+
+
+@pytest.mark.parametrize("payload", [
+    release(tag="v0.2.1"),                             # the same version
+    release(tag="v0.1.9"),                             # a tag older than the running version
+    release(tag="v0.3.0rc1"),                          # a pre-release
+    release(tag="v0.3.0", prerelease=True),            # the payload says pre-release
+    None,                                              # offline
+])
+def test_update_check_says_up_to_date(vault, data_home, capsys, monkeypatch, payload):
+    _FakeFetch(monkeypatch, payload)
+    monkeypatch.setattr("plangraph.__version__", "0.2.1")
+    code, out = run(capsys, "update", "--check")
+    assert code == 0
+    assert out == "up to date"
+
+
+def test_update_without_check_says_what_it_needs(vault, data_home, capsys, monkeypatch):
+    _FakeFetch(monkeypatch, release())
+    code, out = run(capsys, "update")
+    assert code == 1
+    assert out.startswith("ERROR: ") and "\n" not in out and "--check" in out
