@@ -40,6 +40,10 @@ raises what needs the owner. Its journal events (all carry `card`):
   factory.raised     {what, event, reason}                blocked | gave_up | routed_to_triage | crashed (event = the
                                                           Kanban event id), self_review | wrong_reviewer | unreviewed
                                                           (event = the completed event id): once per event
+  factory.notified   {key, target, text}                 the owner was told this plan stopped work: one `hermes send`
+                                                          per key (notify.once), with the #/plan link
+  factory.notify_failed {key, error}                     a message could not go out (hermes missing or failing):
+                                                          journaled once per key; the tick carries on
   decision.made      {card, event, fingerprint, ...}      policy.decide on the verified approved state
   factory.round_cap  {rounds, cap, blocked, error?, reason}  the reviewer asked for changes more than `max_rounds:`
                                                           times (default 2); `blocked` says whether the card was stopped
@@ -79,6 +83,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from . import journal, overlays as ov
 from .model import slugify
@@ -1166,6 +1171,27 @@ def _lane_reassign(rel: str, n, card: str, board: str, reviewer: str, who: str) 
     return {"node": n.id, "did": "reassigned", "card": card, "to": reviewer}
 
 
+def _plan_url(rel: str, node_id: str | None) -> str:
+    """The web app's `#/plan/<path>/<node>` link, the shape needs.py builds for the same nodes."""
+    return f"#/plan/{quote(rel, safe='/')}/{quote(node_id or '', safe='')}"
+
+
+def _notify_owner(rel: str, node_id: str | None, key: str, why: str) -> None:
+    """Tell the owner a task stopped, once per `key` (`notify.once`), with the plan link. The plan's `notify:`
+    frontmatter names the target (`telegram`, `telegram:123`, ...); absent it is the home channel. Never raises:
+    a message that cannot go out is journaled `factory.notify_failed` and the tick carries on."""
+    from . import notify
+    target = None
+    try:
+        target = str(svc.load_plan(svc.VAULT, rel).meta.get("notify") or "").strip() or None
+    except Exception:  # noqa: BLE001 - an unreadable plan means the home channel, never a dead tick
+        pass
+    try:
+        notify.once(key, f"{why} — {_plan_url(rel, node_id)}", plan=rel, node=node_id, target=target)
+    except Exception:  # noqa: BLE001 - the message is best effort; the tick is not
+        pass
+
+
 def _lane_raise_stop(rel: str, n, card: str, evs: list[dict], ix: Index, k: dict) -> list[dict]:
     """A blocked / gave_up / triage-routed card is the owner's: journal it once per Kanban event (the stage and
     the pulse read it off the card). Our own round-cap block is already recorded as such."""
@@ -1174,6 +1200,7 @@ def _lane_raise_stop(rel: str, n, card: str, evs: list[dict], ix: Index, k: dict
         return []
     reason = stop["reason"] or stop["kind"].replace("_", " ")
     journal.emit("factory.raised", rel, "factory", n.id, card=card, what=stop["kind"], event=stop["id"], reason=reason[:STOP_CAP])
+    _notify_owner(rel, n.id, f"raised:{card}:{stop['id']}", f"plangraph: “{n.title}” is held for you ({stop['kind']}): {reason[:300]}")
     ix.raised.setdefault(card, {})[stop["id"]] = {"kind": stop["kind"], "reason": reason}
     return [{"node": n.id, "did": "raised", "card": card, "kind": stop["kind"], "reason": reason[:STOP_CAP]}]
 
@@ -1232,6 +1259,7 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
 
     def raise_(kind: str, why: str) -> list[dict]:
         journal.emit("factory.raised", rel, "factory", n.id, card=card, what=kind, event=eid, reason=why)
+        _notify_owner(rel, n.id, f"raised:{card}:{eid}", f"plangraph: “{n.title}” is held for you ({kind}): {why[:300]}")
         return [{"node": n.id, "did": "raised", "card": card, "kind": kind, "reason": why}]
 
     if not approved:
@@ -1285,6 +1313,9 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
         ix.verify[card] = e or {"report": rep, "landing": True, "event": eid, "fingerprint": fp["id"]}
         actions.append({"node": n.id, "did": "verified", "card": card, "ok": rep["ok"], "summary": rep.get("summary")})
     if rep.get("ok") is False:
+        # the landing check failed on the approved state: the owner hears once
+        _notify_owner(rel, n.id, f"landing:{card}:{eid}",
+                      f"plangraph: the landing checks failed for “{n.title}”: {str(rep.get('summary') or '')[:300]}")
         return actions                                     # red on the approved state: the stage stops it for the owner
     lines = [l.strip() for l in (done_run.get("summary") or last.get("summary") or "").splitlines() if l.strip()]
     review = {"verdict": "approve", "lines": lines, "card": card,
@@ -1402,8 +1433,10 @@ def _lane_pr(rel: str, plan, n, card: str, pr: dict, eid: int, ix: Index, wt: st
     if st["state"] == "MERGED":
         return _lane_pr_landed(rel, plan, n, card, pr, eid, st, wt)
     if st["state"] == "CLOSED":
+        _notify_owner(rel, n.id, f"pr:{num}:closed", f"plangraph: pull request #{num} “{n.title}” was closed without merging")
         return fail(f"pull request #{num} was closed without merging")
     if st["failed"]:
+        _notify_owner(rel, n.id, f"pr:{num}:red", f"plangraph: pull request #{num} “{n.title}” has red checks: {', '.join(st['failed'][:4])}")
         return fail(f"pull request #{num}: checks failed: {', '.join(st['failed'][:4])}")
     if st["merge_state"] == "DIRTY":
         return fail(f"pull request #{num} conflicts with {base}; fix it on the pull request")
