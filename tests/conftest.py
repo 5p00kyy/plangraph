@@ -20,6 +20,14 @@ def _no_host_xdg(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _settings_to_tmp(tmp_path, monkeypatch):
+    """No test may write the host's plangraph settings: `hermes setup --apply` saves `setup.*` there, and any test
+    that applies setup without its own PLANGRAPH_CONFIG would otherwise rewrite ~/.config/plangraph/config.yaml.
+    Tests that set PLANGRAPH_CONFIG (or delete it, as tests/test_paths.py does) still win."""
+    monkeypatch.setenv("PLANGRAPH_CONFIG", str(tmp_path / "plangraph-settings.yaml"))
+
+
+@pytest.fixture(autouse=True)
 def _no_host_graphify_override(monkeypatch):
     """A developer's own $PLANGRAPH_GRAPHIFY must not change which graphify a test runs; tests that want one set it."""
     for v in ("PLANGRAPH_GRAPHIFY", "PLANGRAPH_REMOTE_GRAPHIFY"):
