@@ -31,6 +31,7 @@ SECTIONS = {
     "limits": "How long things may take and how much runs at once.",
     "advanced": "Paths and switches most people never touch.",
     "ui": "Remembered by the app itself.",
+    "setup": "What the last `plangraph hermes setup --apply` was run with, so an update can run it the same way.",
 }
 
 
@@ -40,7 +41,7 @@ class Setting:
     section: str
     label: str
     help: str
-    type: str = "str"              # str | int | bool | choice | path
+    type: str = "str"              # str | int | bool | choice | path | map (a flat name -> name table)
     default: object = ""
     env: str = ""                  # an environment variable that overrides the file
     choices: tuple = ()
@@ -119,6 +120,13 @@ before landing (installs, builds and scripts are skipped). off: no check unless 
     # ---- ui (what the app remembers; no field on the Settings screen) ---------------------------------------
     _s("ui.getting_started_dismissed", "ui", "Getting started dismissed", "The first-run checklist was skipped. It stays reachable from "
        "Settings > Getting started.", "bool", False, hidden=True, order=1),
+    # ---- setup (written by `plangraph hermes setup --apply`; no field on the Settings screen) ------------------
+    _s("setup.preset", "setup", "Setup preset", "The preset the last applied `plangraph hermes setup` used (local, cheap-api or "
+       "subscription).", "str", "", hidden=True, order=1),
+    _s("setup.names", "setup", "Setup profile names", "Which Hermes profile the last applied setup gave each role (builder, "
+       "reviewer, planner).", "map", {}, hidden=True, order=2),
+    _s("setup.at", "setup", "Setup time", "When the last applied `plangraph hermes setup` ran (ISO time).", "str", "",
+       hidden=True, order=3),
     _s("advanced.kanban_url", "advanced", "Kanban link", "A web address for opening a card in your agent's Kanban.", "str", "",
        "PLANGRAPH_KANBAN_URL", order=4),
 )
@@ -146,7 +154,8 @@ def _flat(d: dict, pre: str = "") -> dict:
     out = {}
     for k, v in d.items():
         kk = f"{pre}{k}"
-        if isinstance(v, dict):
+        s = BY_KEY.get(kk)
+        if isinstance(v, dict) and not (s and s.type == "map"):     # a map setting is one value, not a group
             out.update(_flat(v, kk + "."))
         else:
             out[kk] = v
@@ -158,6 +167,8 @@ def coerce(s: Setting, v):
     if v is None or v == "":
         if s.type in ("int",) and s.default not in ("", None):
             raise ValueError(f"{s.label} needs a number")
+        if s.type == "map":
+            return {}
         return "" if s.type in ("str", "path") else s.default
     if s.type == "int":
         try:
@@ -176,6 +187,22 @@ def coerce(s: Setting, v):
         if t in ("0", "false", "no", "off"):
             return False
         raise ValueError(f"{s.label} is on or off, not '{v}'")
+    if s.type == "map":
+        if isinstance(v, str):
+            import json
+            try:
+                v = json.loads(v)
+            except ValueError:
+                raise ValueError(f"{s.label} is a table like {{\"builder\": \"builder\"}}, not '{v}'") from None
+        if not isinstance(v, dict):
+            raise ValueError(f"{s.label} is a table of names, not '{v}'")
+        out = {}
+        for mk, mv in v.items():
+            mk, mv = str(mk).strip(), str(mv if mv is not None else "").strip()
+            if not mk or not mv or not all(c.isalnum() or c in "-_." for c in mk + mv):
+                raise ValueError(f"{s.label}: names are letters, digits and - _ . ('{mk}': '{mv}')")
+            out[mk] = mv
+        return out
     if s.type == "choice":
         t = str(v).strip().lower()
         if t not in s.choices:
@@ -192,7 +219,7 @@ def effective() -> list[dict]:
     f = _flat(_read())
     out = []
     for s in SCHEMA:
-        src, val = "default", s.default
+        src, val = "default", (dict(s.default) if isinstance(s.default, dict) else s.default)
         if s.key in f:
             try:
                 val, src = coerce(s, f[s.key]), "file"
@@ -220,7 +247,7 @@ def get(key: str):
             return coerce(s, f[key])
         except ValueError:
             pass
-    return s.default
+    return dict(s.default) if isinstance(s.default, dict) else s.default
 
 
 def plans_dir() -> Path:
