@@ -1123,7 +1123,7 @@ def _fmt_counts(d: dict | None) -> str:
 
 
 def _summary(criteria: list[dict], scope: dict, tamper: dict, regression: dict, manual: list[str],
-             confinement: dict | None = None) -> str:
+             confinement: dict | None = None, suite_where: str = "at landing") -> str:
     runnable = [c for c in criteria if c["ok"] is not None]
     green = sum(1 for c in runnable if c["ok"])
     parts = []
@@ -1158,7 +1158,7 @@ def _summary(criteria: list[dict], scope: dict, tamper: dict, regression: dict, 
     if r.get("scoped") is not None:
         parts.append("regression " + (f"scoped to {len(r['scoped'])} test file(s)" if r["scoped"]
                                       else "skipped: no tests touch the changed files")
-                     + " (the whole suite runs at landing)")
+                     + f" (the whole suite runs {suite_where})")
     return " · ".join(parts)
 
 
@@ -1183,6 +1183,7 @@ def _run_screens(screens: list[tuple[dict, str]], ws: str, preview: str, preview
 # At a kanban hand-off (the lane-flow gate) the gate must not pay for the whole suite again:
 # the full suite already runs once at landing. So `handoff` mode restricts the regression
 # section to the tests that touch the card's changed files; the accept lines still all run.
+# A `land: pr` plan scopes every local run the same way (d-land-suite): CI is the full gate.
 
 _EVERYTHING_FILES = frozenset({"conftest.py", "pyproject.toml", "setup.cfg", "setup.py",
                                "pytest.ini", "tox.ini"})
@@ -1363,7 +1364,10 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     ``handoff=True`` — the lane-flow gate (``gate``): the regression section runs only the tests
     that touch the files the card changed (or skips when none do) — the full suite already runs
     once at landing, so a review round does not pay for it again. The default (every landing and
-    CLI path) runs the full suite.
+    CLI path) runs the full suite — except a ``land: pr`` plan (d-land-suite): CI is the full
+    gate there, so every local run is the quick one (the task's accept lines plus the tests for
+    the files it touched) and the pull request's checks decide. That quick run stays usable by
+    hand (``plangraph verify``) for when CI itself is broken.
 
     The report states facts and carries `findings` (`findings.of`): the open problems as {code, evidence,
     clearable_by}. ``typecheck=True`` (a recheck) also runs the plan's `typecheck:` command.
@@ -1373,7 +1377,7 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     green (the landing runs it again on the card merged onto the integration tip, `service._land_card_branch`) (`cigate.check_handoff`); ``ci_deadline`` (a time.monotonic() value) is when the caller
     stops waiting, so the CI check never outlives it. No `ci_check:` line, no run.
     """
-    from . import journal, overlays as ov, service as svc
+    from . import journal, overlays as ov, prland, service as svc
     from .analysis import FINISHED, _anchors, generated_paths
     rel = svc._safe_rel(plan_path)
     plan = svc.load_plan(svc.VAULT, rel)
@@ -1388,6 +1392,10 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         raise ValueError("Verify works on a single task, not a group")
     if test_timeout == DEFAULT_TEST_TIMEOUT:   # a plan whose suite takes longer says so: `test_timeout: <seconds>`
         test_timeout = plan_test_timeout(plan.meta)
+    # d-land-suite: under `land: pr` CI is the full gate — every local run (the
+    # factory's pre-PR landing verify, the by-hand `plangraph verify`) keeps the task's own accept
+    # lines and the tests for the files it touched; the pull request's checks run the whole suite.
+    land_pr = prland.land_mode(plan.meta) == "pr"
     _, ws = owned_and_checkout(plan, nid, workspace)
     ws = ws or ""
     # `worktrees:<base>` plans carry one git worktree per card (dispatch writes `worktree::`);
@@ -1503,17 +1511,18 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
 
     # 3. regression gate: the plan's `test:` suite against a baseline. At hand-off (the lane-flow
     # gate) only the tests that touch the card's changed files run — the full suite already runs
-    # once at landing, so a review round does not pay for it again.
+    # once at landing, so a review round does not pay for it again. Under `land: pr` every local
+    # run is scoped the same way: CI is the full gate, the pull request's checks decide.
     cmd = (plan.meta.get("test") or "").strip() or None
     base = now = None
     if cmd:
         run_cmd, scoped_sel = cmd, None
-        if handoff and is_git:
+        if (handoff or land_pr) and is_git:
             selection, broad = scoped_test_files(ws, scope["owned_changed"] + scope["outside"])
             if broad:
                 pass                                   # config/conftest/setup: the whole suite must run
             elif not selection:
-                run_cmd = None                         # nothing tests the changed files: the suite runs at landing
+                run_cmd = None                         # nothing tests the changed files: the full suite runs at landing / in CI
             else:
                 scmd = scoped_command(cmd, selection, ws)
                 if scmd:
@@ -1635,7 +1644,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         ci_res = cigate.check_handoff(plan, ws, None if ci_deadline is None else ci_deadline - time.monotonic())
         if ci_res is not None and not ci_res.get("skipped") and ci_res.get("ok") is not True:
             ok = False
-    summary = _summary(criteria, scope, tamper, regression, manual, confinement)
+    summary = _summary(criteria, scope, tamper, regression, manual, confinement,
+                       suite_where="in CI" if land_pr else "at landing")
     if ci_res is not None and not ci_res.get("skipped"):
         summary += ", CI check " + ("passed" if ci_res.get("ok") else "FAILED")
     if regression.get("others_failing"):
@@ -1752,7 +1762,7 @@ def gate(plan_path: str, nid: str, workspace: str | None = None) -> dict:
         return {"lane": False}
     try:
         # hand-off: the accept lines plus the tests that touch the card's changed files — the full
-        # suite runs once at landing, so a review round does not re-pay it
+        # suite runs once at landing (or in CI under `land: pr`), so a review round does not re-pay it
         # the CI check gets what is left of the caller's time (the Hermes hook limit, handed over by the plugin)
         try:
             budget = float(os.environ.get("PLANGRAPH_GATE_BUDGET") or 0) or None
