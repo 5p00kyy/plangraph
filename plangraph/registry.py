@@ -1500,7 +1500,34 @@ def setup(preset: str, apply: bool = False, names: dict[str, str] | None = None,
             if key not in done:
                 done.add(key)
                 fn()
+        _remember_setup(preset, roles, names)
     return acts
+
+
+def _remember_setup(preset: str, roles: dict[str, str], asked: dict[str, str] | None) -> None:
+    """Save what an applied setup ran with (Settings `setup.*`), so `plangraph update` can run it again the same way.
+    A role this run named explicitly takes this run's profile; a role it left at its default keeps the profile an
+    earlier run gave it (`--builder fastbuild` alone must not reset reviewer and planner to their defaults)."""
+    import datetime
+    from . import settings
+    before = last_setup() or {}
+    names = dict(before.get("names") or {})
+    for r, n in roles.items():
+        given = (asked or {}).get(r)
+        if (given and given != r) or r not in names:
+            names[r] = n
+    settings.save({"setup.preset": preset, "setup.names": names,
+                   "setup.at": datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")})
+
+
+def last_setup() -> dict | None:
+    """What the last applied `plangraph hermes setup` ran with: {preset, names: {role: profile}, at}, or None when
+    setup has never been applied on this machine (or before plangraph remembered it)."""
+    from . import settings
+    preset = str(settings.get("setup.preset") or "")
+    if not preset:
+        return None
+    return {"preset": preset, "names": dict(settings.get("setup.names") or {}), "at": str(settings.get("setup.at") or "")}
 
 
 def render_setup(actions: list[dict], preset: str, apply: bool, plan_hint: str = "") -> str:
