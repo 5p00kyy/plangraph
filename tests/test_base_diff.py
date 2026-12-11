@@ -170,6 +170,66 @@ def test_landed_card_falls_back_to_the_journaled_base_sha(env):
     assert r["base"] == {"ref": env.base_sha, "how": "dispatch"}
 
 
+def test_journaled_landing_is_the_base_and_the_work_is_still_judged(env):
+    """`factory.landed` for the card's round decides the base: merge-base is HEAD once the card
+    landed on base, which says nothing about the card, so the base is the `base_sha` journaled
+    when the worktree was cut — and the card's own deletions are still tamper."""
+    env.dispatched(base_branch="main", base_sha=env.base_sha)
+    git(env.wt, "rm", "-q", "tests/test_a.py")
+    commit_all(env.wt, "card: remove tests")
+    tip = git(env.wt, "rev-parse", "HEAD")
+    git(env.repo, "merge", "-q", "--no-ff", "-m", "land", "plangraph/abc/calc")
+    journal.emit("factory.landed", env.plan, "factory", "calc", card="t_calc", commit=tip[:7],
+                 tier="T1", why="tests pass", verdict="approve")
+    r = env.verify()
+    assert r["base"] == {"ref": env.base_sha, "how": "landed"}
+    assert r["tamper"]["files"] == ["tests/test_a.py"]
+
+
+def test_journaled_squash_landing_keeps_a_valid_merge_base(env):
+    """The card merged base in after dispatch and landed by squash: merge-base is the base commit
+    the card merged in — at or after the dispatched `base_sha` — so it is the right fork point and
+    the journal keeps it (`how == "landed"`). Base's own moves, including its deleted test, stay
+    out of tamper and scope: only the card's change is the card's work."""
+    env.dispatched(base_branch="main", base_sha=env.base_sha)
+    (env.wt / "src" / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+    commit_all(env.wt, "card: change add")
+    env.base_moves(**{"extra.py": "EXTRA = 1\n", "tests/test_b.py": None})  # main moves on, deletes a test
+    git(env.wt, "merge", "-q", "--no-edit", "main")              # the card takes base's change in
+    git(env.repo, "merge", "-q", "--squash", "plangraph/abc/calc")
+    commit_all(env.repo, "land: squash")                         # main has the content, not the commits
+    fork = git(env.repo, "merge-base", "main", "plangraph/abc/calc")
+    r = env.verify()
+    assert r["base"] == {"ref": fork, "how": "merge-base"}       # no landing journaled yet: git state only
+    assert r["tamper"]["ok"] is True and r["scope"]["outside"] == [], r["summary"]
+    journal.emit("factory.landed", env.plan, "factory", "calc", card="t_calc", commit="deadbee",
+                 tier="T1", why="tests pass", verdict="approve")
+    r = env.verify()
+    assert r["base"] == {"ref": fork, "how": "landed"}           # the journal decides how; the fork point stands
+    assert fork != env.base_sha
+    assert r["tamper"]["ok"] is True, r["tamper"]                # base's deleted test is not blamed on the card
+    assert r["scope"]["outside"] == [] and r["scope"]["owned_changed"] == ["src/calc.py"], r["scope"]
+
+
+def test_a_landing_from_an_earlier_round_does_not_mark_the_new_one(env):
+    """Round 1 landed; the node was re-dispatched as a new card (rework, undo). The old
+    `factory.landed` names a different card and predates the latest dispatch: not this round."""
+    env.dispatched(base_branch="main", base_sha=env.base_sha)    # round 1: card t_calc
+    git(env.wt, "rm", "-q", "tests/test_a.py")
+    commit_all(env.wt, "card: remove tests")
+    git(env.repo, "merge", "-q", "--no-ff", "-m", "land", "plangraph/abc/calc")
+    journal.emit("factory.landed", env.plan, "factory", "calc", card="t_calc", commit="cafe1234",
+                 tier="T1", why="tests pass", verdict="approve")
+    main_tip = git(env.repo, "rev-parse", "HEAD")
+    journal.card_dispatched(env.plan, "calc", "t_calc2",         # round 2: a new card, a new base
+                            base_branch="main", base_sha=main_tip)
+    (env.wt / "src" / "calc.py").write_text("def add(a, b):\n    return a + b + 0\n")
+    commit_all(env.wt, "card2: harmless change")
+    r = env.verify()
+    assert r["base"]["how"] != "landed"
+    assert r["base"] == {"ref": git(env.wt, "merge-base", "main", "HEAD"), "how": "merge-base"}
+
+
 def test_unresolvable_base_branch_falls_back_to_the_journaled_base_sha(env):
     env.dispatched(base_branch="no-such-branch", base_sha=env.base_sha)
     git(env.wt, "rm", "-q", "tests/test_a.py")

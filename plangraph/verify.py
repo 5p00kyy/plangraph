@@ -548,6 +548,29 @@ def _journaled_dispatch(rel: str, nid: str) -> dict:
     return ev[-1] if ev else {}
 
 
+def _journaled_landed(rel: str, nid: str, dispatch_ev: dict) -> dict:
+    """The node's `factory.landed` event for the round this card was dispatched in ({} when none).
+
+    The factory journals a landing the moment the card's work reaches base, and that record outranks
+    the git state, which keeps moving after it: base advances, a squash landing leaves the card's
+    commits no ancestor of base, history is rewritten. An event counts only for its own round: one
+    journaled before the latest build dispatch, or naming a different card, is an earlier round's
+    landing (rework, undo) and must not mark this card landed."""
+    from . import journal
+    ev = [e for e in journal.read_entries(rel, kinds=["factory.landed"])
+          if e.get("node") == nid]
+    if not ev or not dispatch_ev:
+        return {}
+    last = ev[-1]
+    if float(last.get("ts") or 0) < float(dispatch_ev.get("ts") or 0):
+        return {}
+    lc = str(last.get("card") or "").strip()
+    dc = str(dispatch_ev.get("card") or "").strip()
+    if lc and dc and lc != dc:
+        return {}
+    return last
+
+
 def _commit(ws: str, ref: str | None, host: str = "", checkout: str = "") -> str | None:
     if not ref:
         return None
@@ -555,10 +578,21 @@ def _commit(ws: str, ref: str | None, host: str = "", checkout: str = "") -> str
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
+def _is_ancestor(ws: str, a: str, b: str, host: str = "", checkout: str = "") -> bool:
+    """True when commit `a` is an ancestor of `b` (or the same commit)."""
+    return _git(ws, "merge-base", "--is-ancestor", a, b, host=host, checkout=checkout).returncode == 0
+
+
 def _base_ref(ws: str, rel: str, nid: str, meta: dict) -> dict | None:
     """Where the card's own work starts: {ref, how}. None when there is no base to judge against (a plain
     `dir:` workspace, nothing journaled), and verify then looks at uncommitted changes only.
 
+    how == "landed": the journal holds a `factory.landed` for this card's round — the card's work is on
+    base. Keep a real fork point when there is one: merge-base when it exists, is not HEAD (a --no-ff
+    landing puts HEAD on base, which says nothing about the card) and has the dispatched `base_sha` as
+    an ancestor — it is at or after base, e.g. the base commit the card merged in before a squash
+    landing. Otherwise the base is the `base_sha` journaled when the worktree was cut: merge-base is
+    HEAD, missing, or a rewrite moved it somewhere `base_sha` is not behind.
     how == "merge-base": `git merge-base <base branch> HEAD`. Attributes only the card's own commits, also after
     base was merged into the card or the card was rebased (s-basediff). It is HEAD itself once the card has
     landed on base, which says nothing about the card, so then
@@ -576,11 +610,23 @@ def _base_ref(ws: str, rel: str, nid: str, meta: dict) -> dict | None:
     sha = _commit(ws, ev.get("base_sha"), host=host, checkout=checkout)
     head = _commit(ws, "HEAD", host=host, checkout=checkout)
     tip = _commit(ws, branch, host=host, checkout=checkout) if branch and branch != "HEAD" else None
+    mb_sha = ""
     if tip and head:
         mb = _git(ws, "merge-base", tip, head, host=host, checkout=checkout)
         mb_sha = mb.stdout.strip() if mb.returncode == 0 else ""
+    if sha and _journaled_landed(rel, nid, ev):
+        # The journal says this card landed: its work is on base. Keep the real fork point when there
+        # is one: merge-base when it exists, is not HEAD (a --no-ff landing puts HEAD on base, which
+        # says nothing about the card), and has base_sha as an ancestor — it is at or after the
+        # dispatched base, e.g. the base commit the card merged in before a squash landing. Otherwise
+        # fall back to base_sha, the card's own starting point: merge-base is HEAD, missing, or a
+        # rewrite moved it somewhere base_sha is not behind.
+        if mb_sha and mb_sha != head and _is_ancestor(ws, sha, mb_sha, host=host, checkout=checkout):
+            return {"ref": mb_sha, "how": "landed"}
+        return {"ref": sha, "how": "landed"}
+    if mb_sha:
         landed = mb_sha == head and sha is not None and sha != head
-        if mb_sha and not landed:
+        if not landed:
             return {"ref": mb_sha, "how": "merge-base"}
     if sha:
         return {"ref": sha, "how": "dispatch"}
