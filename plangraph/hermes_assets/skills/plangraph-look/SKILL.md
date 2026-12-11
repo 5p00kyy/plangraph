@@ -12,6 +12,11 @@ The code compiling is not enough: you must actually see the page.
 
 1. Run `plangraph see <plan path> --node <node id>` (both are in the brief's Look at it section).
    It renders the plan's `preview:` entry and writes two PNGs: one phone-sized, one desktop.
+   If it errors `no usable workspace (got None)`: on plans with `workspace: worktrees:...` the CLI
+   resolves None because per-node `worktree::` is only resolved inside verify.run. Render via the
+   API instead: a scratch script doing `from plangraph.see import see; see('<node worktree::>',
+   '<preview entry>', '<out dir>')` run with the Python that has plangraph installed
+   (`head -1 $(command -v plangraph)`) under `env -u PYTHONPATH`.
 2. Open **both** PNGs with your vision tool. Reading the source does not count.
 3. Check each image for:
    - black bars, letterboxing, or blank regions where content should be
@@ -38,3 +43,12 @@ If another card's overlay covers the page so your screen never shows, see the se
 
 Both PNGs have been opened with a vision tool, every fault found was fixed or reported, and the
 report carries the `Looked:` line with both PNG paths.
+
+If the vision tool's image attachment fails repeatedly (`[An image was attached here, but this
+model cannot see images.]`), confirm with a control re-send of a PNG that loaded earlier — if that
+fails too, the attachment pipeline is down session-wide, not the file. Fall back to decoding the
+PNGs with stdlib `zlib` (undo the per-line PNG filters) and pixel-checking computed canvas
+coordinates: expected colours for solids, landed boxes resting on them (no sink-through), and text
+bands (count pixels closer to ink colour than background, anti-alias tolerant — single-row
+sampling gives false FAILs). Size pixel windows in device pixels, not world pixels — world_size × (shown width ÷ intrinsic width × dpr); a 24-world-px box measures 23 device px on a dpr-3 phone, and a device-pixel bbox compared against a world-pixel size is a false FAIL. Report the outage and the pixel evidence in the `Looked:` line
+instead of skipping the step.

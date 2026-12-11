@@ -2,10 +2,21 @@
 
 `plangraph see <plan> --node <id>` loads the plan's `preview:` entry with the frontmatter `preview_query` as-is — no clicks, no navigation. If your card owns a `web/*.js` screen module but `index.html` doesn't load it, `element-visible` can never pass and `no-page-errors` trivially passes. Don't edit an unowned `index.html`: prove the fix on a scratch mount and block for the loader decision.
 
+## A plan whose `workspace:` is a worktree-per-card flavour (every lane card)
+
+`plangraph see <plan> --node <id>` cannot resolve a workspace for these plans and answers
+`ERROR: no usable workspace (got None); set repo: in the plan`, even though the plan has a `repo:` —
+a per-card `worktree::` is only resolved inside `verify.run`, never by `see`. Run the runner recipe
+below instead, with the **card's own worktree root** as the root: the plan's `repo:` is the main
+checkout, which does not contain your worktree's built preview, so the preview would show stale
+code and `element-visible` would judge the wrong page. `plangraph verify --gate <plan> <node>` does
+resolve the card's worktree and stays the authoritative hand-off check (its `run:` line is the plan's
+own accept command).
+
 ## Scratch-mount proof (works in single-query kanban runs)
 
 1. `cp -a <repo>/<preview folder>/ <scratch>/mount/`, add the hook lines (`<link rel="stylesheet" href="/x.css">`, `<script src="/x.js" defer></script>`) to the **copy's** index.html only.
-2. write_file a runner script that does `from plangraph import see` (plangraph is installed in the Python that runs `plangraph`), then `facts = see.see(mount, "index.html", out=..., selectors=("#sel",), preview_query="...")` and `see.judge("element-visible #sel @phone", facts)` per check. Run it with the Python that has plangraph installed (find it with `head -1 $(command -v plangraph)`) — terminal blocks `python3 -c`, heredocs and `rm -rf` in single-query mode, and `execute_code` is blocked outright.
+2. write_file a runner script that does `from plangraph import see` (plangraph is installed in the Python that runs `plangraph`), then `facts = see.see(mount, "index.html", out=..., selectors=("#sel",), preview_query="...")` and `see.judge("element-visible #sel @phone", facts)` per check. Run it with the Python that has plangraph installed (find it with `head -1 $(command -v plangraph)`) — terminal blocks `python3 -c`, heredocs and `rm -r`/`rm -rf` in single-query mode, and `execute_code` is blocked outright.
 3. Judge the acceptance lines from that run, then also run the real `plangraph see` in the worktree to show the honest current state.
 4. kanban_attach of a base64-pasted PNG truncates (tens-of-KB limit in practice); cite the absolute PNG paths instead (`<out>/phone.png`, `desktop.png`, `facts.json`).
 
