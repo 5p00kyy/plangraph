@@ -236,6 +236,17 @@ def _config_cmd(action: str, key: str, value: str | None) -> str:
     return f"{key} = {value or '(default)'}{note}"
 
 
+def _update_check() -> str:
+    """`plangraph update --check`: one plain line — up to date, or the newer release and how to get it."""
+    from . import update
+    from . import __version__
+    d = update.latest()
+    if d is None or not update.is_newer(d, __version__):
+        return "up to date"
+    newer = str(d.get("version") or d.get("tag") or "")
+    return f"{__version__} -> {newer} ({update.how_installed()}): plangraph update"
+
+
 def _main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="plangraph")
     from . import __version__
@@ -378,6 +389,9 @@ def _main(argv: list[str] | None = None) -> int:
     s.add_argument("action", nargs="?", choices=("list", "get", "set", "path"), default="list")
     s.add_argument("key", nargs="?", default="")
     s.add_argument("value", nargs="?", default=None, help="with set: the new value (empty resets the key to its default)")
+    s = sub.add_parser("update", help="keep this plangraph install current")
+    s.add_argument("--check", action="store_true",
+                   help="one line: whether a newer release exists, and how to install it")
     s = sub.add_parser("hermes", help="manage the Hermes side of plangraph")
     hsub = s.add_subparsers(dest="hcmd", required=True)
     h = hsub.add_parser("install", help="link the plangraph worker skills into Hermes profiles")
@@ -586,6 +600,10 @@ def _main(argv: list[str] | None = None) -> int:
             out = f"rejected {lessons.reject(a.id)['id']}"
     elif a.cmd == "config":
         out = _config_cmd(a.action, a.key, a.value)
+    elif a.cmd == "update":
+        if not a.check:
+            raise ValueError("plangraph update needs --check (plangraph update --check reports whether a newer release exists)")
+        out = _update_check()
     elif a.cmd == "serve":
         if a.port is not None:      # flag > env var > Settings > default: api.main resolves the rest
             os.environ["PLANGRAPH_PORT"] = str(a.port)
