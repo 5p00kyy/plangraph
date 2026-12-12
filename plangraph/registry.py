@@ -68,6 +68,46 @@ def require_hermes() -> None:
         raise HermesMissing()
 
 
+# ---- how old is too old ------------------------------------------------------------------------------
+# The oldest Hermes Agent plangraph is tested with. doctor says so in plain words when the installed one is
+# older; a warning only, nothing refuses to start over it.
+HERMES_MIN = "1.0.0"
+
+_HERMES_VERSION_RE = re.compile(r"^\s*(?:hermes\s+agent\s+)?(?:version\s+|v)?(\d+(?:\.\d+)*)", re.IGNORECASE)
+_HERMES_VERSION: dict = {}        # hermes_version() is read once per process, like the gateway fix below
+
+
+def hermes_version() -> str | None:
+    """The version `hermes --version` reports ("1.0.0"), or None when the command fails, the binary is
+    missing, or its first line holds no version. Read once per process and cached."""
+    hit = _HERMES_VERSION.get("v")
+    if hit is not None:
+        return hit[0]
+    ver: str | None = None
+    try:
+        r = _hermes("--version", timeout=15)
+        if r.returncode == 0:
+            lines = (r.stdout or "").splitlines()
+            m = _HERMES_VERSION_RE.match(lines[0]) if lines else None
+            ver = m.group(1) if m else None
+    except (OSError, subprocess.SubprocessError):
+        ver = None
+    _HERMES_VERSION["v"] = (ver,)
+    return ver
+
+
+def _version_key(v: str) -> tuple[int, ...]:
+    """"1.10.0" -> (1, 10, 0), so versions compare as numbers, not strings."""
+    return tuple(int(p) for p in re.findall(r"\d+", v))
+
+
+def _version_at_least(have: str, want: str) -> bool:
+    """True when `have` is `want` or newer: 1.10.0 beats 1.9.0 and 1.0 beats 1.0.0."""
+    a, b = _version_key(have), _version_key(want)
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) >= b + (0,) * (n - len(b))
+
+
 def repo_skills() -> set[str]:
     """Skills bundled in this repo (`hermes/skills/`). They are known skills: `plangraph hermes
     install` links them into worker profiles, so dispatch must not refuse them before that happens."""
@@ -565,7 +605,8 @@ def doctor(plan: str | None = None, vault: Path | str | None = None, quick: bool
     """Everything standing between this host (and, with `plan`, this plan) and a run, as plain-words items.
     `plan` is a vault-relative plan path; without it only the host is checked. `quick` runs no `hermes` command: a
     gateway that is down gets `hermes gateway install` (or the answer `hermes gateway status` gave last time) instead of
-    asking which command applies, which can take many seconds."""
+    asking which command applies, which can take many seconds. The Hermes version row obeys the same rule: it reads a
+    version cached earlier in this process, or says the version was not checked — it never runs the command itself."""
     items: list[dict] = []
     add = lambda *a: items.append(_item(*a))
     kc = _kanban_cfg()
@@ -620,6 +661,21 @@ def doctor(plan: str | None = None, vault: Path | str | None = None, quick: bool
             "install Hermes Agent (https://hermes-agent.nousresearch.com)")
     else:
         add("hermes", "ok", "Hermes Agent is installed.")
+    # ---- how old is too old: a warning only, nothing here refuses to start ---------------------------------
+    # quick mode runs no hermes command (the getting-started quick read promises it): a version cached earlier in
+    # this process is used, otherwise the row says the version was not checked, like the screen row does.
+    if quick and "v" not in _HERMES_VERSION:
+        add("hermes-version", "ok", "Hermes Agent version not checked in quick mode.")
+    else:
+        ver = hermes_version()
+        if ver is not None and _version_at_least(ver, HERMES_MIN):
+            add("hermes-version", "ok", f"Hermes Agent {ver} is new enough (plangraph needs {HERMES_MIN} or newer).")
+        elif ver is not None:
+            add("hermes-version", "warn",
+                f"plangraph needs Hermes Agent {HERMES_MIN} or newer; this is {ver}: run hermes update",
+                "hermes update")
+        else:
+            add("hermes-version", "warn", "could not read the Hermes version", "hermes update")
     _graphify_item(add)
     _screen_item(add, quick)
     pid = _gateway_pid(HERMES)
