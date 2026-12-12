@@ -14,6 +14,15 @@ a backticked command or a line that starts with an obvious shell command,
 followed by "passes"/"pass"/"passed" (e.g. ``node --test tests/ship.test.js passes``
 or ``` `npm test` passes ```). Vague lines like "23 tests pass" stay ``manual``.
 
+A plan may also name ``precheck: <command>`` in its frontmatter (the default is
+empty, so nothing changes for a plan that does not set it): ``run`` executes it in
+the card's worktree after the accept lines, with the worktree path as its only
+argument, under the same timeout as the accept lines. A non-zero exit fails verify
+with the command's last ``PRECHECK_REASON_LINES`` lines as the reason — the output
+passes through unchanged and the diff is never added — so the builder sees it and
+fixes it on its own card before review, instead of a trace surfacing at landing.
+A missing command is a plain failure (the shell's 127), not a crash.
+
 ``parse_accept`` / ``lift_suggestions`` are pure. ``run`` (bottom of the file) executes the
 criteria for one node and checks scope, test tampering and regression against a baseline;
 it is a pure read of the user's tree (a baseline, when it must be measured, uses a
@@ -197,6 +206,7 @@ def lift_suggestions(lines: list[str]) -> list[dict]:
 DEFAULT_TIMEOUT = 180          # seconds per run:/test: criterion
 DEFAULT_TEST_TIMEOUT = 300     # seconds for the frontmatter `test:` regression command
 OUT_TAIL = 600
+PRECHECK_REASON_LINES = 20     # a failing `precheck:` command's last N lines are the reason verify carries
 
 # Artefacts that running tests leaves behind; never a scope violation.
 _IGNORED_PARTS = {"__pycache__", ".pytest_cache", "node_modules", ".mypy_cache", ".ruff_cache"}
@@ -231,6 +241,12 @@ def _sh(cmd: str, cwd: str, timeout: float) -> tuple[int | None, float, str]:
             p.kill()
         out, _ = p.communicate()
         return None, time.monotonic() - t0, (out or "") + f"\n[timed out after {timeout:g}s]"
+
+
+def _reason_tail(out: str | None, n: int) -> str:
+    """The last `n` lines of a command's output, exactly as it printed them: a `precheck:` reason is
+    the file:line and rule labels the command itself names — nothing the engine rewrote or added."""
+    return "\n".join((out or "").splitlines()[-n:])
 
 
 def _git(ws: str, *args: str, timeout: float = 30, host: str = "", checkout: str = "") -> subprocess.CompletedProcess:
@@ -1356,7 +1372,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         test_timeout: float = DEFAULT_TEST_TIMEOUT, journal_result: bool = True,
         handoff: bool = False, typecheck: bool = False, ci: bool = False, ci_deadline: float | None = None) -> dict:
     """Verify one node (see contracts-wave3.md, verify.py). Reads the plan, runs its accept
-    criteria in the workspace and returns the report; journals `verify.result`.
+    criteria in the workspace and returns the report; journals `verify.result`. A plan's
+    `precheck:` frontmatter command runs after the accept lines (see the module docstring).
 
     Never modifies the workspace; a baseline that has to be measured runs in a temporary
     detached worktree of HEAD that is removed afterwards.
@@ -1509,6 +1526,19 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     screen_out = _run_screens(screens, ws, str(plan.meta.get("preview") or ""),
                               str(plan.meta.get("preview_root") or ""), str(plan.meta.get("preview_query") or ""))
 
+    # 2b. precheck: the plan's `precheck:` frontmatter command (default empty — nothing changes for a
+    # plan that does not set it), run in the card's worktree after the accept lines, with the
+    # worktree path as its only argument, under the same timeout as the accept lines. A non-zero exit
+    # fails verify with the command's last 20 lines as the reason, passed through unchanged (the diff
+    # is never added): a trace is caught on the builder's own card before review, not at landing.
+    pc_cmd = str(plan.meta.get("precheck") or "").strip()
+    pc_res = None
+    if pc_cmd:
+        code, dur, out = _sh(f"{pc_cmd} {shlex.quote(ws)}", ws, timeout)
+        pc_res = {"cmd": pc_cmd, "ok": code == 0, "exit": code, "dur_s": round(dur, 2)}
+        if code != 0:
+            pc_res["reason"] = _reason_tail(out, PRECHECK_REASON_LINES)
+
     # 3. regression gate: the plan's `test:` suite against a baseline. At hand-off (the lane-flow
     # gate) only the tests that touch the card's changed files run — the full suite already runs
     # once at landing, so a review round does not pay for it again. Under `land: pr` every local
@@ -1637,7 +1667,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         code, dur, out = _sh(tcmd, ws, test_timeout)
         tc_res = {"cmd": tcmd, "ok": code == 0, "exit": code, "dur_s": round(dur, 2), "out_tail": out[-OUT_TAIL:]}
     ok = (all(c["ok"] for c in criteria if c["ok"] is not None) and scope["ok"] and tamper["ok"]
-          and confinement["ok"] and regression["ok"] is not False and (tc_res is None or tc_res["ok"]))
+          and confinement["ok"] and regression["ok"] is not False and (tc_res is None or tc_res["ok"])
+          and (pc_res is None or pc_res["ok"]))
     ci_res = None
     if ci and ok:    # the project's own CI is the last and slowest check: never spent on work that is already red
         from . import cigate
@@ -1648,12 +1679,16 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
                        suite_where="in CI" if land_pr else "at landing")
     if ci_res is not None and not ci_res.get("skipped"):
         summary += ", CI check " + ("passed" if ci_res.get("ok") else "FAILED")
+    if pc_res is not None and not pc_res["ok"]:
+        summary += ", precheck FAILED"
     if regression.get("others_failing"):
         summary += " (failures are in other tasks' tests)"
     report = {"ok": bool(ok), "at": _now_iso(), "criteria": criteria, "manual": manual, "notes": notes, "scope": scope,
               "tamper": tamper, "confinement": confinement, "regression": regression, "summary": summary}
     if tc_res is not None:
         report["typecheck"] = tc_res
+    if pc_res is not None:
+        report["precheck"] = pc_res
     if ci_res is not None:
         report["ci"] = ci_res
     if generated:
@@ -1687,6 +1722,18 @@ def format_report(r: dict) -> str:
         lines.append(f"  {mark} {c['kind']}: {what}{extra}")
         if c["ok"] is False and c["out_tail"]:
             lines += ["      " + ln for ln in c["out_tail"].strip().splitlines()[-6:]]
+    pc = r.get("precheck")
+    if isinstance(pc, dict):
+        if pc.get("ok"):
+            lines.append(f"  \u2713 precheck: {pc.get('cmd')}")
+        else:
+            how = f" (exit {pc.get('exit')})" if pc.get("exit") is not None else " (timed out)"
+            lines.append(f"  \u2717 precheck: {pc.get('cmd')}{how}")
+            reason = str(pc.get("reason") or "")
+            if reason.strip():
+                lines += ["      " + ln for ln in reason.splitlines()]
+            else:
+                lines.append("      (no output)")
     if r.get("screen"):
         lines.append("  screenshots and facts.json: " + r["screen"]["out"])
     if r["scope"]["outside"]:
