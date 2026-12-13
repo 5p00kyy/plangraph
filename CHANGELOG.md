@@ -6,6 +6,10 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+Plan format: unchanged
+
 ### Added
 - **`plangraph update`** installs the newest release the way this copy was installed. A pipx install is reinstalled from the release's wheel, the agent profiles are set up again with the choices made the first time, the service is restarted when there is one, and it ends by saying which version is answering. A clone or a plain pip install gets the exact commands printed instead.
 - **`plangraph update --check`** says in one line whether a newer release is out. It asks GitHub at most once a day and says nothing alarming when offline.
@@ -99,7 +103,8 @@ First public release.
 ### Security
 - API keys you add go straight into Hermes's `.env` (mode 600 for a new file) and never onto a command line, into plangraph's settings, the journal or a log.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/5p00kyy/plangraph/compare/v0.1.0...v0.1.1
