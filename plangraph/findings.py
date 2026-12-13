@@ -14,6 +14,11 @@ plan declared (`changes_tests::`) is not tamper while the suite holds; when it d
 (`declared_change_lapsed`), which a rerun can clear. A regression the verifier cleared as flaky
 (`regression.flaky`) and a scope violation under a `generated:` glob are not findings at all.
 
+`regression` is only a suite that really got worse. The plan's `test:` suite exiting 126/127 never ran a test (a card
+worktree with no `.venv` is the everyday case): verify says so in the report and it is `suite_unstarted`, red but
+never a regression. A card's own added lines that cite the plan are `plan_traces`: cleared by rewriting the comment
+and rerunning the checks, so `recheck` like the other red-check findings, never the owner.
+
 `restate(report, generated)` re-reads an OLD report under today's rules, so policy and replay
 agree with what verify now writes.
 """
@@ -29,6 +34,12 @@ _TEST_MSG = re.compile(r"^(deleted|modified) existing test file (\S+)(?: \((.*)\
 _SKIP_MSG = re.compile(r"^added skip marker in (\S+)")
 # lapse reasons a rerun can change; "no baseline" / "no green test run" cannot be fixed by running again
 _LAPSE_RECHECKABLE = ("the test suite regressed", COUNT_DROPPED, "its own tests fail")
+
+# The shell's "command not found" (127) and "found but not executable" (126) exits. verify marks a `run:` line and
+# the plan's `test:` suite with these (`verify.COULD_NOT_START`): the command never ran, so the suite is red but no
+# test got worse than the baseline. Kept here as a plain tuple so this module stays pure (verify imports it, not
+# the other way round).
+COULD_NOT_START = (126, 127)
 
 
 # ------------------------------------------------------------- generated: globs --
@@ -69,6 +80,15 @@ def green_unmeasured(regression: dict | None) -> bool:
     now, base = rg.get("now") or {}, rg.get("baseline") or {}
     return (rg.get("ok") is True and now.get("exit") == 0 and not now.get("failed")
             and base.get("passed") is None and base.get("failed") is None)
+
+
+def suite_unstarted(regression: dict | None) -> bool:
+    """The plan's `test:` suite never ran (exit 126/127 - a card worktree with no `.venv` is the everyday case), so
+    a red `regression` is not a regression: no test got worse than the baseline because no test ran. Read the facts
+    verify writes (`regression.could_not_start`, the command's own first line, and `regression.now.exit`), never the
+    summary's wording."""
+    rg = regression or {}
+    return bool(rg.get("could_not_start")) or (rg.get("now") or {}).get("exit") in COULD_NOT_START
 
 
 def restate(report: dict | None, generated=()) -> dict | None:
@@ -186,12 +206,23 @@ def of(report: dict | None, generated=(), declared=()) -> list[dict]:
                     and all(any(x == a or x.startswith(a + "/") for a in declared) for x in files)):
                 f = {**f, "clearable_by": RECHECK, "evidence": {**f["evidence"], "declared_since": True}}
             out.append(f)
+    tr = report.get("traces") or {}
+    if tr.get("ok") is False:
+        # the card's own added lines cite the plan (verify's `traces`): rewriting the comment and rerunning the
+        # checks clears it, so a plain recheck, never the owner
+        raw = True
+        out.append(_f("plan_traces", {"files": list(tr.get("files") or []), "count": tr.get("count")}, RECHECK))
     rg = report.get("regression") or {}
     if rg.get("ok") is False and not rg.get("flaky"):
         raw = True
         now = rg.get("now") or {}
-        out.append(_f("regression", {"failing": list(now.get("failing") or []), "now": now.get("failed"),
-                                     "baseline": (rg.get("baseline") or {}).get("failed")}, RECHECK))
+        if suite_unstarted(rg):
+            # the suite never ran: red, but nothing got worse than the baseline, so it is not a regression
+            out.append(_f("suite_unstarted", {"could_not_start": str(rg.get("could_not_start") or "")[:200],
+                                              "exit": now.get("exit")}, RECHECK))
+        else:
+            out.append(_f("regression", {"failing": list(now.get("failing") or []), "now": now.get("failed"),
+                                         "baseline": (rg.get("baseline") or {}).get("failed")}, RECHECK))
     cf = report.get("confinement") or {}
     if cf.get("ok") is False:
         raw = True
@@ -214,7 +245,8 @@ def of(report: dict | None, generated=(), declared=()) -> list[dict]:
 
 def reasons(report: dict | None, fs: list[dict]) -> list[str]:
     """The owner-facing lines for these findings, in the words policy has always used (`needs.stop_reason` and the
-    web still read them): verification is red, scope violation, tamper, regression."""
+    web still read them): verification is red, scope violation, tamper, added lines that cite the plan, a suite that
+    could not start, regression."""
     if not fs:
         return []
     by: dict[str, list[dict]] = {}
@@ -232,6 +264,12 @@ def reasons(report: dict | None, fs: list[dict]) -> list[str]:
         for f in tamper:
             files += [x for x in f["evidence"].get("files") or [] if x not in files]
         out.append("tamper: " + (", ".join(files) or "checks were weakened"))
+    if "plan_traces" in by:
+        files = [x for f in by["plan_traces"] for x in (f["evidence"].get("files") or [])]
+        out.append("added lines cite the plan" + (": " + ", ".join(files[:4]) if files else ""))
+    if "suite_unstarted" in by:
+        why = next((str(f["evidence"].get("could_not_start") or "") for f in by["suite_unstarted"]), "")
+        out.append("the test suite could not start" + (": " + why[:120] if why else ""))
     if "regression" in by:
         out.append("regression: tests got worse than the baseline")
     for f in by.get("typecheck_red", []):
