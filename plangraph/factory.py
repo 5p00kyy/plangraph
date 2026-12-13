@@ -1497,10 +1497,8 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str) ->
         _journal_leftover(rel, n.id, card, eid, out)
     if prland.land_mode(plan.meta) == "pr":
         return _lane_open_pr(rel, plan, n, card, d, rep, eid, wt, fail)
-    try:
-        commit = svc.commit_owned(rel, n.id, ci_gate=True)
-    except Exception as e:  # noqa: BLE001
-        return fail(f"{type(e).__name__}: {e}")
+    # the runner's own dirty generated output in the landing checkout is committed, then the landing tried once more
+    commit = _commit_owned_retry(rel, n.id, card)
     if isinstance(commit, dict) and commit.get("ci"):
         return _ci_refused(rel, n, card, commit, fail)
     if isinstance(commit, dict):
@@ -2784,13 +2782,80 @@ def _refresh_after_landing(rel: str) -> None:
         pass
 
 
+# ------------------------------------------------- landing over the runner's own dirt --
+# The landing check rebuilds `generated:` output (e.g. plangraph's web_dist) before a card lands, so that output
+# is often dirty in the checkout the branch is merged into: the repo itself when it has the base branch out, or
+# the worktree that does. Git refuses such a merge ("uncommitted changes", "would be overwritten by merge") and
+# the landing stopped on the runner's own dirt. It is rebuilt output, not anyone's work: commit it where it sits
+# and land once more. A dirty file that is not a generated path is somebody's work and is never touched.
+_DIRT_REFUSALS = ("uncommitted changes", "would be overwritten by merge")
+
+
+def _dirt_blocked(err: str) -> bool:
+    """True when a landing error is the checkout refusing because it has uncommitted changes of its own."""
+    e = (err or "").lower()
+    return any(w in e for w in _DIRT_REFUSALS)
+
+
+def _commit_own_dirt(rel: str, nid: str, card: str) -> str | None:
+    """Commit the runner's own dirty generated output in the checkout this landing merges into, so the merge can
+    run. Only the plan's `generated:` paths (and the repo's `.plangraph/generated` list) are committed, and only
+    the ones git reports dirty there. Returns the short sha of that commit, or None when there is nothing
+    generated to clean, the checkout cannot be found, or the commit fails — the caller keeps the original landing
+    error when this returns None."""
+    from . import analysis, findings as fnd
+    plan = svc.load_plan(svc.VAULT, rel)
+    repo = svc._repo(plan)
+    if not repo:
+        return None
+    where = svc._worktree_path_of_branch(repo, svc._plan_base(plan) or "") or repo
+    gen = analysis.generated_paths(plan, repo)
+    if not gen or not os.path.isdir(where):
+        return None
+    st = svc._git_out(where, "status", "--porcelain", "--untracked-files=all", "--", *gen)
+    files: list[str] = []
+    for line in st.stdout.splitlines():
+        f = line[3:].strip()
+        if " -> " in f:                      # a rename: the path on disk is the one after the arrow
+            f = f.split(" -> ", 1)[1]
+        f = f.strip('"')
+        if f and fnd.match_generated(f, gen):
+            files.append(f)
+    if not files:
+        return None
+    svc._git_out(where, "add", "--", *files)
+    r = svc._git_out(where, "commit", "-m", svc._commit_message("Rebuilt generated files before landing", rel, nid),
+                     "--", *files)
+    if r.returncode != 0:
+        return None
+    sha = svc._git_out(where, "rev-parse", "--short", "HEAD").stdout.strip()
+    journal.emit("factory.dirt_committed", rel, "factory", nid, card=card, files=files[:20], commit=sha or None)
+    return sha or None
+
+
+def _commit_owned_retry(rel: str, nid: str, card: str, ci_gate: bool = True):
+    """`svc.commit_owned`, and when the landing failed only because the checkout it merges into has the runner's
+    own generated output dirty, commit that output there (`_commit_own_dirt`) and land once more. Exactly one
+    retry: a second failure is returned as it comes. Same return as `svc.commit_owned` (a sha, None, or a dict
+    with `error` / `ci`)."""
+    try:
+        commit = svc.commit_owned(rel, nid, ci_gate=ci_gate)
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
+    if not isinstance(commit, dict) or commit.get("ci") or not _dirt_blocked(str(commit.get("error") or "")):
+        return commit
+    if _commit_own_dirt(rel, nid, card) is None:
+        return commit
+    try:
+        return svc.commit_owned(rel, nid, ci_gate=ci_gate)
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
 def _land(rel: str, nid: str, card: str, d: dict, rep: dict, review: dict) -> dict:
     """Merge the node's work, and only then write `status:: done`. When the merge fails the node stays as it was
     (a task marked done while its branch is unmerged looks finished and is not)."""
-    try:
-        commit = svc.commit_owned(rel, nid, ci_gate=True)
-    except Exception as e:  # noqa: BLE001
-        commit = {"error": f"{type(e).__name__}: {e}"}
+    commit = _commit_owned_retry(rel, nid, card)
     if isinstance(commit, dict):
         msg = commit.get("error") or "the merge failed"
         journal.emit("factory.land_failed", rel, "factory", nid, card=card, error=str(msg)[:300])

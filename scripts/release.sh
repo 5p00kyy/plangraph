@@ -3,7 +3,8 @@
 # the release branch's own commit:
 #   scripts/release.sh X.Y.Z         on a release branch: bump pyproject.toml, date the CHANGELOG,
 #                                    point the install docs at vX.Y.Z, commit. Then PR and merge it.
-#   scripts/release.sh --tag X.Y.Z   on main after the merge: tag the merged commit.
+#   scripts/release.sh --tag X.Y.Z   on main after the merge: tag the merged commit, which must have
+#                                    already run on this machine (scripts/run_main.sh).
 # Never pushes.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,17 +13,19 @@ cd "$root"
 die() { echo "release: $*" >&2; exit 1; }
 mode=bump
 ci_check=1
+run_check=1
 positional=()
 for arg in "$@"; do
   case "$arg" in
     --tag) mode=tag ;;
     --no-ci-check) ci_check=0 ;;
+    --no-run-check) run_check=0 ;;
     *) positional+=("$arg") ;;
   esac
 done
 new="${positional[0]:-}"
 if [[ ! "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "usage: scripts/release.sh X.Y.Z | --tag X.Y.Z [--no-ci-check]   (semantic version, no leading v)" >&2; exit 2
+  echo "usage: scripts/release.sh X.Y.Z | --tag X.Y.Z [--no-ci-check] [--no-run-check]   (semantic version, no leading v)" >&2; exit 2
 fi
 tag="v$new"
 
@@ -30,6 +33,58 @@ tag="v$new"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "tag $tag already exists"
 cur="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' pyproject.toml | head -1)"
 [[ -n "$cur" ]] || die "no version found in pyproject.toml"
+
+# A release is a commit that already ran here. scripts/run_main.sh appends one JSON line per run to the
+# channel record (installed, current, busy, failed, rolled_back), and only a commit with an installed
+# line that has soaked can be tagged.
+ran_here() {  # sha: the 12-char short sha of the commit being tagged
+  local sha="$1" cand cands=("$1") rec line l_sha l_ts ran_at now age left parent changed
+  rec="${PLANGRAPH_CHANNEL_DIR:-$HOME/.local/share/plangraph/channel}/channel.jsonl"
+  local soak="${PLANGRAPH_RELEASE_SOAK_HOURS:-12}"
+  [[ "$soak" =~ ^[0-9]+$ ]] || die "PLANGRAPH_RELEASE_SOAK_HOURS must be a whole number of hours, not '$soak'"
+  # The release commit itself (the version bump a pull request merges) never ran here. It counts as
+  # run when it changes nothing but the version files and the install docs, and the commit it builds on
+  # ran here.
+  if parent="$(git rev-parse -q --verify "$sha^1")"; then
+    changed="$(git diff --name-only "$parent" "$sha")"
+    if [[ -n "$changed" ]] && ! grep -qvE '^(pyproject\.toml|CHANGELOG\.md|README\.md|docs/hermes\.md|plangraph/hermes_assets/plugins/plangraph-gate/plugin\.yaml)$' <<<"$changed"; then
+      cands+=("$(git rev-parse --short=12 "$parent")")
+    fi
+  fi
+  for cand in "${cands[@]}"; do
+    ran_at=""
+    if [[ -f "$rec" ]]; then
+      while IFS= read -r line; do
+        l_sha="$(sed -n 's/.*"sha": *"\([^"]*\)".*/\1/p' <<<"$line")"
+        [[ -n "$l_sha" ]] || continue
+        if grep -q '"result": *"rolled_back"' <<<"$line"; then
+          if [[ "$l_sha" == "$cand" ]]; then
+            die "$cand was rolled back here (see $rec); it never stayed up, so it cannot be released"
+          fi
+          continue
+        fi
+        grep -q '"result": *"installed"' <<<"$line" || continue
+        if [[ "$l_sha" != "$cand" ]]; then     # a later commit on main that contains it
+          git cat-file -e "$l_sha^{commit}" 2>/dev/null || continue
+          git merge-base --is-ancestor "$cand" "$l_sha" 2>/dev/null || continue
+        fi
+        l_ts="$(sed -n 's/.*"ts": *\([0-9][0-9]*\).*/\1/p' <<<"$line")"
+        [[ -n "$l_ts" ]] || continue
+        if [[ -z "$ran_at" || "$l_ts" -lt "$ran_at" ]]; then ran_at="$l_ts"; fi
+      done < "$rec"
+    fi
+    [[ -n "$ran_at" ]] || continue         # nothing for this one: try the parent of a release commit
+    now="$(date +%s)"
+    age=$(( now - ran_at ))
+    if (( age < soak * 3600 )); then
+      left="$(awk -v a="$age" -v s="$soak" 'BEGIN { printf "%.1f", (s * 3600 - a) / 3600 }')"
+      age="$(awk -v a="$age" 'BEGIN { printf "%.1f", a / 3600 }')"
+      die "$cand ran here ${age}h ago; PLANGRAPH_RELEASE_SOAK_HOURS=${soak} has not passed yet: about ${left}h left before it can be released"
+    fi
+    return 0
+  done
+  die "$sha never ran here; run scripts/run_main.sh first"
+}
 
 if [[ "$mode" == tag ]]; then
   [[ "$cur" == "$new" ]] || die "pyproject.toml is at $cur, not $new: merge the release pull request first, then run this on main"
@@ -64,6 +119,16 @@ if [[ "$mode" == tag ]]; then
       die "the newest CI run for $sha did not succeed (conclusion: $conclusion); fix it, or pass --no-ci-check to skip this check"
     fi
     echo "release: the newest CI run for $sha succeeded."
+  fi
+  # A release is a commit that already ran here: scripts/run_main.sh records every run in the channel
+  # record, and only a commit with an installed line that has soaked can be tagged. A checkout that does
+  # not know what main is (no origin/main) cannot read the record against it, so it is not checked.
+  if [[ "$run_check" == 0 ]]; then
+    echo "release: --no-run-check given; skipping the run check for this commit."
+  elif ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+    echo "release: this checkout has no origin/main, so the run record cannot be read against main; tagging without checking it."
+  else
+    ran_here "$(git rev-parse --short=12 HEAD)"
   fi
   git tag -a "$tag" -m "plangraph $new"
   echo "Tagged $tag at $(git rev-parse --short HEAD). Nothing was pushed. To publish:"
