@@ -86,6 +86,13 @@ Then open the UI and watch the plan appear:
 
 If port 8470 is taken, use `plangraph serve --port 8471` (or `PLANGRAPH_PORT`, or Settings > General > Port). The UI serves the built app from the installed package, so this works without Node. Edit the plan in any editor and the graph, the checks and the UI update on save.
 
+### Staying current
+
+    plangraph update --check    # one line: is a newer release out, and how to get it
+    plangraph update            # install it (asks once; --yes skips the question)
+
+`plangraph update` updates the way you installed. A pipx install is reinstalled from the release's wheel, the agent profiles are set up again with the choices you made the first time, the service is restarted if you run one, and it finishes by saying which version is now answering. From a clone or a plain `pip` install it prints the exact commands instead of running anything. The app can also show a small notice when a newer release exists: turn on Settings > General > Check for updates (off by default, so nothing leaves your machine unless you ask).
+
 ### Hermes: the agent that does the work
 
 [Hermes Agent](https://hermes-agent.nousresearch.com) is the open-source agent runtime plangraph hands tasks to: it builds, reviews and plans. Planning, the graph and the UI work without it; sending work to an agent needs it. Install it once (Linux, macOS, WSL2). The installer builds Hermes' own environment, so expect several minutes (about nine on a small machine) and a few GB of disk:
@@ -199,6 +206,7 @@ Everything has a default; change only what you need.
 | `plangraph undo <plan> <node>` | Undo a landing: revert the commit that landed the task and reopen it |
 | `plangraph hermes setup\|doctor` | Create the agent profiles; say what is missing |
 | `plangraph config [get\|set\|path]` | Show or change settings |
+| `plangraph update [--check]` | Install the newest release; `--check` only says whether one exists |
 | `plangraph serve` | Run the web UI (`plangraph-serve` does the same) |
 | `plangraph --version` | Print the version |
 
@@ -206,7 +214,7 @@ Everything has a default; change only what you need.
 
 ## Known limitations
 
-- Landing merges the task's branch into your branch locally. There is no pull-request mode yet (planned for 0.2).
+- Landing merges the task's branch into your branch locally unless the plan says `land: pr`, which opens a pull request and waits for its checks ([docs/plan-format.md](docs/plan-format.md#landing-through-pull-requests-land)). Undo cannot revert a pull-request landing.
 - The planner's survey of your repository is read-only because its instructions say so, not because of a sandbox. plangraph checks `git status` afterwards and discards the survey's notes if files changed.
 - A hand-written plan whose task changes an existing test file must list that file in the task's `code::` line, and the plan needs a `test:` line, or the verifier refuses the change. See [docs/plan-format.md](docs/plan-format.md#tests-and-the-gate).
 - Getting a card out of Kanban triage is documented ([docs/hermes.md](docs/hermes.md#a-card-is-stuck)) but has no button yet.

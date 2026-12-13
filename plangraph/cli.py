@@ -8,8 +8,14 @@ import re
 import sys
 from pathlib import Path
 
-from . import mcp_server as m
-from . import service as svc
+# m (mcp_server) and svc (service) are imported inside main(), not at module level: they pull
+# third-party packages in (mcp -> pydantic -> pydantic_core), and a leaked PYTHONPATH can put
+# versions of those that do not import ahead of the installed ones. Importing them here would
+# kill the process before main() can re-exec on a clean environment; main() binds both names
+# as module globals before anything uses them.
+
+_CLEAN_ENV_MARKER = "PLANGRAPH_CLEAN_ENV"
+_KEEP_PYTHONPATH = "PLANGRAPH_KEEP_PYTHONPATH"
 
 _SCRATCH_MARKER = ".plangraph-scratch"
 
@@ -59,9 +65,55 @@ def _read_ops(arg: str) -> list:
     return ops
 
 
+def _entry_argv() -> list[str]:
+    """The command line that runs this same entry again after a re-exec: the console script's own
+    path when it was started as one, `-m <module>` when started with -m — under -m, sys.argv[0] is
+    the module's file path, which would break the package's relative imports if re-run as a plain
+    file."""
+    args = list(sys.argv[1:])
+    if __name__ == "__main__":
+        mod = getattr(__spec__, "name", None) or "plangraph.cli"
+        return [sys.executable, "-m", mod, *args]
+    script = sys.argv[0] if sys.argv else ""
+    if script:
+        return [sys.executable, script, *args]
+    return [sys.executable, "-m", "plangraph.cli", *args]
+
+
+def _installed_under_site_packages() -> bool:
+    """True when this plangraph package lives under a site-packages folder — a real install that
+    the clean environment still finds. A source checkout (development, a worktree, an editable
+    install mapped at the repo) skips the re-exec: there PYTHONPATH may be the only way the code
+    is found, so dropping it could leave plangraph unimportable."""
+    return any(part == "site-packages" for part in Path(__file__).parts)
+
+
+def _clean_env_reexec() -> None:
+    """A leaked PYTHONPATH (the worker shell's, another virtualenv's) puts the wrong versions on
+    sys.path ahead of the installed ones, and plangraph dies on import. When one is set, re-exec
+    once with PYTHONPATH and PYTHONHOME removed and PLANGRAPH_CLEAN_ENV set, so the process runs
+    plangraph's own installed code and every child process it starts inherits the clean
+    environment. PLANGRAPH_KEEP_PYTHONPATH opts out, and the marker makes a second re-exec
+    impossible, so the pair cannot loop."""
+    env = os.environ
+    if env.get(_CLEAN_ENV_MARKER) or env.get(_KEEP_PYTHONPATH):
+        return
+    if not env.get("PYTHONPATH"):
+        return
+    if not _installed_under_site_packages():
+        return
+    clean = {k: v for k, v in env.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+    clean[_CLEAN_ENV_MARKER] = "1"
+    os.execve(sys.executable, _entry_argv(), clean)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Every command ends in one plain line on failure, never a traceback: the same ERROR:/CONFLICT:
     wording the MCP tools return (mcp_server._safe), because several commands call past that wrapper."""
+    _clean_env_reexec()
+    global m, svc
+    from . import mcp_server as m
+    from . import service as svc
     from .ops import Conflict, OpError
     from .registry import HermesMissing
     from . import registry, settings
