@@ -45,7 +45,9 @@ Lane flow (`flow: lane`, see `_tick_lane`) is the reconciler: one pass per tick 
 Kanban card that runs build, review and rework itself. It sends ready tasks, reassigns review cards that sit with
 the wrong profile, lands an approved `done` (verify on the exact worktree state, policy, merge, `status:: done`) and
 raises what needs the owner. Its journal events (all carry `card`):
-  verify.result      {landing: true, fingerprint, head}   the verify run on the approved state
+  verify.result      {landing: true, fingerprint, head, wait_seconds}   the verify run on the approved
+                                                          state; `wait_seconds` is how long the check
+                                                          waited for another landing check on the repo
   factory.reassigned {from_profile, to}                   a review card handed to the plan's reviewer
   factory.raised     {what, event, reason}                blocked | gave_up | routed_to_triage | crashed (event = the
                                                           Kanban event id), self_review | wrong_reviewer | unreviewed
@@ -1380,7 +1382,7 @@ def _lane_answered_changes(rel: str, n, card: str, evs: list[dict], ix: Index, b
 
 
 def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str, board: str, reviewer: str) -> list[dict]:
-    from . import policy, risk, verify
+    from . import policy, risk
     card = n.f("card")
     life = [e for e in evs if e["kind"] in LANE_HANDOFFS]
     last = life[-1] if life else None
@@ -1442,8 +1444,10 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
     else:                                                  # 1. the checks, on the state that was approved
         if _rebuild_generated(plan, wt):
             fp = _tree_fingerprint(wt)                     # built output is part of what lands
+        waited = 0.0                                       # seconds this check spent waiting for the repo's lock
         try:
-            rep = verify.run(rel, n.id, journal_result=False)
+            rep, lock = _landing_check(rel, n.id)
+            waited = lock.wait_seconds
         except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as e:
             rep = {"ok": False, "summary": f"could not verify: {e}", "criteria": [], "manual": [],
                    "scope": {"ok": True}, "tamper": {"ok": True}, "regression": {"ok": None}}
@@ -1452,7 +1456,7 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
                                   tamper=(rep.get("tamper") or {}).get("ok") is False,
                                   regression=(rep.get("regression") or {}).get("ok") is False,
                                   summary=rep.get("summary"), report=rep, card=card, actor="factory", landing=True,
-                                  event=eid, fingerprint=fp["id"], head=fp["head"])
+                                  event=eid, fingerprint=fp["id"], head=fp["head"], wait_seconds=waited)
         ix.verify[card] = e or {"report": rep, "landing": True, "event": eid, "fingerprint": fp["id"]}
         actions.append({"node": n.id, "did": "verified", "card": card, "ok": rep["ok"], "summary": rep.get("summary")})
     if rep.get("ok") is False:
@@ -2139,6 +2143,99 @@ def _lock_file(rel: str) -> Path:
     return journal.journal_dir() / f"{slugify(rel)}.lock"
 
 
+# ------------------------------------------------- one landing check per repo --
+# A landing check runs the plan's own `test:` suite (verify.run). Two checks on ONE repo - two plans, or
+# two cards of a `worktrees:` plan, each in its own worktree - put those suites on the same machine, and
+# they slow each other down until one hits its `test_timeout:` and a good landing reads as a false alarm.
+# So the check holds a lock named by the REPO (every worktree of one repo resolves to the same path), and
+# the plan's time limit starts once the lock is held: the wait for another check to finish is free.
+
+class LandingLock:
+    """The repo's landing lock, held for one landing check.
+
+    `wait_seconds` is how long the lock took to get, and `started`/`ended` (time.monotonic) bound the
+    section it was held for. A second check on the same repo blocks until the first releases, so two
+    landing checks never overlap; the OS drops the lock if the holder dies, so a crashed check cannot
+    wedge the repo."""
+
+    def __init__(self, repo: str) -> None:
+        self.repo = repo
+        self.path = repo_lock_file(repo)
+        self.wait_seconds = 0.0
+        self.started = 0.0
+        self.ended: float | None = None
+        self._fh = None
+
+    def __enter__(self) -> "LandingLock":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        t0 = time.monotonic()
+        self._fh = self.path.open("a")
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)      # blocking on purpose: waiting is free
+        self.started = time.monotonic()
+        self.wait_seconds = self.started - t0
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        self.ended = time.monotonic()
+        if self._fh is not None:
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+            self._fh.close()
+            self._fh = None
+        return False
+
+
+def repo_lock_file(repo: str) -> Path:
+    """One landing check per repo: <journal dir>/landing-<hash of the repo path>.lock, beside the plan's
+    own lock. The repo path is resolved first, so one repo is one lock however it is spelled."""
+    digest = hashlib.sha256(os.path.realpath(repo).encode("utf-8", "replace")).hexdigest()[:16]
+    return journal.journal_dir() / f"landing-{digest}.lock"
+
+
+def repo_of_checkout(ws: str, meta: dict | None = None) -> str:
+    """The repo a landing check's checkout belongs to.
+
+    git's own common dir first, so every worktree of one repo (each card has its own) resolves to the one
+    path; else the plan's `repo:`; else the checkout itself."""
+    ws = os.path.realpath(ws) if ws else ""
+    if ws:
+        try:
+            r = subprocess.run(["git", "-C", ws, "rev-parse", "--git-common-dir"], capture_output=True,
+                               text=True, errors="replace", timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        common = (r.stdout or "").strip() if r is not None and r.returncode == 0 else ""
+        if common:
+            if not os.path.isabs(common):
+                common = os.path.join(ws, common)
+            repo = os.path.dirname(os.path.realpath(common))
+            if repo:
+                return repo
+    named = str((meta or {}).get("repo") or "").strip()
+    for pre in ("dir:", "worktree:"):
+        if named.startswith(pre):
+            named = named[len(pre):].strip()
+    if named:
+        return os.path.realpath(os.path.expanduser(named))
+    return ws or "unknown"
+
+
+def _landing_check(rel: str, nid: str, **kw) -> tuple[dict, LandingLock]:
+    """The landing check for one node: `verify.run` under the repo's landing lock.
+
+    Returns the report and the lock, whose `wait_seconds` the caller journals with the result. The plan's
+    own limit (`test_timeout:`, read by `verify.plan_test_timeout`) is applied INSIDE the lock, so the
+    clock that can cut the suite off starts once the lock is held - the wait for another landing check is
+    never counted against it."""
+    from . import verify
+    plan = svc.load_plan(svc.VAULT, rel)
+    ws = verify.owned_and_checkout(plan, nid)[1] or ""
+    lock = LandingLock(repo_of_checkout(ws, plan.meta))
+    with lock:
+        rep = verify.run(rel, nid, journal_result=False,
+                         test_timeout=verify.plan_test_timeout(plan.meta), **kw)
+    return rep, lock
+
+
 class BlindKanbanError(RuntimeError):
     """A kanban read the tick depends on came back blind for a card the factory itself made.
 
@@ -2304,7 +2401,7 @@ def tick(path: str) -> dict:
 
 def _tick(path: str) -> dict:
     """Move every finished build one step along. Idempotent; journals what it does."""
-    from . import dispatch, policy, risk, shots, verify
+    from . import dispatch, policy, risk, shots
     rel = svc._safe_rel(path)
     plan = svc.load_plan(svc.VAULT, rel)
     mode = mode_of(plan.meta)
@@ -2350,8 +2447,10 @@ def _tick(path: str) -> dict:
             from . import findings as fnd
             rep = fnd.restate(rep, fnd.globs_of(plan.meta.get("generated"), n.fl("generated")))
         if rep is None:  # 1. checks
+            waited = 0.0   # seconds this check spent waiting for the repo's lock
             try:
-                rep = verify.run(rel, n.id, journal_result=False)
+                rep, lock = _landing_check(rel, n.id)
+                waited = lock.wait_seconds
             except (ValueError, KeyError) as e:
                 rep = {"ok": False, "summary": f"could not verify: {e}", "criteria": [], "manual": [],
                        "scope": {"ok": True}, "tamper": {"ok": True}, "regression": {"ok": None}}
@@ -2360,7 +2459,8 @@ def _tick(path: str) -> dict:
                                   tamper=(rep.get("tamper") or {}).get("ok") is False,
                                   regression=(rep.get("regression") or {}).get("ok") is False,
                                   summary=rep.get("summary"), report=rep, card=card, actor="factory",
-                                  shots=shots.png_paths(card_text(card), plan.meta.get("repo", "")))
+                                  shots=shots.png_paths(card_text(card), plan.meta.get("repo", "")),
+                                  wait_seconds=waited)
             actions.append({"node": n.id, "did": "verified", "ok": rep["ok"], "summary": rep.get("summary")})
         if rep.get("ok") is False and not (ix.review_card.get(card) or {}).get("diagnose"):
             # red: never spend a review on broken work, except one diagnose request for a repeated failure.
