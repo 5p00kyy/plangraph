@@ -2897,12 +2897,124 @@ def parallel_cap(meta: dict) -> int:
         return 1
 
 
+# ---------------------------------------------------------------- the role gate --
+# A role row (Settings > Roles, plangraph/roles.py) says how many of its tasks may run at once
+# (`parallel`) and how big a task it takes (`max_size`). Both are read at send time, for a ready task
+# that names the role with a `role::` line:
+#
+#   cap    a ready task is skipped this tick when its role already has `parallel` cards in flight. It
+#          is only waiting its turn -- a later tick sends it once one of those cards finishes -- so
+#          nothing is raised for the owner and no reason is journaled.
+#   size   a task above its role's max size is never sent: it is held with the reason the owner reads,
+#          `size M above role designer max S` -- what the plan check's role-too-big warning says before
+#          the send, in the same words the send would have used.
+#
+# The plan's own caps still apply on top: `parallel_cap` for the cards of this plan that may be open at
+# once, and `analysis.send_refusals` for the plan's `max_size::`. The gate adds a cap; it replaces
+# neither. A task that names no role keeps exactly the sending it had before roles existed (the rule
+# the plan check's role warnings follow too); `role:: builder` is how a plan puts builder work under
+# the builder row's own cap.
+#
+# The role of a ready task is read live (`roles.role_for`), so a role edited in Settings > Roles takes
+# effect on the next tick. The role of a card already out is the snapshot its send froze (`card_role`):
+# counting a running card must never move work that is already in flight.
+
+
+def role_load(rel: str, plan, kan: dict | None = None) -> dict[str, int]:
+    """How many cards each role already has in flight in this plan, by role name.
+
+    A card counts from the send that made it until it is handed back or stopped -- the rule `_send_beside`
+    counts a card against the plan's `parallel:` with -- because a card still waiting for its worker has
+    already taken its role's slot. Its role is the one its send froze (`card_role`), never the live rows.
+    """
+    out: dict[str, int] = {}
+    for n in plan.nodes.values():
+        card = n.f("card")
+        if not card or n.status in ("done", "dropped"):
+            continue
+        if ((kan or {}).get(card) or {}).get("status") in FINISHED_CARD + ("blocked",):
+            continue
+        name = card_role(rel, card).name
+        out[name] = out.get(name, 0) + 1
+    return out
+
+
+def _named_role(plan, nid: str):
+    """The role row a ready task names, read live (roles.role_for), or None when it names no role.
+
+    None means "no gate": a task with no `role::` line, and a task naming a role nobody has (the plan
+    check reports it as unknown-role and the builder builds it), keep exactly the sending they had
+    before roles existed. An unreadable settings store is None too: a broken row must not take a tick
+    down, the rule the plan check's role warnings follow.
+    """
+    from .roles import role_for
+    node = plan.nodes.get(nid)
+    if node is None or not str(node.f("role") or "").strip():
+        return None
+    try:
+        role, warning = role_for(plan.meta, node)
+    except ValueError:
+        return None
+    return None if warning else role
+
+
+def _size_above_role(plan, nid: str, role) -> str | None:
+    """`size M above role designer max S` when this task is bigger than its role takes, else None."""
+    from .analysis import SIZE_ORDER
+    node = plan.nodes.get(nid)
+    size = (node.size if node is not None else "").strip()
+    cap = str(getattr(role, "max_size", "") or "").strip()
+    if size in SIZE_ORDER and cap in SIZE_ORDER and SIZE_ORDER.index(size) > SIZE_ORDER.index(cap):
+        return f"size {size} above role {role.name} max {cap}"
+    return None
+
+
+def _role_parallel(role) -> int:
+    """A role's `parallel`, read defensively: a row without one is one task at a time."""
+    try:
+        n = int(getattr(role, "parallel", 1))
+    except (TypeError, ValueError):
+        return 1
+    return max(1, n)
+
+
+def _role_gate(rel: str, plan, todo: list[str], kan: dict | None = None) -> tuple[list[str], dict[str, str]]:
+    """This tick's ready tasks after the role gate: (to send, node -> reason for the tasks held).
+
+    A task above its role's max size is held and never sent (`size M above role designer max S`); a task
+    whose role already has `parallel` cards in flight is dropped without a reason, so a later tick sends
+    it. The load is counted once and grows as tasks are taken, so one tick never sends more than
+    `parallel` of one role.
+    """
+    load = role_load(rel, plan, kan)
+    send: list[str] = []
+    held: dict[str, str] = {}
+    for nid in todo:
+        role = _named_role(plan, nid)
+        if role is None:
+            send.append(nid)                  # names no role: the plan's own caps judge it
+            continue
+        why = _size_above_role(plan, nid, role)
+        if why:
+            held[nid] = why
+            continue
+        if load.get(role.name, 0) >= _role_parallel(role):
+            continue                          # its role is full: it waits its turn, nothing is raised
+        load[role.name] = load.get(role.name, 0) + 1
+        send.append(nid)
+    return send, held
+
+
 def _send_beside(rel: str, plan, open_nodes: list, board: str, assignee: str, kan: dict | None = None) -> list[dict]:
     """Send one more card next to the open ones when `parallel:` allows it and a ready leaf shares no file.
 
     Only cards a worker still holds count against `parallel:`. A card the worker has handed back (done/review)
     and that waits on the owner's look takes no builder; counting it let two owner-held docs stop all
-    building for six hours. Its files stay busy, so nothing clashes with it."""
+    building for six hours. Its files stay busy, so nothing clashes with it.
+
+    The role gate (a role's own cap and its max size, `_role_gate`) is applied inside the ready check
+    below, on top of the plan's `parallel:` cap: the plan and the live card states go with the call, so a
+    ready leaf whose role is full is passed over for the next ready leaf instead of idling the tick."""
     from . import dispatch
     from .analysis import owner_held
     kan = kan or {}
@@ -2926,7 +3038,9 @@ def _send_beside(rel: str, plan, open_nodes: list, board: str, assignee: str, ka
     busy = set().union(*(held(n) for n in open_nodes))
     exclude = {n.id for n in plan.nodes.values()
                if owner_held(n.f("owner")) or n.f("card") or (busy & set(n.fl("code")))}
-    todo = _first_ready_builder_leaf(rel, board, assignee, exclude)
+    # the role gate goes into the ready check: a leaf whose role is full is passed over, and the next
+    # ready leaf (another role's work) is taken instead of idling the tick
+    todo = _first_ready_builder_leaf(rel, board, assignee, exclude, plan=plan, kan=kan)
     if not todo:
         return []
     r = dispatch.dispatch(rel, board, assignee, nodes=todo, dry_run=False, hold=False, auto=True)
@@ -2987,15 +3101,25 @@ def _idle_reason_text(first: dict) -> str:
 
 
 def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set,
-                              why: list[dict] | None = None) -> list[str]:
+                              why: list[dict] | None = None, plan=None, kan: dict | None = None) -> list[str]:
     """The first ready leaf, in plan order, that the dispatch preview would actually send ([] if none).
     When `why` is a list, the dry run's skip reasons for every leaf it looked at and rejected are
-    appended to it, so an idle report can say what stopped each one."""
+    appended to it, so an idle report can say what stopped each one.
+
+    With `plan` (both factory callers pass it) the ready check also applies the role gate (the role's own
+    cap and its max size, see `_role_gate`): a leaf above its role's max size is held -- its reason goes
+    into `why`, and `_send_next` holds the task for the owner -- and a leaf whose role already has
+    `parallel` cards in flight is skipped with no reason, so the search moves on and a full role never
+    stops another role's work. Only a leaf the preview would really send is gated: a leaf refused by the
+    plan's own limits keeps that refusal, not a role's. Without `plan` (a caller that only wants the
+    preview) no leaf is gated, as before roles.
+    """
     from . import dispatch
     ready = [x["id"] for x in svc.view(rel, overlays=False)["nodes"]
              if x.get("ready") and not x.get("children") and x.get("eff") not in ("done", "dropped", "active", "review")
              and not x.get("card") and x["id"] not in exclude]
     held = _held_for_owner(rel) if why is not None else {}
+    load = role_load(rel, plan, kan) if plan is not None else {}
     for nid in ready:
         try:
             p = dispatch.dispatch(rel, board, assignee, nodes=[nid], dry_run=True, auto=True)
@@ -3004,19 +3128,33 @@ def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set,
         ok = [c["node"] for c in p.get("cards") or [] if not c.get("skip") and not c.get("refused") and c["node"] not in exclude]
         if why is not None:
             why.extend(_idle_skip_reasons(p.get("cards") or [], held=held))
-        if ok and not p.get("errors"):
-            return ok[:1]
+        if not ok or p.get("errors"):
+            continue
+        if plan is not None:
+            role = _named_role(plan, nid)
+            if role is not None:
+                size_why = _size_above_role(plan, nid, role)
+                if size_why:                    # above its role's max size: held, never sent
+                    if why is not None:
+                        why.append({"node": nid, "why": size_why})
+                    continue
+                if load.get(role.name, 0) >= _role_parallel(role):
+                    continue                    # its role is full: skipped, nothing raised for the owner
+        return ok[:1]
     return []
 
 
-def _idle_reasons(rel: str, prev: dict, owned: set, too_big: set, extra: list[dict] | None = None) -> list[dict]:
+def _idle_reasons(rel: str, prev: dict, owned: set, too_big: set, extra: list[dict] | None = None,
+                  role_held: dict | None = None) -> list[dict]:
     """Why the factory sent nothing: the dry run's own skip verdicts -- one {node, why, blocked_by} per node it
     could not take (the reason dispatch gave, or why the factory held it back), plus what each waits on.
     `extra` carries {node, why} the ready-leaf search's own dry runs recorded (later-wave leaves the wave-1
     preview never listed); identical {node, why} repeats -- the same node both views examined -- collapse
     into the first. A task whose card the factory raised for the owner is named with the reason it is held
     for (`_held_for_owner`), whether or not the dry run listed it: a card waiting on the owner is why
-    nothing is moving, and the reason nothing is being sent has to say so."""
+    nothing is moving, and the reason nothing is being sent has to say so. `role_held` carries the tasks the
+    role gate held back (node -> `size M above role designer max S`): a held task the dry run listed with no
+    reason of its own still gets the role's, so the owner reads why it is not going out."""
     nodes = svc.view(rel, overlays=False)["nodes"]
     waiting = {x["id"]: x.get("waiting_on") or [] for x in nodes}
     held = _held_for_owner(rel)
@@ -3035,16 +3173,19 @@ def _idle_reasons(rel: str, prev: dict, owned: set, too_big: set, extra: list[di
             why = f"is owner:: held: the owner does this one, not a worker"
         elif not why and nid in too_big:
             why = "was refused: too big for one builder, the owner is asked to split it"
-        add(nid, held.get(nid) or why)
+        add(nid, held.get(nid) or (role_held or {}).get(nid) or why)
     for r in extra or []:
         nid, why = r.get("node"), r.get("why") or ""
+        add(nid, held.get(nid) or (role_held or {}).get(nid) or why)
+    for nid, why in (role_held or {}).items():     # a task held by its role, in plan order
         add(nid, held.get(nid) or why)
     for nid, why in held.items():          # a held card the dry run never listed, in plan order
         add(nid, why)
     return out
 
 
-def _emit_idle(rel: str, prev: dict, owned: set, too_big: set, leaf_why: list[dict] | None = None) -> None:
+def _emit_idle(rel: str, prev: dict, owned: set, too_big: set, leaf_why: list[dict] | None = None,
+               role_held: dict | None = None) -> None:
     """Journal why the factory sent nothing. The journal stays append-only: a `factory.idle` entry is
     appended only when the reasons differ from the last idle emission, and identical repeats collapse
     into it by raising `count` in the factory's own idle state (autopilot.json beside the journal,
@@ -3055,10 +3196,12 @@ def _emit_idle(rel: str, prev: dict, owned: set, too_big: set, leaf_why: list[di
     the count seeds from the plan's last idle entry, so repeats keep collapsing across an upgrade; a plan
     whose idle state was cleared (work went out, `_clear_idle`) is not legacy -- it starts a fresh entry.
     `leaf_why` carries what the ready-leaf search's dry runs recorded (later-wave leaves the wave-1
-    preview never listed); identical {node, why} across the two views collapse into the first. Every
-    appended entry carries `reason`, the first reason for the status line, and `autopilot()["idle"]`
+    preview never listed); identical {node, why} across the two views collapse into the first. `role_held`
+    carries the tasks the role gate held back (node -> `size M above role designer max S`), so a task too big
+    for its role is named with the reason its owner has to act on. Every appended entry carries `reason`,
+    the first reason for the status line, and `autopilot()["idle"]`
     reports it with the repeat count. Best effort, like every journal write."""
-    reasons = _idle_reasons(rel, prev, owned, too_big, leaf_why)
+    reasons = _idle_reasons(rel, prev, owned, too_big, leaf_why, role_held)
     try:
         st = _read_state()
         cur = st.get(rel, {}).get("idle")
@@ -3114,14 +3257,20 @@ def _send_next(rel: str, plan, kan: dict) -> list[dict]:
     todo = [c["node"] for c in prev.get("cards") or [] if not c.get("skip") and c["node"] not in owned | too_big]
     if [e for e in prev.get("errors") or [] if e.get("node") not in too_big]:
         return []
+    # the role gate: a task above its role's max size is held for the owner, and a role never sends more
+    # than its own `parallel` at once (the plan's `parallel:` cap still applies on top, in _send_beside)
+    role_held: dict[str, str] = {}
+    if todo:
+        todo, role_held = _role_gate(rel, plan, todo, kan)
     if not todo:
         # wave 1 can be all owner-held, decision or review work while ready builder work waits behind the
         # parallel limit or in later waves: send the first ready leaf a builder can take, one at a time,
         # instead of sitting idle.
         leaf_why: list[dict] = []
-        todo = _first_ready_builder_leaf(rel, board, assignee, owned | too_big, leaf_why)
+        todo = _first_ready_builder_leaf(rel, board, assignee, owned | too_big | set(role_held), leaf_why,
+                                         plan=plan, kan=kan)
         if not todo:
-            _emit_idle(rel, prev, owned, too_big, leaf_why)
+            _emit_idle(rel, prev, owned, too_big, leaf_why, role_held)
             return []
     r = dispatch.dispatch(rel, board, assignee, nodes=todo, dry_run=False, hold=False, auto=True)
     journal.emit("factory.sent", rel, "factory", None, nodes=[c["node"] for c in r.get("created") or []],
