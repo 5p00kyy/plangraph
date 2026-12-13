@@ -97,7 +97,11 @@ def test_lands_on_base_checked_out_elsewhere(env):
     assert _gitq(env.repo, "rev-parse", "--verify", "-q", "plangraph/test/factory").returncode != 0
 
 
-def test_commit_message_names_the_plan_by_file_stem_never_by_path(env):
+def test_commit_message_names_the_plan_by_file_stem_never_by_path(env, tmp_path, monkeypatch):
+    # the plan reference is opt-in (`commits.trailer`, Settings > factory); when the owner asks for it, the
+    # plan is named by its file stem and never by its path (the vault path must not be published)
+    monkeypatch.setenv("PLANGRAPH_CONFIG", str(tmp_path / "config.yaml"))
+    (tmp_path / "config.yaml").write_text("commits:\n  trailer: true\n")
     wt = env.card("factory")
     _write_plan(env, wt=wt)
     Path(wt, "a.py").write_text("A = 3\n")
@@ -107,9 +111,21 @@ def test_commit_message_names_the_plan_by_file_stem_never_by_path(env):
     assert "Projects" not in body and "Demo" not in body and "/" not in body and ".md" not in body
 
 
-def test_commit_message_slug_is_safe(env):
+def test_commit_message_slug_is_safe(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLANGRAPH_CONFIG", str(tmp_path / "config.yaml"))
+    (tmp_path / "config.yaml").write_text("commits:\n  trailer: true\n")
     assert service._commit_message("T", "Private Vault/Areas/My Plan (v2).md", "n1") == "T\n\nplangraph: My-Plan-v2 node n1"
     assert service._commit_message("T", "", "n1").endswith("plangraph: plan node n1")
+
+
+def test_commit_message_is_the_task_title_alone_by_default(env):
+    wt = env.card("factory")
+    _write_plan(env, wt=wt)
+    Path(wt, "a.py").write_text("A = 3\n")
+    assert isinstance(env.service.commit_owned(P, "mine"), str)
+    body = _git(env.repo, "log", "-1", "--format=%B", "factory")
+    assert body == "Mine" and "plangraph" not in body
+    assert service._commit_message("T", "Private Vault/Areas/My Plan (v2).md", "n1") == "T"
 
 
 def test_fast_forward_lands_when_base_is_not_checked_out(env):
