@@ -820,3 +820,176 @@ def test_idle_clears_while_work_is_in_flight(env):
     assert "idle" not in factory.autopilot(env.plan)          # cleared: work is in flight
     entries = journal.read_entries(env.plan, ["factory.idle"])
     assert len(entries) == 1                                  # the in-flight tick journalled no new idle
+
+
+# ------------------------------------- landing over the runner's own dirty generated output --
+# A landing merges into the checkout that has the base branch out. The runner rebuilds `generated:` output
+# before a landing check, so that output is often dirty there and git refuses the merge. It is the runner's
+# own rebuilt output: commit it where it sits and land once more. Any other dirty file is someone's work.
+
+DIRT_PLAN = """---
+type: plan
+repo: {repo}
+workspace: worktrees:{base}
+board: game
+assignee: builder
+commit_on_accept: true
+autonomy: auto
+generated: dist
+---
+# Game
+
+## Ship
+id:: ship
+code:: src/ship.py
+accept:: run: true
+worktree:: {wt}
+"""
+
+
+class DirtEnv:
+    """A repo with a tracked generated path (`dist/`), a base branch and a card worktree holding the builder's
+    uncommitted work -- the shape a landing runs against. `base_in_worktree` puts the base branch in a linked
+    worktree (the plan's own integration branch) instead of the repo's own checkout."""
+
+    def __init__(self, tmp_path, monkeypatch, base_in_worktree=False):
+        for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+            monkeypatch.setenv(k, "t")
+        for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+            monkeypatch.setenv(k, "t@t")
+        self.repo = tmp_path / "game"
+        (self.repo / "src").mkdir(parents=True)
+        (self.repo / "src" / "ship.py").write_text("X = 1\n")
+        (self.repo / "dist").mkdir()
+        (self.repo / "dist" / "bundle.js").write_text("built 1\n")
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "init")
+        self.base = "main"
+        self.base_wt = self.repo          # the base branch is out in the repo itself: the merge lands there
+        if base_in_worktree:              # ...or in a linked worktree, as a plan with its own integration branch
+            self.base = "integration"
+            self.base_wt = tmp_path / "base"
+            git(self.repo, "branch", "integration", "main")
+            git(self.repo, "worktree", "add", "-q", self.base_wt, "integration")
+        self.wt = tmp_path / "wt-ship"
+        git(self.repo, "worktree", "add", "-q", "-b", "plangraph/t1/ship", self.wt, self.base)
+        self.vault = tmp_path / "vault"
+        (self.vault / "P").mkdir(parents=True)
+        self.plan = "P/Plan.md"
+        monkeypatch.setattr(service, "VAULT", self.vault)
+        monkeypatch.setenv("PLANGRAPH_JOURNAL_DIR", str(tmp_path / "journal"))
+        (self.vault / self.plan).write_text(DIRT_PLAN.format(repo=self.repo, base=self.base, wt=self.wt))
+
+    def build(self):
+        """The builder's uncommitted work: the owned file, plus the generated output it rebuilt."""
+        (self.wt / "src" / "ship.py").write_text("X = 2\n")
+        (self.wt / "dist" / "bundle.js").write_text("built 2\n")
+
+    def dirty_generated(self, text="built 2\n"):
+        """The runner's own rebuilt output, left dirty in the checkout the landing merges into."""
+        (self.base_wt / "dist" / "bundle.js").write_text(text)
+
+    def land(self):
+        return factory._land(self.plan, "ship", "t_1", {"tier": "T0", "action": "land", "reasons": []},
+                             {"summary": "s"}, {"verdict": "approve"})
+
+    def status(self):
+        return service.load_plan(self.vault, self.plan).nodes["ship"].status
+
+
+def _recording_attempts(monkeypatch):
+    """Every `service.commit_owned` result the landing makes, in order: one entry per landing attempt."""
+    attempts = []
+    real = service.commit_owned
+
+    def recording(*a, **k):
+        r = real(*a, **k)
+        attempts.append(r)
+        return r
+
+    monkeypatch.setattr(service, "commit_owned", recording)
+    return attempts
+
+
+def test_landing_commits_dirty_generated_output_in_the_repo_and_lands(tmp_path, monkeypatch):
+    """The base branch is out in the repo: git refuses the merge over the runner's own rebuilt output
+    ("would be overwritten by merge"), the factory commits it there and the retry lands the card."""
+    e = DirtEnv(tmp_path, monkeypatch)
+    e.build()
+    e.dirty_generated()
+    attempts = _recording_attempts(monkeypatch)
+    r = e.land()
+    assert r["did"] == "landed" and e.status() == "done"
+    assert len(attempts) == 2                                              # the refusal, then one retry
+    assert "would be overwritten by merge" in attempts[0]["error"]         # git refused over the runner's output
+    assert (e.repo / "src" / "ship.py").read_text() == "X = 2\n"           # the card's work is on the base branch
+    assert (e.repo / "dist" / "bundle.js").read_text() == "built 2\n"
+    assert "Rebuilt generated files before landing" in git(e.repo, "log", "--format=%s")
+    assert not e.wt.exists()                                               # landed: the worktree is cleaned up
+    entries = journal.read_entries(e.plan, ["factory.dirt_committed"])
+    assert len(entries) == 1 and entries[0]["files"] == ["dist/bundle.js"]
+    assert journal.read_entries(e.plan, ["factory.landed"])
+
+
+def test_landing_commits_dirty_generated_output_in_the_base_worktree_and_lands(tmp_path, monkeypatch):
+    """The base branch is out in its own worktree with the runner's rebuilt output dirty: the landing refuses
+    before merging anything, the factory commits that output in the worktree and the retry lands."""
+    e = DirtEnv(tmp_path, monkeypatch, base_in_worktree=True)
+    e.build()
+    e.dirty_generated()
+    attempts = _recording_attempts(monkeypatch)
+    r = e.land()
+    assert r["did"] == "landed" and e.status() == "done"
+    assert len(attempts) == 2 and "uncommitted changes" in attempts[0]["error"]
+    assert (e.base_wt / "src" / "ship.py").read_text() == "X = 2\n"
+    assert (e.base_wt / "dist" / "bundle.js").read_text() == "built 2\n"
+    assert git(e.base_wt, "status", "--porcelain", "--untracked-files=no") == ""   # clean: the merge went through
+    assert len(journal.read_entries(e.plan, ["factory.dirt_committed"])) == 1
+    assert journal.read_entries(e.plan, ["factory.landed"])
+
+
+def test_a_dirty_file_that_is_not_generated_is_never_committed(tmp_path, monkeypatch):
+    """A dirty file that is not a `generated:` path is somebody's work: the landing fails as it did before,
+    nothing is committed, and the file is left dirty for whoever made it."""
+    e = DirtEnv(tmp_path, monkeypatch, base_in_worktree=True)
+    e.build()
+    (e.base_wt / "src" / "ship.py").write_text("X = 7\n")
+    r = e.land()
+    assert r["did"] == "land failed" and e.status() != "done"
+    assert "uncommitted changes" in r["errors"][0]
+    assert journal.read_entries(e.plan, ["factory.dirt_committed"]) == []
+    assert (e.base_wt / "src" / "ship.py").read_text() == "X = 7\n"                # untouched, uncommitted
+    assert git(e.base_wt, "diff", "--name-only", "--", "src/ship.py") == "src/ship.py"   # still uncommitted
+    assert e.wt.exists()                                                           # the card's work is kept
+
+
+def test_landing_retries_once_and_leaves_the_other_dirty_file_alone(tmp_path, monkeypatch):
+    """Two dirty files in the base checkout, one generated and one not: the generated one is committed and the
+    landing is retried exactly once; the real work is still dirty, so the retry fails and the node stays open."""
+    e = DirtEnv(tmp_path, monkeypatch, base_in_worktree=True)
+    e.build()
+    e.dirty_generated()
+    (e.base_wt / "src" / "ship.py").write_text("X = 7\n")
+    attempts = _recording_attempts(monkeypatch)
+    r = e.land()
+    assert r["did"] == "land failed" and e.status() != "done"
+    assert len(attempts) == 2                                                  # the landing, then one retry only
+    assert "uncommitted changes" in attempts[1]["error"]                       # still the real work in the way
+    assert len(journal.read_entries(e.plan, ["factory.dirt_committed"])) == 1
+    assert (e.base_wt / "src" / "ship.py").read_text() == "X = 7\n"
+    assert (e.base_wt / "dist" / "bundle.js").read_text() == "built 2\n"
+
+
+def test_the_lane_landing_cleans_the_same_dirt(tmp_path, monkeypatch):
+    """A lane-flow landing (`_lane_land`, the flow today's plans use) takes the same cleanup path."""
+    e = DirtEnv(tmp_path, monkeypatch, base_in_worktree=True)
+    e.build()
+    e.dirty_generated()
+    n = service.load_plan(e.vault, e.plan).nodes["ship"]
+    r = factory._lane_land(e.plan, n, "t_1", {"tier": "T0", "action": "land", "reasons": []}, {"summary": "s"}, 1,
+                           str(e.wt))
+    assert r["did"] == "landed" and e.status() == "done"
+    assert len(journal.read_entries(e.plan, ["factory.dirt_committed"])) == 1
+    assert (e.base_wt / "src" / "ship.py").read_text() == "X = 2\n"
+    assert (e.base_wt / "dist" / "bundle.js").read_text() == "built 2\n"
