@@ -9,7 +9,7 @@ All notable changes to plangraph are recorded here. The format follows
 ### Added
 - **`plangraph update`** installs the newest release the way this copy was installed. A pipx install is reinstalled from the release's wheel, the agent profiles are set up again with the choices made the first time, the service is restarted when there is one, and it ends by saying which version is answering. A clone or a plain pip install gets the exact commands printed instead.
 - **`plangraph update --check`** says in one line whether a newer release is out. It asks GitHub at most once a day and says nothing alarming when offline.
-- **A notice in the app** when a newer release exists. It can be dismissed and comes back for the next release.
+- **A notice in the app** when a newer release exists, once Settings > General > Check for updates is on. It is off by default: nothing leaves the machine unless you ask.
 - **`plangraph hermes setup` remembers** the preset and profile names it was run with, so an update can repeat them.
 - **A warning when Hermes is older** than this plangraph expects. It never refuses to start.
 - **An idle factory says why**: waiting on you, on a dependency, on a limit, or finished.

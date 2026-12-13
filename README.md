@@ -91,7 +91,7 @@ If port 8470 is taken, use `plangraph serve --port 8471` (or `PLANGRAPH_PORT`, o
     plangraph update --check    # one line: is a newer release out, and how to get it
     plangraph update            # install it (asks once; --yes skips the question)
 
-`plangraph update` updates the way you installed. A pipx install is reinstalled from the release's wheel, the agent profiles are set up again with the choices you made the first time, the service is restarted if you run one, and it finishes by saying which version is now answering. From a clone or a plain `pip` install it prints the exact commands instead of running anything. The app also shows a small notice when a newer release exists.
+`plangraph update` updates the way you installed. A pipx install is reinstalled from the release's wheel, the agent profiles are set up again with the choices you made the first time, the service is restarted if you run one, and it finishes by saying which version is now answering. From a clone or a plain `pip` install it prints the exact commands instead of running anything. The app can also show a small notice when a newer release exists: turn on Settings > General > Check for updates (off by default, so nothing leaves your machine unless you ask).
 
 ### Hermes: the agent that does the work
 
