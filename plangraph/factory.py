@@ -88,8 +88,9 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           Nothing is removed until the copy is free, and the send or
                                                           landing is retried on a later tick, so this repeats while a
                                                           process sits in the copy.
-  factory.sent_back   {note, from_status, rounds, did}    the owner's Send back on the card (`_lane_send_back`): the note went onto the
-                                                          card as a comment and the card went back to its builder, no new card.
+  factory.sent_back   {note, from_status, rounds, did, to}  the owner's Send back on the card (`_lane_send_back`): the note went onto the
+                                                          card as a comment and the card went back to the profile that carries its
+                                                          role (`card_role`; `to`), not to the plan's builder, no new card.
                                                           `rounds` = changes_requested events so far; the round cap counts from there.
                                                           did: sent back | commented | answered; an `answered` (a card stopped in triage)
                                                           carries needs_promote + question: the answer is on the card, the card still
@@ -351,6 +352,8 @@ class Index:
         # stay with the profile their card body named, and an answer by another profile raises (wrong_reviewer)
         self.lane_reviewer: dict[str, str] = {}  # lane: builder card -> the reviewer its card.dispatched named (the light profile for T0 work, else the plan's)
         self.review_answered: dict[str, set] = {}  # lane: card -> the hand-off event ids its review.answered covered (approve and changes answers)
+        self.card_role_name: dict[str, str] = {}   # card -> the role name its newest card.dispatched went out on (the round counter's key)
+        self.role_rounds: dict[str, dict[str, int]] = {}  # card -> {role name: review rounds burned} (the reroute trigger reads it)
         self.leftover: dict[str, set] = {}     # lane: card -> the finish event ids its factory.leftover_ended cleanup ran for (once per card per finish)
         self.lead_approved: dict[str, dict] = {}  # owner lead card -> factory.lead_approved (nothing to fix)
         self.pre_switch: dict | None = None   # lane: latest factory.pre_switch (the set of pre-switch cards listed so far)
@@ -381,6 +384,8 @@ class Index:
                 elif card:
                     self.builder_of[card] = e
                     self.rounds[nid] = self.rounds.get(nid, 0) + 1
+                    if e.get("task_role"):
+                        self.card_role_name[card] = str(e["task_role"]).strip()   # the role the card went out on
                     if e.get("reviewer"):
                         self.lane_reviewer[card] = e["reviewer"]   # the reviewer this card was handed to (light for T0, else the plan's)
             elif k == "verify.result" and card:
@@ -426,6 +431,12 @@ class Index:
                 self.sent_back[card] = int(e.get("rounds") or 0)
             elif k == "review.answered" and card:
                 self.review_answered.setdefault(card, set()).add(int(e.get("event") or 0))
+                if e.get("verdict") == "changes":
+                    # the rounds a card burns on a role: keyed by the role name it went out on, so a reroute
+                    # that re-sends the task on another role starts that role's count at zero
+                    name = self.card_role_name.get(card) or roles.BUILDER
+                    d = self.role_rounds.setdefault(card, {})
+                    d[name] = d.get(name, 0) + 1
             elif k == "factory.leftover_ended" and card:
                 self.leftover.setdefault(card, set()).add(int(e.get("event") or 0))
             elif k == "factory.pre_switch":
@@ -558,6 +569,56 @@ def card_role(rel: str, card: str) -> roles.Role:
     if sent_to and carried != sent_to:
         builder = replace(builder, carrier={**builder.carrier, "profile": sent_to})
     return builder
+
+
+def role_carrier(role) -> str:
+    """The Hermes profile a Role is carried by, '' when it is carried by something else.
+
+    `roles.carrier_profile` raises for a carrier that is not a Hermes profile: a hand-broken row must not
+    take a tick down, so this answers '' and the caller falls back to the profile the card was handed to.
+    """
+    try:
+        return roles.carrier_profile(role).strip()
+    except (ValueError, AttributeError):
+        return ""
+
+
+def card_role_profile(rel: str, card: str) -> str:
+    """The profile that carries the role a card was sent on (`card_role`), '' when there is none to read.
+
+    Everything that sends a card back to a worker reads the card's role from here: a task sent on
+    'designer' is picked up again by designer's profile -- never by the plan's builder, and never by
+    whatever the live rows of Settings > Roles say now (the snapshot its send froze is the card's role).
+    """
+    try:
+        return role_carrier(card_role(rel, card))
+    except Exception:  # noqa: BLE001 - a broken store answers '', never a crashed tick
+        return ""
+
+
+def role_rounds(rel: str, card: str) -> dict[str, int]:
+    """The review rounds a card has burned, by the role name it was sent on: `{role name: rounds}`.
+
+    The round counter is kept per card per role name (the reroute node reads it): every `changes` answer
+    the reconciler journaled for this card (`review.answered`) counts against the role the card went out
+    on (`card_role`), so a card a reroute re-sends on another role starts that role's count at zero. `{}`
+    for a card no reviewer has asked changes on.
+    """
+    return dict(Index(rel).role_rounds.get(card) or {})
+
+
+def lane_reviewer_for(rel: str, plan, nid: str) -> str:
+    """The reviewer this task's card is handed to, chosen now the way its dispatch chose it.
+
+    One reviewer reviews every role's work: the plan's `reviewer:`, and its optional `reviewer_light:`
+    for the T0 (lowest-risk) hand-offs -- the tier logic is `dispatch.light_reviewer`, unchanged. A card
+    whose send froze a reviewer is judged by that one (`Index.lane_reviewer`); this is the answer for a
+    card whose `card.dispatched` named none (one sent by an older version, or made by hand), so the
+    hand-off, the reassignment and the landing check all agree.
+    """
+    from . import dispatch
+    lane_cfg, _ = dispatch.lane_settings(plan.meta)
+    return dispatch.light_reviewer(lane_cfg, dispatch.handoff_tier(rel, nid))
 
 
 def _policy():
@@ -824,7 +885,8 @@ def _lane_pipelines(rel: str, plan, nodes: list[dict], kan: dict) -> dict[str, d
     by_card: dict[str, list[dict]] = {}
     for e in (ov.card_events(board, cards) if board and cards else []):
         by_card.setdefault(e["card"], []).append(e)
-    ctx = {"board": board, "events": by_card, "reviewer": (plan.meta.get("reviewer") or "").strip()}
+    ctx = {"board": board, "events": by_card, "reviewer": (plan.meta.get("reviewer") or "").strip(),
+           "plan": plan}
     out = {}
     for d in nodes:
         if d["children"] or d["id"] == plan.root or d.get("kind") in HUMAN_KINDS:
@@ -940,7 +1002,9 @@ def _lane_stage(d: dict, ix: Index, kan: dict, ctx: dict) -> dict:
         return put("building", "building")
     if st == "review":
         who = (k.get("assignee") or "").strip()
-        want = ix.lane_reviewer.get(card) or ctx["reviewer"]
+        # the reviewer this card's role hands its work to: the one its send froze, else chosen now
+        plan = ctx.get("plan")
+        want = ix.lane_reviewer.get(card) or (lane_reviewer_for(ix.rel, plan, nid) if plan else ctx["reviewer"])
         wrong = want and who and who != want
         return put("reviewing", "reviewing", f"waiting for the reviewer; it is assigned to {who}, not {want}" if wrong
                    else "waiting for a reviewer")
@@ -1333,8 +1397,9 @@ def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
         st, evs = k.get("status"), events.get(card, [])
         if finished_only and st != "done":
             continue                        # Stop sending: only finished lanes move; open cards wait
-        # the reviewer this card was handed to at dispatch (its card.dispatched), else the plan's
-        want = ix.lane_reviewer.get(card) or reviewer
+        # the reviewer this card's role hands its work to: the one its send froze (its card.dispatched),
+        # else chosen for it now the way dispatch chose it (`lane_reviewer_for`)
+        want = ix.lane_reviewer.get(card) or lane_reviewer_for(rel, plan, n.id)
         _lane_answered_changes(rel, n, card, evs, ix, board, reviewer)   # journal which reviewer asked for changes (once per event)
         if st == "review" and want and (k.get("assignee") or "").strip() != want:
             actions.append(_lane_reassign(rel, n, card, board, want, (k.get("assignee") or "").strip()))
@@ -1527,12 +1592,19 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
     runs = ov.card_runs(board, card) if board else []
     done_run = next((r for r in reversed(runs) if r["outcome"] == "completed"), {})
     who = (done_run.get("profile") or k.get("assignee") or "").strip()
-    builder = (life[-2].get("implementer") or plan.meta.get("assignee") or "").strip()
-    # the reviewer this card was handed to at dispatch (the light profile for T0 work, else the plan's);
-    # a card made before its dispatch journaled a reviewer is judged by the plan's
-    expected = ix.lane_reviewer.get(card) or reviewer
+    # The profile that built this card is the one carrying the role its send froze (`card_role`): a designer
+    # card approved by designer's profile is a self-review even when the hand-off named no implementer and
+    # the plan's own `assignee:` is the builder. The plan's assignee is only the last fallback.
+    frozen = card_role(rel, card)
+    built_by = (life[-2].get("implementer") or "").strip()
+    builder = built_by or role_carrier(frozen) or (plan.meta.get("assignee") or "").strip()
+    # The reviewer this card's role hands its work to: one reviewer reviews every role, the plan's quick
+    # reviewer for a T0 hand-off. The reviewer the card's send froze wins (`Index.lane_reviewer`); a card
+    # whose entry named none is judged by the reviewer chosen for it now, the way dispatch chose it.
+    expected = ix.lane_reviewer.get(card) or lane_reviewer_for(rel, plan, n.id)
     if who and who == builder:
-        return raise_("self_review", f"{who} approved its own work; the reviewer ({expected}) has not looked at it")
+        return raise_("self_review", f"{who} approved its own work (role '{frozen.name}'); "
+                                     f"the reviewer ({expected}) has not looked at it")
     if expected and who and who != expected:
         return raise_("wrong_reviewer", f"approved by {who}, not this task's reviewer ({expected})")
     if eid not in ix.review_answered.get(card, ()):
@@ -3403,7 +3475,12 @@ def _rework(rel: str, nid: str, lines: list[str], reason_by: str, note: str = ""
     prev = ix.builder_of.get(old) or {}
     frozen = card_role(rel, old)   # the role this task was sent on, as it was then: a rework continues it
     board = (plan.meta.get("board") or prev.get("board") or "").strip()
-    assignee = (prev.get("profile") or plan.meta.get("assignee") or _plan_default("roles.builder", "builder") or "builder").strip()
+    # The rework goes back to the ROLE's profile (`card_role`: the snapshot the card's send froze), not to the
+    # plan's builder. A task sent on 'designer' is fixed by designer's profile, whatever the plan's `assignee:`
+    # says and whatever the owner has done to the designer row since. The profile the card was handed to, and
+    # the plan's assignee, are only fallbacks for a card whose role cannot be read.
+    assignee = (role_carrier(frozen) or prev.get("profile") or plan.meta.get("assignee")
+                or _plan_default("roles.builder", "builder") or "builder").strip()
     rnd = ix.reworks.get(nid, 0) + 2   # round 1 is the first build
     problems = registry.check(assignee, board, skills=svc.skills_for(plan, nid) or None)
     if problems:
@@ -3566,7 +3643,8 @@ def stop_question(board: str, card: str) -> dict | None:
 
 def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
     """Owner Send back on a `flow: lane` plan: the note goes onto the task's SAME card as a comment and the card goes
-    back to its builder. No new card, no lead card, no rework.
+    back to the profile that carries its ROLE (`card_role`: the snapshot its send froze), not to the plan's builder.
+    No new card, no lead card, no rework.
 
     By the card's Kanban status: `review` -> `reopen-review --reason` (the out-of-run verb; `request-changes` only
     works inside a reviewer's run) which comments and returns it to the implementer; `blocked` (the round cap, or a
@@ -3576,7 +3654,12 @@ def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
     says `needs_promote: true` with the gap named; `triage` without a stop question (a human put it there) and
     `done` are refused; `ready` / `running` / `scheduled` -> the note as a comment only (the builder has the card, or
     will); a card held before it was sent is refused. Journals `factory.sent_back` (+ the usual `owner.action`
-    changes) once a verb has worked; the round cap counts from the rounds recorded there."""
+    changes) once a verb has worked; the round cap counts from the rounds recorded there.
+
+    The card is then assigned to that role's profile when it is not already there: Kanban's `reopen-review` restores
+    the implementer the hand-off named and a card whose hand-off named none keeps whoever holds it (the reviewer),
+    so a task sent on 'designer' would come back to the wrong profile. A running card keeps its worker (`assign`
+    refuses one, and it has the card already)."""
     card = plan.nodes[nid].f("card")
     board = (plan.meta.get("board") or "").strip()
 
@@ -3629,10 +3712,24 @@ def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
         errs = [] if ok else [err]
     if not ok and (st != "blocked" or (ov.kanban_lookup([card]).get(card) or {}).get("status") == "blocked"):
         return out("send back failed", False, *errs, from_status=st)       # nothing changed on the card: nothing to journal
+    # The card goes back to the profile that carries its ROLE (`card_role`), not to the plan's builder: Kanban's
+    # `reopen-review` restores the implementer the hand-off named, and a card whose hand-off named none keeps
+    # whoever holds it now (the reviewer). A task sent on 'designer' is picked up again by designer's profile.
+    to = card_role_profile(rel, card)
+    after = ov.kanban_lookup([card]).get(card) or {}
+    who = str(after.get("assignee") or "").strip()
+    if to and who != to and (after.get("status") or "") != "running":
+        a_ok, a_err = _kanban(board, "assign", card, to)
+        if a_ok:
+            journal.emit("factory.reassigned", rel, "factory", nid, card=card, from_profile=who, to=to,
+                         reason="the owner sent it back")
+        else:                       # the note is on the card and it moved: say where it really is, not where it should be
+            errs = errs + [f"the card is back with {who or 'nobody'}, not {to}: {a_err}"]
     rounds = sum(1 for e in evs if e["kind"] == "changes_requested")
     journal.owner_action(rel, nid, "changes", actor="web", reason=note[:500], card=card)
-    journal.emit("factory.sent_back", rel, "web", nid, card=card, note=note[:500], from_status=st, rounds=rounds, did=did)
-    return out(did, ok, *errs, from_status=st)
+    journal.emit("factory.sent_back", rel, "web", nid, card=card, note=note[:500], from_status=st, rounds=rounds,
+                 did=did, to=to or None)
+    return out(did, ok, *errs, from_status=st, to=to or None)
 
 
 def send_back(path: str, nid: str, reason: str) -> dict:
