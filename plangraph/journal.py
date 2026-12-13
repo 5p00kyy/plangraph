@@ -12,7 +12,10 @@ Kinds written today:
                     each with its section, before/after lines and a little context), so
                     `{"op": "undo", "rev": id}` can put the text back. `undoes` names the
                     revision an undo reverted. Older entries have no `rev`/`files`.
-- `card.dispatched` a Kanban card was created for a node (dispatch.dispatch)
+- `card.dispatched` a Kanban card was created for a node (dispatch.dispatch). `task_role` is the
+                    name of the role the card was sent on and `role_snapshot` that role as it was then
+                    (roles.to_dict); a card sent by an older version has neither (factory.card_role
+                    falls back to the builder). The entry's own `role` still means the run kind.
 - `run.finished`    a worker run ended (one per ended run; `record_finished_runs` journals the
                     card's full run history, with role, tokens_in/out, cache_reads, tool_calls,
                     cost_usd and model — usage copied from the run's session row)
@@ -38,9 +41,11 @@ import os
 import threading
 import time
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 from . import paths
+from . import roles
 from .model import sha, slugify
 
 
@@ -251,12 +256,59 @@ def emit(kind: str, plan: str, actor: str = "", node: str | None = None, **field
         return None
 
 
+def _sent_role(plan: str, node: str, profile: str, run_kind: str | None = "") -> roles.Role | None:
+    """The Role a card for `node` is going out on, read from the plan and Settings as they are right now.
+
+    The send picked this card's assignee from those same two places (`dispatch.card_profile` -> `roles.role_for`),
+    so the journal records the role the card really went out on. None when that would be a guess: a review card
+    (`run_kind` is the entry's `role` key, 'review' -- the reviewer's own run, not a build role), no plan or no
+    such node, a carrier that is not a Hermes profile, or a role whose carrier profile is not the `profile` this
+    card is handed to. The reader then falls back to the builder (`factory.card_role`).
+
+    Builder work is the one case where the card's profile is not the row's carrier: `dispatch.card_profile` hands
+    a builder card to the caller's own `assignee` (the plan's `assignee:` frontmatter, the board's assignee),
+    which the builder row's carrier does not always name. The snapshot freezes the builder with its carrier set
+    to the `profile` the card really went to, so editing the row later cannot re-route work already in flight.
+    """
+    if str(run_kind or "").strip() == "review":
+        return None
+    try:
+        from . import service      # lazily: service imports this module
+        p = service.load_plan(service.VAULT, plan)
+        n = p.nodes.get(node)
+        if n is None:
+            return None
+        role, _ = roles.role_for(p.meta, n)
+        sent_to = str(profile or "").strip()
+        if getattr(role, "name", "") == roles.BUILDER:
+            return replace(role, carrier={**role.carrier, "profile": sent_to}) if sent_to else role
+        return role if roles.carrier_profile(role) == sent_to else None
+    except Exception:  # noqa: BLE001  no plan, an unreadable store, a foreign carrier: no snapshot, never a raise
+        return None
+
+
 def card_dispatched(plan: str, node: str, card: str, *, pack_hash: str = "", graph_rev: str | None = None,
                     head: str | None = None, profile: str = "", model: str = "", baseline: dict | None = None,
-                    actor: str = "dispatch", **extra) -> dict | None:
-    """A Kanban card was created for `node`. `pack_hash` identifies the exact brief handed over."""
+                    sent_role: roles.Role | None = None, actor: str = "dispatch", **extra) -> dict | None:
+    """A Kanban card was created for `node`. `pack_hash` identifies the exact brief handed over.
+
+    The entry snapshots the role the card was sent on, so editing or removing a role never re-routes a card
+    that is already running: `task_role` (the role's name -- the ledger groups by it, and the entry's own
+    `role` key keeps meaning the run kind) and `role_snapshot` (`roles.to_dict` of the Role). A caller that
+    holds the Role passes it as `sent_role`; otherwise the role is resolved from the plan and Settings as
+    they are at this moment (see `_sent_role`). Neither field is written for a card that is not a role's
+    build -- a review card (`extra['role']` 'review') among them: the reader then falls back to the builder
+    (`factory.card_role`).
+    """
+    snap = sent_role if sent_role is not None else _sent_role(plan, node, profile, extra.get("role"))
+    fields: dict = {}
+    if snap is not None:
+        try:
+            fields = {"task_role": snap.name, "role_snapshot": roles.to_dict(snap)}
+        except Exception:  # noqa: BLE001  a role this release cannot read: no snapshot, never a raise
+            fields = {}
     return emit("card.dispatched", plan, actor, node, card=card, pack_hash=pack_hash, graph_rev=graph_rev,
-                head=head, profile=profile, model=model, baseline=baseline, **extra)
+                head=head, profile=profile, model=model, baseline=baseline, **fields, **extra)
 
 
 def run_finished(plan: str, node: str, card: str, outcome: str | None, started_at: float | None,

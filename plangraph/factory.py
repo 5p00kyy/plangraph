@@ -125,10 +125,12 @@ import sqlite3
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
 from . import journal, overlays as ov
+from . import roles
 from .model import slugify
 from . import service as svc
 
@@ -520,6 +522,42 @@ class Index:
         e = self.verify.get(card)
         return (e.get("report") if isinstance(e.get("report"), dict) else
                 {"ok": e.get("ok"), "summary": e.get("summary")}) if e else None
+
+
+def card_role(rel: str, card: str) -> roles.Role:
+    """The role a card was sent on, as it was at send time. Never the live rows.
+
+    The newest `card.dispatched` entry for `card` carries the snapshot its send wrote (`role_snapshot`,
+    `roles.to_dict` of the Role, next to `task_role`). Reading that snapshot is the point: editing a role's
+    profile in Settings > Roles, or removing the role, must never re-route work already in flight.
+
+    A card with no snapshot -- one sent by an older version -- is builder work: the builder row of
+    Settings > Roles, carried by the profile the entry recorded the card was handed to (that profile is the
+    plan's own `assignee:`, which the builder row's carrier does not always name). With no entry at all, or
+    a broken store, it is still the builder.
+    """
+    from . import settings      # lazily: settings imports roles
+    entry, snap = None, None
+    for e in journal.read_entries(rel, kinds=["card.dispatched"]):
+        if e.get("card") == card:
+            entry, snap = e, e.get("role_snapshot")      # the newest entry for this card wins
+    if isinstance(snap, dict):
+        try:
+            return roles.from_dict(snap)
+        except (KeyError, TypeError):
+            pass                     # a snapshot this release cannot read: the builder, as below
+    builder = settings.get_role(roles.BUILDER)
+    if builder is None:              # an empty or unreadable store still answers with the builder
+        builder = roles.Role(name=roles.BUILDER, purpose=settings.BUILDER_PURPOSE,
+                             carrier={"kind": "hermes", "profile": settings.role(roles.BUILDER)})
+    sent_to = str((entry or {}).get("profile") or "").strip()
+    try:
+        carried = roles.carrier_profile(builder)
+    except ValueError:               # a builder row carried by something that is not a Hermes profile
+        carried = ""
+    if sent_to and carried != sent_to:
+        builder = replace(builder, carrier={**builder.carrier, "profile": sent_to})
+    return builder
 
 
 def _policy():
@@ -3214,6 +3252,7 @@ def _rework(rel: str, nid: str, lines: list[str], reason_by: str, note: str = ""
     old = n.f("card")
     ix = Index(rel)
     prev = ix.builder_of.get(old) or {}
+    frozen = card_role(rel, old)   # the role this task was sent on, as it was then: a rework continues it
     board = (plan.meta.get("board") or prev.get("board") or "").strip()
     assignee = (prev.get("profile") or plan.meta.get("assignee") or _plan_default("roles.builder", "builder") or "builder").strip()
     rnd = ix.reworks.get(nid, 0) + 2   # round 1 is the first build
@@ -3253,7 +3292,7 @@ def _rework(rel: str, nid: str, lines: list[str], reason_by: str, note: str = ""
     head, grev = dispatch._repo_state(rel)
     journal.card_dispatched(rel, nid, tid, pack_hash=hashlib.sha256(brief.encode()).hexdigest()[:16], graph_rev=grev,
                             head=head, profile=assignee, board=board, baseline=dispatch._baseline(brief), round=rnd,
-                            parents=[], held=False, skills=skills)
+                            parents=[], held=False, skills=skills, sent_role=frozen)
     svc.apply(rel, [{"op": "set", "node": nid, "field": "card", "value": tid}], actor="factory")
     journal.emit("factory.rework", rel, "factory", nid, old_card=old, card=tid, reason_by=reason_by, round=rnd,
                  fixes=[x[:300] for x in lines[:40]], **journal_extra)
