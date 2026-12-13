@@ -1410,6 +1410,22 @@ def _node_done_now(rel: str, nid: str) -> bool:
     return bool(node is not None and node.status == "done")
 
 
+def _handoff_summary(runs: list[dict], ev: dict | None) -> str:
+    """The builder's full hand-off summary for a `review_requested` event.
+
+    The event payload carries only the lead paragraph; the whole text - and the `COMMIT:` block sits at its
+    end - lives on the run the event names (`task_runs.summary`). Read it by `run_id`, else the newest run
+    that handed the card over. `runs` is `ov.card_runs(board, card)` (each has `id`, `outcome`, `summary`)."""
+    if ev:
+        rid = ev.get("run_id")
+        if rid is not None:
+            hit = next((r for r in runs if r.get("id") == rid), None)
+            if hit and (hit.get("summary") or "").strip():
+                return hit["summary"]
+    newest = next((r for r in reversed(runs) if r.get("outcome") == "review_requested"), None)
+    return (newest or {}).get("summary") or ""
+
+
 def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str, board: str, reviewer: str) -> list[dict]:
     from . import policy, risk
     card = n.f("card")
@@ -1520,14 +1536,23 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
         actions.append({"node": n.id, "did": "decided", "card": card, "tier": d["tier"], "action": d["action"],
                         "would": d["would"]})
     if mode == "auto" and d["action"] in ("land", "digest"):   # 3. merge, then status
-        actions.append(_lane_land(rel, n, card, d, rep, eid, wt))
+        # The builder wrote the commit message in its own hand-off summary (a `COMMIT:` block at the end).
+        # The `review_requested` event payload carries only the lead paragraph, so the whole hand-off is read
+        # from the run that event names (`_handoff_summary`); the event payload and `card_text` (the task_runs
+        # reader the factory already uses) are later fallbacks for a board that stored no run summary.
+        msg = (svc.commit_message_from(_handoff_summary(runs, life[-2]))
+               or svc.commit_message_from(life[-2].get("summary") or "")
+               or svc.commit_message_from(card_text(card)))
+        actions.append(_lane_land(rel, n, card, d, rep, eid, wt, msg))
     return actions
 
 
-def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str) -> dict:
+def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str,
+               message: tuple[str, str] | None = None) -> dict:
     """Commit the node's files in the card worktree and merge them onto the base branch (service.commit_owned),
-    and only then write `status:: done`. A failure at either step is journaled against the exact worktree state
-    and not retried until that state changes."""
+    and only then write `status:: done`. `message` is the builder's own (subject, body) for the commit, when it
+    wrote one. A failure at either step is journaled against the exact worktree state and not retried until that
+    state changes."""
     def fail(msg: str, **more) -> dict:
         keep = 3000 if more.get("ci") else 300      # a CI failure's excerpt is the point: keep enough to act on
         journal.emit("factory.land_failed", rel, "factory", n.id, card=card, event=eid,
@@ -1542,9 +1567,9 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str) ->
     if out["ended"] or out["left"]:
         _journal_leftover(rel, n.id, card, eid, out)
     if prland.land_mode(plan.meta) == "pr":
-        return _lane_open_pr(rel, plan, n, card, d, rep, eid, wt, fail)
+        return _lane_open_pr(rel, plan, n, card, d, rep, eid, wt, fail, message)
     # the runner's own dirty generated output in the landing checkout is committed, then the landing tried once more
-    commit = _commit_owned_retry(rel, n.id, card)
+    commit = _commit_owned_retry(rel, n.id, card, message=message)
     if isinstance(commit, dict) and commit.get("ci"):
         return _ci_refused(rel, n, card, commit, fail)
     if isinstance(commit, dict):
@@ -1562,25 +1587,26 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str) ->
     return {"node": n.id, "did": "landed", "card": card, "commit": sha, "tier": d["tier"], "why": why}
 
 
-def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt: str, fail) -> dict:
+def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt: str, fail,
+                  message: tuple[str, str] | None = None) -> dict:
     """`land: pr`: commit the node's files in its card worktree, push the branch and open a pull request into the
-    base branch. The task is not done yet: `_lane_pr` follows the pull request on later ticks and lands it once
-    GitHub has merged it. A failure is journaled against the committed state, so it is not retried in a loop."""
+    base branch. The pull request carries the builder's own words: the same subject as the commit and the same
+    body (`message`), the task title alone when the builder wrote none. The task is not done yet: `_lane_pr`
+    follows the pull request on later ticks and lands it once GitHub has merged it. A failure is journaled
+    against the committed state, so it is not retried in a loop."""
     from . import prland
     repo, base = svc._repo(plan), svc._plan_base(plan)
     if not repo or not base or not wt:
         return fail("land: pr needs repo: and workspace: worktrees:<base> in the plan")
     try:
-        commit = svc.commit_owned(rel, n.id, land=False)
+        commit = svc.commit_owned(rel, n.id, land=False, message=message)
     except Exception as e:  # noqa: BLE001
         return fail(f"{type(e).__name__}: {e}")
     if isinstance(commit, dict):
         return fail(commit.get("error") or "the commit failed")
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(rel).stem).strip("-.") or "plan"
-    body = ((str(rep.get("summary") or "").strip() + "\n\n") if rep.get("summary") else "") + \
-        f"Opened by the plangraph factory after review ({d.get('tier') or '?'}, {safe_word(d)}).\n\nplangraph: {stem} node {n.id}"
+    subject, body = message if message else (n.title, "")
     try:
-        r = prland.open_pr(repo, wt, base, n.title, body)
+        r = prland.open_pr(repo, wt, base, subject, body)
     except (OSError, subprocess.SubprocessError) as e:
         r = {"error": f"{type(e).__name__}: {e}"}
     if r.get("error"):
@@ -3008,13 +3034,14 @@ def _commit_own_dirt(rel: str, nid: str, card: str) -> str | None:
     return sha or None
 
 
-def _commit_owned_retry(rel: str, nid: str, card: str, ci_gate: bool = True):
+def _commit_owned_retry(rel: str, nid: str, card: str, ci_gate: bool = True,
+                        message: tuple[str, str] | None = None):
     """`svc.commit_owned`, and when the landing failed only because the checkout it merges into has the runner's
     own generated output dirty, commit that output there (`_commit_own_dirt`) and land once more. Exactly one
-    retry: a second failure is returned as it comes. Same return as `svc.commit_owned` (a sha, None, or a dict
-    with `error` / `ci`)."""
+    retry: a second failure is returned as it comes. `message` is the builder's own (subject, body), when it
+    wrote one. Same return as `svc.commit_owned` (a sha, None, or a dict with `error` / `ci`)."""
     try:
-        commit = svc.commit_owned(rel, nid, ci_gate=ci_gate)
+        commit = svc.commit_owned(rel, nid, ci_gate=ci_gate, message=message)
     except Exception as e:  # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}"}
     if not isinstance(commit, dict) or commit.get("ci") or not _dirt_blocked(str(commit.get("error") or "")):
@@ -3022,7 +3049,7 @@ def _commit_owned_retry(rel: str, nid: str, card: str, ci_gate: bool = True):
     if _commit_own_dirt(rel, nid, card) is None:
         return commit
     try:
-        return svc.commit_owned(rel, nid, ci_gate=ci_gate)
+        return svc.commit_owned(rel, nid, ci_gate=ci_gate, message=message)
     except Exception as e:  # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}"}
 

@@ -21,6 +21,26 @@ MAX_SKILLS = 3
 LOOK_SKILL = "plangraph-look"
 
 
+# `commits.trailer` (Settings > factory): may a commit carry the plan reference? Registered here, at import,
+# the way api.py registers `updates.check` and notify.py registers `notify.target`: settings.SCHEMA grows by
+# one bool, so the Settings screen, POST /api/settings and settings.get learn the key the same way they learn
+# every other one.
+def _register_commits_trailer() -> None:
+    if "commits.trailer" in _settings.BY_KEY:
+        return
+    s = _settings.Setting(
+        key="commits.trailer", section="factory", label="Add a plan reference to commits",
+        help="On: every commit the factory makes ends with `plangraph: <plan> node <id>`, so git history says "
+             "which plan task a commit came from. Off: commits read like your own.",
+        type="bool", default=False, order=2)
+    _settings.SCHEMA = _settings.SCHEMA + (s,)
+    _settings.BY_KEY[s.key] = s
+    _settings.SECTIONS.setdefault("factory", "Where the factory tells you a task is stuck.")
+
+
+_register_commits_trailer()
+
+
 def _meta_list(value: str) -> list[str]:
     """A frontmatter list: `[a, b]` or a plain comma string -> [a, b]."""
     v = (value or "").strip()
@@ -1143,14 +1163,97 @@ def _finish_card_branch(repo: str, wt: str, b: str, base: str | None = None) -> 
         _git_out(repo, "branch", "-D", b)
 
 
-def _commit_message(title: str, rel: str, nid: str) -> str:
-    """A card's commit message: title, then `plangraph: <plan file name without folder or extension> node <id>`.
-    Never the plan's path: it lives in the owner's vault and commits may be published."""
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(rel).stem).strip("-.") or "plan"
-    return f"{title}\n\nplangraph: {stem} node {nid}"
+# ---- the commit message --------------------------------------------------------------------------------------
+# A factory commit reads like the owner's own: the builder writes the subject and the body in a `COMMIT:` block
+# at the end of its hand-off summary, and plangraph cleans it - no product name, no tier code, no
+# generated-by line. The plan reference is a setting (`commits.trailer`), off by default.
+COMMIT_SUBJECT_MAX = 72
+_COMMIT_MARK = re.compile(r"^COMMIT[*_`]*\s*:\s*[*_`]*\s*(?P<subject>.*)$")
+_COMMIT_LEAD = re.compile(r"^[\s>*#_`-]+")
+_COMMIT_BRAND = re.compile(r"plangraph|factory|\bT[0-3]\b", re.I)
+_COMMIT_GENERATED = re.compile(r"^(co-authored-by|generated)\b", re.I)
 
 
-def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True):
+def _commit_mark(line: str) -> str | None:
+    """The subject written on this `COMMIT:` line, or None when the line is not a marker at all. A bare
+    `COMMIT:` line (the subject is on the next line) gives "". Dressing is tolerated, so a quoted
+    (`> COMMIT:`) or bolded (`**COMMIT:**`) line is a marker too. The marker is upper-case, so a later
+    prose line like `Commit: none, per the rules` is not a block and cannot win as the last one."""
+    m = _COMMIT_MARK.match(_COMMIT_LEAD.sub("", line).strip())
+    return m.group("subject").strip() if m else None
+
+
+def _commit_body_line(line: str) -> bool:
+    """Is this body line worth keeping? Drops the tool's own words: the product name, a tier code, `factory`,
+    and a `Co-authored-by:` / `Generated ...` line (what a tool adds; the owner's own commits carry none)."""
+    t = line.strip()
+    return not (_COMMIT_BRAND.search(t) or _COMMIT_GENERATED.match(t))
+
+
+def commit_message_from(summary: str) -> tuple[str, str] | None:
+    """(subject, body) from the LAST `COMMIT:` block of a builder's hand-off summary, or None when there is no
+    block or its subject is empty. A block is a `COMMIT:` line (with the subject on it or on the next line), a
+    blank line and a body.
+
+    The subject is one line, cut to `COMMIT_SUBJECT_MAX` characters at a word, without a trailing full stop.
+    Body lines that mention plangraph, a tier code (T0-T3) or `factory`, or that start with `Co-authored-by`
+    or `Generated`, are dropped (the body a tool would write about itself, not what the change does)."""
+    lines = (summary or "").splitlines()
+    marks = [(i, s) for i, l in enumerate(lines) if (s := _commit_mark(l)) is not None]
+    if not marks:
+        return None
+    i, inline = marks[-1]
+    rest = lines[i + 1:]
+    if inline:                         # the subject was written on the `COMMIT:` line itself
+        subject, body_lines = inline, rest
+    else:                              # a bare `COMMIT:` line: the subject is the next line that has text
+        j = next((k for k, l in enumerate(rest) if l.strip()), len(rest))
+        subject, body_lines = (rest[j] if j < len(rest) else ""), rest[j + 1:]
+    subject = " ".join(subject.split()).rstrip(".").strip()
+    if not subject:
+        return None
+    if len(subject) > COMMIT_SUBJECT_MAX:
+        cut = subject[:COMMIT_SUBJECT_MAX]
+        sp = cut.rfind(" ")
+        subject = (cut[:sp] if sp > 0 else cut).rstrip(" .")
+    body: list[str] = []
+    for line in body_lines:
+        line = line.rstrip()
+        if not line.strip():
+            if body and body[-1].strip():
+                body.append(line)          # keep the paragraph break the builder wrote
+            continue
+        if _commit_body_line(line):
+            body.append(line)
+    while body and not body[-1].strip():
+        body.pop()
+    return subject, "\n".join(body)
+
+
+def _trailer_wanted() -> bool:
+    """Does the owner want the plan reference on commits (`commits.trailer`, Settings > factory)? Off by
+    default: a commit the factory makes reads like one the owner made."""
+    try:
+        return bool(_settings.get("commits.trailer"))
+    except KeyError:                       # a process that registered no schema entry still commits
+        return False
+
+
+def _commit_message(title: str, rel: str, nid: str, message: tuple[str, str] | None = None) -> str:
+    """A card's commit message: the builder's own subject and body when it wrote one (`message`, see
+    `commit_message_from`), else the task title alone. The plan reference
+    `plangraph: <plan file name without folder or extension> node <id>` is appended only when the owner asks
+    for it (Settings > factory, `commits.trailer`) - never the plan's path: it lives in the owner's vault and
+    commits may be published."""
+    subject, body = message if message else (title, "")
+    msg = f"{subject}\n\n{body}" if body else subject
+    if _trailer_wanted():
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(rel).stem).strip("-.") or "plan"
+        msg += f"\n\nplangraph: {stem} node {nid}"
+    return msg
+
+
+def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True, message: tuple[str, str] | None = None):
     """When the plan opts in (`commit_on_accept: true`), commit just the files this node owns.
     With `workspace: worktrees:<base>` the commit happens in the card's own worktree and its
     branch is then landed onto the base branch, wherever that branch lives: in the worktree
@@ -1159,6 +1262,9 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True):
     branch the repo: checkout has out. On conflict the worktree is kept and {'error': ...} is
     returned. In every mode the worktree is cleaned up once its work is landed. Returns the
     short sha, None (nothing to commit / not opted in) or {"error": ...}.
+
+    `message` is the (subject, body) the builder wrote for this task (see `commit_message_from`); without
+    one the commit subject is the task title alone. The plan reference trailer is a setting (`commits.trailer`).
 
     `ci_gate=True` (the factory's landing, not an owner's hand accept) refuses the merge while the plan's
     `ci_check:` is red on the card merged onto the current integration branch (see `_land_card_branch`).
@@ -1180,7 +1286,7 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True):
     # The files are the ones verify checked: `code::` a leaf inherits from its parent is owned too.
     host = ov.repo_host(plan.meta)
     if host:   # the checkout lives on another machine: commit there, over ssh
-        return _commit_owned_remote(host, repo, plan, n, rel, nid)
+        return _commit_owned_remote(host, repo, plan, n, rel, nid, message)
     owned, where = owned_and_checkout(plan, nid)
     where = where or repo
     files = [f for f in owned if f and (Path(where) / f).exists()]
@@ -1199,7 +1305,7 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True):
         # nothing NEW to commit: the builder may already have committed the work on the card branch,
         # so it is still merged (it used to be thrown away with the worktree, or left unmerged)
         return landing()
-    r = run("commit", "-m", _commit_message(n.title, rel, nid), "--", *files)
+    r = run("commit", "-m", _commit_message(n.title, rel, nid, message), "--", *files)
     if r.returncode != 0:
         return {"error": (r.stderr or r.stdout).strip()[-300:]}  # worktree kept: the work is still there
     sha = run("rev-parse", "--short", "HEAD").stdout.strip()
@@ -1210,7 +1316,7 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True):
     return sha
 
 
-def _commit_owned_remote(host: str, repo: str, plan, n, rel: str, nid: str):
+def _commit_owned_remote(host: str, repo: str, plan, n, rel: str, nid: str, message: tuple[str, str] | None = None):
     """commit_owned for a `repo_host:` plan: the files this node owns are committed in the checkout on that host
    . Only owned files are staged, so other tasks' work in the shared checkout is
     left alone. Returns the short sha, None (nothing to commit) or {"error": ...}."""
@@ -1221,7 +1327,7 @@ def _commit_owned_remote(host: str, repo: str, plan, n, rel: str, nid: str):
     if not files:
         return None
     q = " ".join(shlex.quote(f) for f in files)
-    msg = shlex.quote(_commit_message(n.title, rel, nid))
+    msg = shlex.quote(_commit_message(n.title, rel, nid, message))
     script = (f"cd {shlex.quote(repo)} && "
               f"for f in {q}; do if [ -e \"$f\" ] || git ls-files --error-unmatch -- \"$f\" >/dev/null 2>&1; then git add -A -- \"$f\"; fi; done && "
               f"if git diff --cached --quiet -- {q}; then echo NOTHING; "
