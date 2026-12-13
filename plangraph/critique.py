@@ -144,8 +144,9 @@ def _check_lines(plan) -> str:
 
 
 def build_prompt(plan, path: str, kind: str = "", in_memory: bool = False) -> str:
-    """The whole critique prompt: the plan's text, its survey pack, the check output and the instruction.
-    `in_memory` means `plan` is a draft the vault does not hold yet: its check output is computed from it."""
+    """The whole critique prompt: the plan's text, its survey pack, the check output, the roles a task can
+    be built by, and the instruction. `in_memory` means `plan` is a draft the vault does not hold yet: its
+    check output is computed from it."""
     text = "\n\n".join(t for _, t in sorted(plan.files.items()))
     return "\n\n".join(
         [
@@ -155,6 +156,10 @@ def build_prompt(plan, path: str, kind: str = "", in_memory: bool = False) -> st
             + survey.pack(plan, budget=PACK_BUDGET),
             f"CHECK OUTPUT (what `plangraph check` says about the plan right now):\n"
             + (_check_lines(plan) if in_memory else _check_output(path)),
+            # the live roles, read through settings.all_roles(): the instruction tells the critic to draw a
+            # task's `role` only from the names listed, so the list has to be in the prompt (the same block
+            # the drafting prompt and the spec writer carry).
+            suggest.roles_block(),
             INSTRUCTION + (HUMAN_NOTE.format(kind=kind) if kind in ("project", "research") else ""),
         ],
     )
