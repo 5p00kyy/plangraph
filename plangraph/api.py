@@ -62,6 +62,46 @@ GET reads and the SSE stream stay open.
 """
 from __future__ import annotations
 
+# The clean-environment guard must run before the third-party imports below. `plangraph-serve`
+# (this module's main) pulls fastapi -> pydantic -> pydantic_core in at module import time, so a
+# leaked PYTHONPATH (a worker shell's, another virtualenv's) would kill the entry point on import,
+# before main() could act. cli imports only the standard library at module level, so importing it
+# this early is safe; the guard re-execs once onto a clean environment
+# (PLANGRAPH_KEEP_PYTHONPATH opts out, the marker stops a second re-exec).
+import sys
+
+from . import cli as _cli
+
+
+def _clean_env_reexec() -> None:
+    """cli._clean_env_reexec, replaying this module's own name under `python -m`.
+
+    cli._entry_argv only knows cli's own `-m` case — it tests `__name__ == "__main__"` in cli's
+    globals — so under `python -m plangraph.api` it falls back to replaying sys.argv[0], this
+    file's path, as a plain script, and the package's relative imports then fail ("attempted
+    relative import with no known parent package", exit 1). Running the module by name is what -m
+    means, so that one argv is built here; every other rule — the PLANGRAPH_KEEP_PYTHONPATH
+    opt-out, the marker, the site-packages guard — stays cli's, and the console-script entry point
+    (argv[0] is the script) is cli's case unchanged.
+    """
+    if __name__ != "__main__":
+        _cli._clean_env_reexec()
+        return
+    replay = _cli._entry_argv
+    module: str = getattr(__spec__, "name", None) or "plangraph.api"
+
+    def _replay_argv() -> list[str]:
+        return [sys.executable, "-m", module, *sys.argv[1:]]
+
+    _cli._entry_argv = _replay_argv  # ty: ignore[invalid-assignment]
+    try:
+        _cli._clean_env_reexec()
+    finally:
+        _cli._entry_argv = replay
+
+
+_clean_env_reexec()
+
 import asyncio
 import hmac
 import json
