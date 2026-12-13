@@ -77,6 +77,12 @@ SCHEMA: tuple[Setting, ...] = (
     _s("host", "general", "Listen address", "127.0.0.1 keeps the app on this machine. Anything else needs an access token "
        "(PLANGRAPH_TOKEN, kept out of this file).", "str", "127.0.0.1", "PLANGRAPH_HOST", restart=True, order=3),
     _s("port", "general", "Port", "The port the app answers on.", "int", 8470, "PLANGRAPH_PORT", min=1, max=65535, restart=True, order=4),
+    _s("updates.check", "general", "Check for updates", "On: the app asks GitHub once a day whether a newer plangraph is out, "
+       "and the home screen says so, quietly, when one is. Off: nothing leaves the machine unless you run "
+       "`plangraph update --check` yourself.", "bool", False, order=5),
+    _s("notify.target", "general", "Where the factory messages you", "Where the factory tells you a task is stuck: a channel "
+       "like `telegram` or `discord:#ops`, or `off` to send nothing at all. Empty uses the home channel. A plan's own "
+       "`notify:` line wins.", "str", "", order=6),
     # ---- roles ----------------------------------------------------------------------------------------------
     _s("roles.builder", "roles", "Builder", "Writes the code for each task.", "str", "builder", order=1),
     _s("roles.reviewer", "roles", "Reviewer", "Checks finished work before it lands. Best on a different model from the builder.",
