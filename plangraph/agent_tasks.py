@@ -8,6 +8,8 @@ through `service.apply` (the owner ticks it done). The model is told to change n
                       else the Hermes default profile (no `-p`).
 - who `researcher` -> `researcher_profile:` frontmatter, else `builder` (the cold local worker).
 - `you` and `builder` tasks, and done/dropped ones, are refused before anything runs.
+- `profile_for(plan, who, node)` gives a builder task the profile of the role its `role::` names (Settings >
+  Roles); the plan's own `builder:` frontmatter wins over it, as it does today.
 - A failed run (hermes missing, timeout, empty reply, unwritable note) leaves the node untouched and journals
   `task.run.failed`. Journal: `task.run.started`, `task.run.finished`, `task.run.failed`.
 - The note goes where the node's `accept:: file: X exists` line says (under the plan's folder), else
@@ -27,6 +29,7 @@ from typing import Callable
 
 from . import journal
 from . import registry
+from . import roles as _roles
 from . import service as svc
 from .model import Node, Plan, load_plan, resolve_need
 
@@ -61,8 +64,16 @@ def effective_who(plan, node) -> str:
     return "you"
 
 
-def profile_for(plan, who: str) -> str:
-    """The Hermes profile to ask. "" means the Hermes default profile (no `-p`)."""
+def profile_for(plan, who: str, node=None) -> str:
+    """The Hermes profile to ask. "" means the Hermes default profile (no `-p`).
+
+    A builder task is built by the role its `role::` names: the profile is that role's carrier profile
+    (Settings > Roles), and the plan's own `builder:` frontmatter still has the last word over the builder
+    row (roles.role_for). Callers that hand no node have no role to read, so the builder keeps the profile
+    the other callers use.
+    """
+    if who == "builder" and node is not None:
+        return _roles.carrier_profile(_roles.role_for(plan.meta, node)[0])
     if who == "researcher":
         return str(plan.meta.get("researcher_profile") or "").strip() or RESEARCHER_DEFAULT
     return str(plan.meta.get("agent_profile") or "").strip() or os.environ.get("PLANGRAPH_AGENT_PROFILE", "").strip()
