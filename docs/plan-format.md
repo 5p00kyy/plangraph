@@ -39,7 +39,7 @@ When a task stops for you — held, a failed landing check, a pull request close
 | absent, or blank | Uses the `notify.target` setting; if that is blank too, the home channel. |
 | `notify: off` (also `none` or `false`, any case, or a real YAML `false`) | Sends nothing. The skip is written to the journal once per stuck task (`factory.notify_skipped`), so two checks over the same stuck task leave one line. |
 
-`notify.target` (Settings > factory) is the default for every plan: a channel like `telegram` or `discord:#ops`, or `off` to turn the factory's messages off for every plan at once. An empty setting means the home channel. Turning the messages off changes nothing else: the task is still held for you and the journal still records it — only the message is not sent.
+`notify.target` (Settings > General, or `plangraph config set notify.target off`) is the default for every plan: a channel like `telegram` or `discord:#ops`, or `off` to turn the factory's messages off for every plan at once. An empty setting means the home channel. Turning the messages off changes nothing else: the task is still held for you and the journal still records it — only the message is not sent.
 
 ## Sending on its own: `autosend:`
 
