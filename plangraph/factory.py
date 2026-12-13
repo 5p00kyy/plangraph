@@ -51,7 +51,10 @@ raises what needs the owner. Its journal events (all carry `card`):
   factory.reassigned {from_profile, to}                   a review card handed to the plan's reviewer
   factory.raised     {what, event, reason}                blocked | gave_up | routed_to_triage | crashed (event = the
                                                           Kanban event id), self_review | wrong_reviewer | unreviewed
-                                                          (event = the completed event id): once per event
+                                                          (event = the completed event id): once per event.
+                                                          land_failed carries the failed worktree state
+                                                          (`fingerprint`): once per state, so a repeat on the
+                                                          identical state raises and notifies once, not every tick
   factory.notified   {key, target, text}                 the owner was told this plan stopped work: one `hermes send`
                                                           per key (notify.once), with the #/plan link
   factory.notify_failed {key, error}                     a message could not go out (hermes missing or failing):
@@ -62,7 +65,9 @@ raises what needs the owner. Its journal events (all carry `card`):
   decision.made      {card, event, fingerprint, ...}      policy.decide on the verified approved state
   factory.round_cap  {rounds, cap, blocked, error?, reason}  the reviewer asked for changes more than `max_rounds:`
                                                           times (default 2); `blocked` says whether the card was stopped
-  factory.land_failed {error}                             the merge or the plan write failed; never retried
+  factory.land_failed {error}                             the merge or the plan write failed; never retried, and
+                                                          raised for the owner (see factory.raised) once per failed
+                                                          worktree state
   factory.leftover_ended {card, worktree, ended, workers, in_tree, left, event}   a card reached done (or landed, or
                                                           was held for the owner): the workers Kanban recorded for
                                                           it, and any process still working inside its copy, were
@@ -797,6 +802,23 @@ def _first_line(text: str, limit: int = 140) -> str:
     return ""
 
 
+LAND_REASON_LINES = 3       # the raised reason and the owner's message carry the first lines of the error
+
+
+def _first_lines(text: str, limit: int = LAND_REASON_LINES, width: int = 300) -> str:
+    """The first `limit` non-empty lines of `text`, joined and cut to `width`.
+
+    A landing error is often a wall of git or hook output; the owner needs its opening lines (what failed),
+    not the whole thing."""
+    lines: list[str] = []
+    for line in (text or "").splitlines():
+        if line.strip():
+            lines.append(line.strip())
+            if len(lines) >= limit:
+                break
+    return "\n".join(lines)[:width]
+
+
 def _lane_stage(d: dict, ix: Index, kan: dict, ctx: dict) -> dict:
     nid, card = d["id"], d.get("card")
     p = {"stage": "planned", "tier": None, "reasons": [], "summary": None, "verify": None, "review": None,
@@ -1449,7 +1471,12 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
         _journal_leftover(rel, n.id, card, eid, out)
         ix.leftover.setdefault(card, set()).add(eid)
     approved = bool(last and last["kind"] == "completed" and len(life) > 1 and life[-2]["kind"] == "review_requested")
-    if eid in ix.raised.get(card, {}):
+    # a raise recorded for this hand-off holds the card. A landing-failure raise (it carries the failed
+    # worktree state, see `_raise_land_failure`) does not: the landing steps below decide again, so a state
+    # the owner changed is tried once more, a pull request is still followed to its merge, and the raise
+    # itself stays once per failed state.
+    held = ix.raised.get(card, {}).get(eid)
+    if held and not held.get("fingerprint"):
         return []
 
     def raise_(kind: str, why: str) -> list[dict]:
@@ -1486,7 +1513,11 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
     fp = _tree_fingerprint(wt)
     lf = ix.land_failed.get(card)
     if lf and lf.get("event") == eid and lf.get("fingerprint") == fp["id"] and not _ci_base_moved(plan, lf):
-        return []                                         # landing failed on exactly this state: the owner changes it first
+        # landing failed on exactly this state: the owner changes it first. It is the owner's card now, the way
+        # a blocked one is: raised (and the owner told) once per failed state, so the card no longer sits in
+        # `done` holding every task that shares its files with nobody looking at it.
+        _raise_land_failure(rel, n, card, eid, str(lf.get("fingerprint") or ""), str(lf.get("error") or ""))
+        return []
     if _node_done_now(rel, n.id):
         # the node finished while the card waited for its finishing step (the owner accepted it, or its pull
         # request merged): there is nothing left to check and nothing to announce. A landing check on finished
@@ -1552,12 +1583,38 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
     return actions
 
 
+def _land_failure_raised(rel: str, card: str, eid: int, fp: str) -> bool:
+    """Whether this exact failed worktree state was already raised for the owner."""
+    return any(e.get("card") == card and e.get("event") == eid and e.get("fingerprint") == fp
+               for e in journal.read_entries(rel, ["factory.raised"]))
+
+
+def _raise_land_failure(rel: str, n, card: str, eid: int, fp: str, error: str) -> None:
+    """A landing refused after the reviewer approved it is the owner's, the way a blocked card is: journal
+    `factory.raised` (the card, the hand-off event and the first lines of the error) and tell the owner, once
+    per failed worktree state. `fp` is the `_tree_fingerprint` id the `factory.land_failed` entry carries - the
+    state `_lane_done` compares before it tries the landing again - so a repeat on the identical state raises
+    and notifies once, not every tick, while a state the owner changes fails again and raises again. Called from
+    `_lane_done`'s once-per-state branch (the merge or the plan write was refused) and from `_lane_pr`'s `fail`
+    (the pull request was refused), and takes no action of its own: the tick that tried the landing already
+    reported it. The raised card reads as held for the owner in the plan view (`_lane_stage` turns a raise into
+    a stopped stage) and the idle reason names it (`_held_for_owner`)."""
+    if not fp or _land_failure_raised(rel, card, eid, fp):
+        return
+    first = _first_lines(error) or "see the journal"
+    journal.emit("factory.raised", rel, "factory", n.id, card=card, what="land_failed", event=eid,
+                 fingerprint=fp, reason=f"the landing failed: {first}")
+    _notify_owner(rel, n.id, f"raised:{card}:{eid}:{fp}",
+                  f"plangraph: “{n.title}” is held for you (landing failed): {first}")
+
+
 def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str,
                message: tuple[str, str] | None = None) -> dict:
     """Commit the node's files in the card worktree and merge them onto the base branch (service.commit_owned),
     and only then write `status:: done`. `message` is the builder's own (subject, body) for the commit, when it
-    wrote one. A failure at either step is journaled against the exact worktree state and not retried until that
-    state changes."""
+    wrote one. A failure at either step is journaled against the exact worktree state, raised for the owner
+    (`_lane_done`'s once-per-state branch, see `_raise_land_failure`) and not retried until that state
+    changes."""
     def fail(msg: str, **more) -> dict:
         keep = 3000 if more.get("ci") else 300      # a CI failure's excerpt is the point: keep enough to act on
         journal.emit("factory.land_failed", rel, "factory", n.id, card=card, event=eid,
@@ -1653,9 +1710,11 @@ def _lane_pr(rel: str, plan, n, card: str, pr: dict, eid: int, ix: Index, wt: st
         lf = ix.land_failed.get(card)
         if lf and lf.get("event") == eid and lf.get("pr") == num and lf.get("error") == msg[:300]:
             return None                                    # already said: wait for the owner or the next push
+        fp = _tree_fingerprint(wt)["id"]                   # the state the pull request was refused on
         e = journal.emit("factory.land_failed", rel, "factory", n.id, card=card, event=eid, pr=num,
-                         fingerprint=_tree_fingerprint(wt)["id"], error=msg[:300])
+                         fingerprint=fp, error=msg[:300])
         ix.land_failed[card] = e or {"event": eid, "pr": num, "error": msg[:300]}
+        _raise_land_failure(rel, n, card, eid, fp, msg)
         return {"node": n.id, "did": "land failed", "card": card, "pr": num, "errors": [msg[:300]]}
 
     try:
@@ -2839,12 +2898,33 @@ def _send_beside(rel: str, plan, open_nodes: list, board: str, assignee: str, ka
            [{"node": e.get("node"), "did": "send failed", "errors": [e.get("error")]} for e in r.get("errors") or []]
 
 
-def _idle_skip_reasons(cards: list[dict], owned: set | None = None) -> list[dict]:
+def _held_for_owner(rel: str) -> dict[str, str]:
+    """node -> why, for every open task whose card the factory raised for the owner (`factory.raised`): a landing
+    that failed after approval, a card that stopped, a review that was not the plan's. The idle report names the
+    task and the reason it waits, instead of the dry run's generic `already has card <id>`, so a factory with
+    nothing to send says which task is held and why. Best effort: an unreadable journal or view is no reasons."""
+    raised: dict[str, str] = {}
+    for e in journal.read_entries(rel, ["factory.raised"]):
+        card, why = e.get("card"), str(e.get("reason") or "")
+        if card and why:
+            raised[card] = why                  # the latest raise for a card wins (journal order)
+    if not raised:
+        return {}
+    try:
+        nodes = svc.view(rel, overlays=False)["nodes"]
+    except Exception:  # noqa: BLE001 - an idle report must never fail a tick
+        return {}
+    return {x["id"]: raised[x["card"]] for x in nodes
+            if x.get("card") in raised and x.get("eff") not in ("done", "dropped") and x.get("id")}
+
+
+def _idle_skip_reasons(cards: list[dict], owned: set | None = None, held: dict | None = None) -> list[dict]:
     """What a dry run says about each card it would not send, in plan order: {node, why, blocked_by}.
     `why` is the card's own skip reason; a card the dry run refused (too big for one builder, nothing a
     machine can check) carries its refusal messages instead; `blocked_by` names the open cards upstream.
     `owned` explains an owner-held card the dry run left without a reason (owner:: you / me leaves are
-    the owner's to do and are never sent from here)."""
+    the owner's to do and are never sent from here). `held` is `_held_for_owner`: a card the factory raised
+    for the owner carries the reason it is held for, whatever the dry run's own verdict was."""
     out: list[dict] = []
     for c in cards or []:
         why = c.get("skip")
@@ -2854,6 +2934,9 @@ def _idle_skip_reasons(cards: list[dict], owned: set | None = None) -> list[dict
             msgs = [str(p.get("msg")) for p in c.get("accept_problems") or [] if p.get("msg")]
             if msgs:
                 why = "; ".join(dict.fromkeys(msgs))
+        held_why = (held or {}).get(c.get("node"))
+        if held_why:
+            why = held_why                      # raised for the owner: name the task and the reason it waits
         if why:
             out.append({"node": c.get("node"), "why": why, "blocked_by": [str(p) for p in c.get("parents") or []]})
     return out
@@ -2874,6 +2957,7 @@ def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set,
     ready = [x["id"] for x in svc.view(rel, overlays=False)["nodes"]
              if x.get("ready") and not x.get("children") and x.get("eff") not in ("done", "dropped", "active", "review")
              and not x.get("card") and x["id"] not in exclude]
+    held = _held_for_owner(rel) if why is not None else {}
     for nid in ready:
         try:
             p = dispatch.dispatch(rel, board, assignee, nodes=[nid], dry_run=True, auto=True)
@@ -2881,7 +2965,7 @@ def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set,
             continue
         ok = [c["node"] for c in p.get("cards") or [] if not c.get("skip") and not c.get("refused") and c["node"] not in exclude]
         if why is not None:
-            why.extend(_idle_skip_reasons(p.get("cards") or []))
+            why.extend(_idle_skip_reasons(p.get("cards") or [], held=held))
         if ok and not p.get("errors"):
             return ok[:1]
     return []
@@ -2892,10 +2976,20 @@ def _idle_reasons(rel: str, prev: dict, owned: set, too_big: set, extra: list[di
     could not take (the reason dispatch gave, or why the factory held it back), plus what each waits on.
     `extra` carries {node, why} the ready-leaf search's own dry runs recorded (later-wave leaves the wave-1
     preview never listed); identical {node, why} repeats -- the same node both views examined -- collapse
-    into the first."""
-    waiting = {x["id"]: x.get("waiting_on") or [] for x in svc.view(rel, overlays=False)["nodes"]}
+    into the first. A task whose card the factory raised for the owner is named with the reason it is held
+    for (`_held_for_owner`), whether or not the dry run listed it: a card waiting on the owner is why
+    nothing is moving, and the reason nothing is being sent has to say so."""
+    nodes = svc.view(rel, overlays=False)["nodes"]
+    waiting = {x["id"]: x.get("waiting_on") or [] for x in nodes}
+    held = _held_for_owner(rel)
     out: list[dict] = []
     seen: set[tuple] = set()
+
+    def add(nid: str | None, why: str) -> None:
+        if why and (nid, why) not in seen:
+            seen.add((nid, why))
+            out.append({"node": nid, "why": why, "blocked_by": waiting.get(nid or "", [])})
+
     for c in prev.get("cards") or []:
         nid = c["node"]
         why = c.get("skip") or ""
@@ -2903,14 +2997,12 @@ def _idle_reasons(rel: str, prev: dict, owned: set, too_big: set, extra: list[di
             why = f"is owner:: held: the owner does this one, not a worker"
         elif not why and nid in too_big:
             why = "was refused: too big for one builder, the owner is asked to split it"
-        if why and (nid, why) not in seen:
-            seen.add((nid, why))
-            out.append({"node": nid, "why": why, "blocked_by": waiting.get(nid, [])})
+        add(nid, held.get(nid) or why)
     for r in extra or []:
         nid, why = r.get("node"), r.get("why") or ""
-        if why and (nid, why) not in seen:
-            seen.add((nid, why))
-            out.append({"node": nid, "why": why, "blocked_by": waiting.get(nid, [])})
+        add(nid, held.get(nid) or why)
+    for nid, why in held.items():          # a held card the dry run never listed, in plan order
+        add(nid, why)
     return out
 
 
