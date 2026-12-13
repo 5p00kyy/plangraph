@@ -10,6 +10,11 @@ page are all generated from SCHEMA, so a new setting appears everywhere at once.
 plan's frontmatter (written through ops.py); the "plans" section here holds the defaults a plan gets when its
 frontmatter doesn't say.
 
+The roles a task can be built by are the `roles.list` rows: the builder plus the roles the owner adds. They are
+read live by all_roles() on every call, so a role added while the app runs is used by the next task. A settings
+file with no `roles.list` (one written before roles were editable) reads as the builder alone, carrying the
+profile the legacy `roles.builder` key names.
+
 Secrets never live here: model keys go straight to the agent (see adapters), and the access token stays an
 environment variable.
 """
@@ -19,7 +24,7 @@ import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import paths, roles
 
 DEFAULT_PLANS = "~/plangraph"
 FIRST_RUN_SETUP = True         # the test suite turns this off so no test creates a folder in the real home
@@ -41,7 +46,7 @@ class Setting:
     section: str
     label: str
     help: str
-    type: str = "str"              # str | int | bool | choice | path | map (a flat name -> name table)
+    type: str = "str"              # str | int | bool | choice | path | map (a flat name -> name table) | roles (role rows)
     default: object = ""
     env: str = ""                  # an environment variable that overrides the file
     choices: tuple = ()
@@ -81,6 +86,14 @@ SCHEMA: tuple[Setting, ...] = (
     _s("roles.planner", "roles", "Planner", "Suggests tasks and splits work.", "str", "planner", order=4),
     _s("roles.spec_writer", "roles", "Plan writer", "Writes a whole plan from a goal (New plan).", "str", "planner", order=5),
     _s("roles.researcher", "roles", "Researcher", "Answers read-only questions a task asks.", "str", "builder", order=6),
+    # The roles a task can be built by, one row each: the builder plus the roles you add. Only build roles are
+    # rows (planner, reviewer, quick reviewer, plan writer and researcher stay the fixed keys above), and the
+    # builder is always one of them. The roles table in Settings > Who does what edits these through save_roles,
+    # so this key has no field of its own on the Settings screen.
+    _s("roles.list", "roles", "Roles you can add", "The roles a task can be built by, one row each: a name, a "
+       "purpose, the carrier profile, how many of its tasks may run at once, the largest task it may take and "
+       "whether it can see images. The builder is always one of them and cannot be removed.", "roles", [],
+       hidden=True, order=7),
     # ---- plans ----------------------------------------------------------------------------------------------
     _s("plans.autonomy", "plans", "Autonomy", "auto: approved low-risk work lands by itself. shadow: decides but never lands. "
        "off: you decide everything.", "choice", "auto", choices=("auto", "shadow", "off"), order=1),
@@ -133,6 +146,11 @@ before landing (installs, builds and scripts are skipped). off: no check unless 
 BY_KEY = {s.key: s for s in SCHEMA}
 
 
+def _fresh(v):
+    """A copy of a mutable default, so a caller that edits what it read cannot change the schema."""
+    return dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v
+
+
 def path() -> Path:
     env = os.environ.get("PLANGRAPH_CONFIG", "").strip()
     return Path(env).expanduser() if env else paths.config_dir() / "config.yaml"
@@ -169,7 +187,7 @@ def coerce(s: Setting, v):
             raise ValueError(f"{s.label} needs a number")
         if s.type == "map":
             return {}
-        return "" if s.type in ("str", "path") else s.default
+        return "" if s.type in ("str", "path") else _fresh(s.default)
     if s.type == "int":
         try:
             n = int(str(v).strip())
@@ -203,6 +221,23 @@ def coerce(s: Setting, v):
                 raise ValueError(f"{s.label}: names are letters, digits and - _ . ('{mk}': '{mv}')")
             out[mk] = mv
         return out
+    if s.type == "roles":
+        # A list of role rows. The rules live in roles.validate (the registry); this only gets the value into
+        # the shape the file holds: plain data, so the list round-trips through YAML unchanged.
+        import json
+        if isinstance(v, str):                     # `plangraph config set roles.list '[...]'` and any other text surface
+            try:
+                v = json.loads(v)
+            except ValueError:
+                raise ValueError(f"{s.label} is a list of role rows, not '{v}'") from None
+        if not isinstance(v, list):
+            raise ValueError(f"{s.label} is a list of role rows, not '{v}'")
+        rows = [roles.to_dict(r) for r in roles.validate(v)]      # roles.validate names the first bad row
+        try:
+            return json.loads(json.dumps(rows, allow_nan=False))
+        except (TypeError, ValueError):
+            raise ValueError(f"{s.label}: a row holds something that is not plain text, a number, true/false, "
+                             "a list or a table") from None
     if s.type == "choice":
         t = str(v).strip().lower()
         if t not in s.choices:
@@ -219,7 +254,7 @@ def effective() -> list[dict]:
     f = _flat(_read())
     out = []
     for s in SCHEMA:
-        src, val = "default", (dict(s.default) if isinstance(s.default, dict) else s.default)
+        src, val = "default", _fresh(s.default)
         if s.key in f:
             try:
                 val, src = coerce(s, f[s.key]), "file"
@@ -247,7 +282,7 @@ def get(key: str):
             return coerce(s, f[key])
         except ValueError:
             pass
-    return dict(s.default) if isinstance(s.default, dict) else s.default
+    return _fresh(s.default)
 
 
 def plans_dir() -> Path:
@@ -313,6 +348,45 @@ def role(name: str, plan_meta: dict | None = None, meta_key: str | None = None) 
     """The profile for a role: the plan's own frontmatter wins, then Settings > Roles."""
     v = str((plan_meta or {}).get(meta_key or name) or "").strip()
     return v or str(get(f"roles.{name}") or BY_KEY[f"roles.{name}"].default)
+
+
+# ---- the roles a task can be built by (the roles.list setting) -----------------------------------------------
+# Settings > Who does what edits these rows through save_roles; every reader goes through all_roles(), which
+# reads the file on every call. Nothing here is cached: a role added while the app runs is used by the next task.
+
+BUILDER_PURPOSE = "Writes the code for each task."      # the words the roles.builder key already uses
+
+
+def _legacy_role_rows() -> list[dict]:
+    """The role list a settings file with no `roles.list` stands for: the builder alone.
+
+    Only build roles are rows (the role-registry decision), so planner, reviewer, quick reviewer, plan writer
+    and researcher stay the fixed keys above and are not rows. The builder row carries the profile
+    `role("builder")` reads today, so a file written by the previous release reads as the same builder.
+    """
+    return [{"name": "builder", "purpose": BUILDER_PURPOSE, "carrier": {"kind": "hermes", "profile": role("builder")}}]
+
+
+def all_roles() -> list[roles.Role]:
+    """The roles a task can be built by, in row order: the builder plus the rows the owner added.
+
+    Read live on every call, never cached, so a role saved while the app runs is used by the next task. An
+    unset (or unreadable) `roles.list` falls back to the legacy keys (see _legacy_role_rows)."""
+    return roles.validate(get("roles.list") or _legacy_role_rows())
+
+
+def get_role(name: str) -> roles.Role | None:
+    """The role called `name`, or None when there is no such role. Case and surrounding whitespace don't matter.
+
+    Named get_role, not get: settings.get(key) is the settings reader every surface already calls."""
+    want = str(name or "").strip().lower()
+    return next((r for r in all_roles() if r.name == want), None)
+
+
+def save_roles(rows: list[dict]) -> None:
+    """Replace the role list with these rows. The whole list is validated first (roles.validate names the first
+    bad row, and the builder must be one of them), so a list that does not pass is written nowhere."""
+    save({"roles.list": rows})
 
 
 def save(changes: dict) -> dict:
