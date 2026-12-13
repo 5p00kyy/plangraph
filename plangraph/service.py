@@ -1002,11 +1002,25 @@ def accept(path: str, nid: str, actor: str = "web") -> dict:
     return {**res, "commit": commit}
 
 
-def _remove_card_worktree(repo: str, wt: str, base: str | None = None) -> None:
+def _remove_card_worktree(repo: str, wt: str, base: str | None = None,
+                          rel: str = "", node: str = "", card: str = "") -> None:
     """Best-effort cleanup after landing: the worktree is pruned and its branch deleted, but ONLY when the branch's
     work is already on `base` (default: the repo's HEAD). An unmerged branch is the only copy of the work, so it
-    is kept; the worktree directory goes either way."""
+    is kept; the worktree directory goes either way.
+
+    A copy a process is still working in is never removed: `factory.procs_in` reads /proc for every process whose
+    working directory is the copy or a directory inside it (the same check the factory's landing and send paths
+    use, imported lazily because factory imports this module), the copy is left alone and `factory.kept_copy`
+    records why - the same journal line the factory's own landing writes. Deleting the directory under a live
+    writer (a builder, or a shell it left behind) takes its ground away. `rel`, `node` and `card` name the task in
+    that line; a caller that passes none still keeps the copy, and nothing else about the cleanup changes."""
     import subprocess
+    if str(wt or "").strip() and Path(wt).is_dir():
+        from . import factory   # lazily: factory imports this module
+        busy = factory.procs_in(wt)
+        if busy:
+            factory.journal_kept_copy(rel, node or None, wt, busy, "landing", card=card or None)
+            return
     b = subprocess.run(["git", "-C", wt, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True,
                        timeout=20).stdout.strip() if Path(wt).is_dir() else ""
     subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", wt], capture_output=True, text=True, timeout=60)
@@ -1085,16 +1099,18 @@ def unmerged_branch(rel: str, nid: str) -> dict | None:
     return {"branch": b, "base": base, "ahead": ahead} if ahead else None
 
 
-def _merge_card_worktree(repo: str, wt: str, base: str | None = None, regen: dict | None = None) -> dict | None:
+def _merge_card_worktree(repo: str, wt: str, base: str | None = None, regen: dict | None = None,
+                         rel: str = "", node: str = "", card: str = "") -> dict | None:
     """Land the card worktree's branch onto `base` (see `_merge_branch`); the worktree and its branch are
     removed on success, the worktree is kept for a rework on failure ({'error': ...})."""
     b = _git_out(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     if not b or b == "HEAD":
         return {"error": "the task's working copy is not on a branch; cannot land it"}
-    return _merge_branch(repo, b, base, wt, regen)
+    return _merge_branch(repo, b, base, wt, regen, rel, node, card)
 
 
-def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict | None = None) -> dict | None:
+def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict | None = None,
+                  rel: str = "", node: str = "", card: str = "") -> dict | None:
     """Land branch `b` onto `base` (the plan's `workspace: worktrees:<base>` branch), wherever `base` lives: in the
     worktree that has it checked out (refused when that worktree has uncommitted changes), or in place with a
     fast-forward (`git fetch . <card>:<base>`) when it is not checked out anywhere. When `base` is the branch
@@ -1110,7 +1126,7 @@ def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict
         if where is None:
             r = g(repo, "fetch", ".", f"{b}:{base}")  # no '+': only a fast-forward moves the base
             if r.returncode == 0:
-                _finish_card_branch(repo, wt, b, base)
+                _finish_card_branch(repo, wt, b, base, rel, node, card)
                 return None
             return {"error": f"landing {b} onto {base}: not a fast-forward, and {base} is not checked "
                              f"out in any worktree; check out {base} and land the merge there: "
@@ -1130,7 +1146,7 @@ def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict
         into = "the plan repo" if target == repo else f"{base} at {target}"
         return {"error": f"landing {b}: merging into {into} conflicted; the work is kept at {where_}: "
                          + (r.stderr or r.stdout).strip()[-200:]}
-    _finish_card_branch(repo, wt, b, base)
+    _finish_card_branch(repo, wt, b, base, rel, node, card)
     return None
 
 
@@ -1167,10 +1183,13 @@ def _regen_for(plan, repo: str) -> dict | None:
     return {"cmd": cmd, "paths": paths} if paths else None
 
 
-def _finish_card_branch(repo: str, wt: str, b: str, base: str | None = None) -> None:
-    """After a landing: remove the card worktree (when there is one), then the branch (only once it is on `base`)."""
+def _finish_card_branch(repo: str, wt: str, b: str, base: str | None = None,
+                        rel: str = "", node: str = "", card: str = "") -> None:
+    """After a landing: remove the card worktree (when there is one), then the branch (only once it is on `base`).
+    `rel`, `node` and `card` are handed to `_remove_card_worktree` for the journal line when a process in the copy
+    keeps it."""
     if wt and Path(wt).is_dir():
-        _remove_card_worktree(repo, wt, base)
+        _remove_card_worktree(repo, wt, base, rel, node, card)
     elif _commits_ahead(repo, b, base) == 0:
         _git_out(repo, "branch", "-D", b)
 
@@ -1308,7 +1327,7 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True, m
     if per_card and not land:
         landing = lambda: _git_out(wt, "rev-parse", "--short", "HEAD").stdout.strip() or None  # noqa: E731
     else:
-        landing = lambda: _land_card_branch(repo, wt, plan, ci_gate) if per_card else None  # noqa: E731
+        landing = lambda: _land_card_branch(repo, wt, plan, ci_gate, nid) if per_card else None  # noqa: E731
     if not files:
         return landing()
     run = lambda *a: subprocess.run(["git", "-C", where, *a], capture_output=True, text=True, timeout=20)  # noqa: E731
@@ -1322,7 +1341,7 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True, m
         return {"error": (r.stderr or r.stdout).strip()[-300:]}  # worktree kept: the work is still there
     sha = run("rev-parse", "--short", "HEAD").stdout.strip()
     if per_card and land:
-        err = _land_card_branch(repo, wt, plan, ci_gate)
+        err = _land_card_branch(repo, wt, plan, ci_gate, nid)
         if isinstance(err, dict):
             return err
     return sha
@@ -1355,7 +1374,7 @@ def _commit_owned_remote(host: str, repo: str, plan, n, rel: str, nid: str, mess
     return None if (not last or last == "NOTHING") else last
 
 
-def _land_card_branch(repo: str, wt: str, plan, ci_gate: bool = False) -> dict | None:
+def _land_card_branch(repo: str, wt: str, plan, ci_gate: bool = False, node: str = "") -> dict | None:
     """Merge the card worktree's branch onto the plan's base branch and clean up. {'error': ...} when it cannot
     land (conflict, dirty base, no branch): the worktree and branch are kept and the caller must not call the work done.
 
@@ -1373,7 +1392,9 @@ def _land_card_branch(repo: str, wt: str, plan, ci_gate: bool = False) -> dict |
             res = cigate.check_merged(plan, repo, base, b, Path(wt).parent.name + "-" + Path(wt).name)
             if res and not res.get("skipped") and res.get("ok") is not True:
                 return {"error": cigate.format_failure(res), "ci": res, "ci_base": res.get("base") or cigate.base_head(repo, base)}
-    return _merge_card_worktree(repo, wt, _plan_base(plan), _regen_for(plan, repo))
+    n = plan.nodes.get(node) if node else None
+    card = (n.f("card").strip() if n is not None else "")
+    return _merge_card_worktree(repo, wt, _plan_base(plan), _regen_for(plan, repo), plan.path, node, card)
 
 
 def changes(path: str, nid: str, limit: int = 60000) -> dict:
