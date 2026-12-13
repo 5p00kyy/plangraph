@@ -35,6 +35,16 @@ def _no_host_graphify_override(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _code_map_cache_to_tmp(tmp_path, monkeypatch):
+    """No test may read or write the host's code-map cache. A map is kept under a key made from the repo's path, and
+    pytest hands out the same temp paths again, so a map left by an older run was read as this run's repo and moved
+    its risk score: the same safe task landed as "checked" on one machine and "watched" on another.
+    Tests that point `overlays.GRAPHIFY_CACHE` somewhere themselves still win."""
+    from plangraph import overlays
+    monkeypatch.setattr(overlays, "GRAPHIFY_CACHE", tmp_path / "code-map-cache")
+
+
+@pytest.fixture(autouse=True)
 def _hermes_on_path(monkeypatch):
     """Tests that fake `dispatch._hermes` behave the same on a machine without Hermes installed.
     tests/test_no_hermes.py puts the missing command back for its own tests."""
