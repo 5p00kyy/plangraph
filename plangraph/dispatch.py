@@ -1,9 +1,14 @@
 """Plan -> Kanban: turn a dispatch wave (or chosen leaves) into Kanban cards.
 
 - Card body = the generated worker brief (owns / callers / do-not-touch / acceptance / stop).
+- Card assignee = the profile that carries the task's role (`roles.role_for` -> `roles.carrier_profile`); the
+  builder keeps the `assignee` the caller passed, which is the builder fallback every caller already names (see
+  `card_profile`). A lane card whose role is carried by the profile it is handed to at review is refused: it
+  would be reviewed by the profile that built it (see `self_review_problem`).
 - Card model = what the caller pinned, else the node's `model::` field, else the plan's `builder_model:` /
-  `builder_provider:` frontmatter (see `model_for`); a pin the builder profile can't run refuses the whole wave
-  before a card is created. No pin anywhere = the worker runs its profile's own model — and the journal's
+  `builder_provider:` frontmatter — the plan-level pin is the BUILDER's, so a task on another role ignores it
+  (see `model_for`); a pin the card's profile can't run refuses the whole wave before a card is created.
+  No pin anywhere = the worker runs its profile's own model — and the journal's
   `card.dispatched` records the model that will actually run, pin or profile default (see `run_model`), so a
   card's cost and quality are attributed to that model without reconstructing it from Kanban runs. A lane-flow
   card's event also records the reviewer's later run of that same card (`reviewer_model` / `reviewer_provider`).
@@ -28,6 +33,7 @@ from pathlib import Path
 from . import journal, shots, overlays, registry
 from . import service as svc
 from .analysis import owner_held
+from .roles import BUILDER, carrier_profile, role_for
 
 # A dir: workspace more than this many commits behind repo HEAD refuses dispatch: the shared
 # folder would build (and be verified) against code that no longer exists.
@@ -370,12 +376,57 @@ def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = Non
             "workspace": (v.get("meta") or {}).get("workspace", "").strip()}
 
 
-def model_for(plan, nid: str, assignee: str = "", model: str = "", provider: str = "") -> tuple[str, str]:
+def card_profile(role, assignee: str) -> str:
+    """The profile a card for `role` is sent to: the role's carrier profile (Settings > Roles), except the
+    builder, which keeps the `assignee` the caller passed.
+
+    `assignee` is the builder fallback: every caller names the profile its plans build on (the plan's own
+    `assignee:` frontmatter, the board's assignee), so builder work still goes where it always went. A card
+    whose role the owner added goes to that row's carrier profile instead — the whole point of a role. A card
+    with no role to read at all is builder work too.
+
+    Raises ValueError (roles.carrier_profile) for a role whose carrier is not a Hermes profile: there is
+    nowhere to send that card, and guessing a profile would send the work somewhere undefined.
+    """
+    if role is None:
+        return assignee
+    if assignee and getattr(role, "name", "") == BUILDER:
+        return assignee
+    return carrier_profile(role)
+
+
+def self_review_problem(profile: str, role, reviewer: str, light: str = "") -> str | None:
+    """A plain reason when a card on `profile` would be signed off by the profile that built it, else None.
+
+    One reviewer for every role: the plan's `reviewer:` reviews every role's work and its optional
+    `reviewer_light:` takes the T0 (lowest-risk) hand-offs — so a role carried by the profile this card is
+    handed to would review its own work. `reviewer` is that profile (see `light_reviewer`); `light` is the
+    plan's quick reviewer when it names one, and only picks the wording. The message names the role, so the
+    owner can see which row of Settings > Roles to point at another profile.
+    """
+    name = getattr(role, "name", "") or BUILDER
+    reviewer = str(reviewer or "").strip()
+    if not reviewer or profile != reviewer:
+        return None
+    if light and reviewer == light:
+        return (f"the light reviewer must not be the builder profile ('{reviewer}'): role '{name}' is carried "
+                f"by '{reviewer}', so its T0 cards would be approved by the profile that built them")
+    return (f"the reviewer must not be the builder profile ('{reviewer}'): role '{name}' is carried by "
+            f"'{reviewer}', so its card would be reviewed by the profile that built it")
+
+
+def model_for(plan, nid: str, assignee: str = "", model: str = "", provider: str = "",
+              role=None) -> tuple[str, str]:
     """(model, provider) to pin on this node's card, `('', '')` when the worker should run the profile default.
 
     First match wins: what the caller passed to `dispatch`, the node's `model::` field (one-off routing),
     then the plan's `builder_model:` / `builder_provider:` frontmatter. A pin may be written `model` or
     `provider/model`; `builder_provider` is the provider a bare plan-level model belongs to.
+
+    `role` is the role that builds this task (roles.role_for). The plan-level pin is the BUILDER's: a task on
+    any other role ignores `builder_model:` / `builder_provider:` and runs its own profile's model unless the
+    caller or the node's `model::` pins one. `role=None` reads the node's own role, so a caller that hands a
+    builder keeps the behaviour it had.
     """
     if model:
         return model, provider
@@ -384,10 +435,17 @@ def model_for(plan, nid: str, assignee: str = "", model: str = "", provider: str
     prof = registry.load_profile(assignee) if assignee else None
     known = set(getattr(prof, "providers", set()) or set()) | ({plan_provider} if plan_provider else set())
     node = plan.nodes.get(nid) if plan is not None else None
-    spec = (node.f("model") if node else "").strip() or str(meta.get("builder_model") or "").strip()
+    if role is None and node is not None:
+        role = role_for(meta, node)[0]
+    builder = role is None or getattr(role, "name", "") == BUILDER
+    spec = (node.f("model") if node else "").strip()
+    if not spec and builder:   # the plan-level pin is the builder's own; another role ignores it
+        spec = str(meta.get("builder_model") or "").strip()
     got_provider, got_model = registry.split_spec(spec, known)
     if not got_model:   # a lone `builder_provider:` pins nothing: it only says where a model belongs
         return "", ""
+    if not got_provider and not builder:   # the builder's plan-level provider is not another role's
+        return got_model, ""
     return got_model, got_provider or plan_provider
 
 
@@ -659,7 +717,18 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
     refuse_big = auto or str(plan.meta.get("autonomy") or "").strip().lower() == "auto"
     for c in proposal["cards"]:
         c["skills"] = svc.skills_for(plan, c["node"], skills)
-        c["model"], c["provider"] = model_for(plan, c["node"], assignee, model, provider)
+        c["role"], c["role_warning"], c["profile"] = None, None, ""
+        node = plan.nodes.get(c["node"])
+        if node is not None:
+            c["role"], c["role_warning"] = role_for(plan.meta, node)
+        try:
+            # Each card goes to the profile that carries its role; the builder keeps the caller's assignee.
+            c["profile"] = card_profile(c["role"], assignee)
+        except ValueError as e:   # a carrier that is not a Hermes profile: nowhere to send this card
+            c["model"], c["provider"] = "", ""
+            c["accept_problems"] = [{"msg": str(e)}]
+            continue
+        c["model"], c["provider"] = model_for(plan, c["node"], assignee, model, provider, role=c["role"])
         if not c["skip"]:
             # A bad accept:: line must not reach a builder: refuse the node with the plain validator
             # msg (no card for it) while the rest of the batch still dispatches.
@@ -668,34 +737,50 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
                 refused = send_problems(plan, c["node"])
                 c["refused"] = bool(refused)
                 c["accept_problems"] += [{"msg": m} for m in refused]
-    want = list(dict.fromkeys(s for c in proposal["cards"] if not c["skip"] for s in c["skills"]))
+    # The caller's `assignee` is the builder fallback: its own profile, board and the skills of the cards it
+    # takes are checked first, then each other profile a card goes to (its skills are that profile's own).
+    want = list(dict.fromkeys(s for c in proposal["cards"]
+                              if not c["skip"] and c["profile"] == assignee for s in c["skills"]))
     problems = registry.check(assignee, board, "", "", want)
     if provider and not model:   # a lone caller provider is still a pin worth validating (it applies to nothing)
         problems += registry.check(assignee, "", "", provider)
-    # Each card carries its own pin (caller, then node `model::`, then the plan's builder_model), so check
-    # every distinct pin: a plan naming a model its builder profile can't run must refuse before creating.
-    # Only when the profile itself is known: an unknown assignee is already reported once, not per card.
-    pins: dict[tuple[str, str], list[str]] = {}
+    for prof in dict.fromkeys(c["profile"] for c in proposal["cards"]
+                              if not c["skip"] and c["profile"] and c["profile"] != assignee):
+        own = list(dict.fromkeys(s for c in proposal["cards"]
+                                 if not c["skip"] and c["profile"] == prof for s in c["skills"]))
+        problems += registry.check(prof, "", "", "", own)
+    # Each card carries its own pin (caller, then node `model::`, then the plan's builder_model for builder
+    # tasks), so check every distinct pin against the profile that will run it: a plan naming a model its
+    # builder profile can't run must refuse before creating. Only when the profile itself is known: an unknown
+    # profile is already reported once, not per card.
+    pins: dict[tuple[str, str, str], list[str]] = {}
     for c in proposal["cards"]:
         if not c["skip"] and (c["model"] or c["provider"]):
-            pins.setdefault((c["model"], c["provider"]), []).append(c["node"])
-    if registry.load_profile(assignee) is not None:
-        for (m, p), nids in pins.items():
-            problems += [f"{msg} (pinned on {', '.join(nids)})" for msg in registry.check(assignee, "", m, p)]
+            pins.setdefault((c["profile"], c["model"], c["provider"]), []).append(c["node"])
+    for (prof, m, p), nids in pins.items():
+        if prof and registry.load_profile(prof) is not None:
+            problems += [f"{msg} (pinned on {', '.join(nids)})" for msg in registry.check(prof, "", m, p)]
     lane = _is_lane(plan.meta)
     lane_cfg, lane_problems = lane_settings(plan.meta, max_runtime) if lane else ({}, [])
-    if lane and lane_cfg["reviewer"]:
-        if lane_cfg["reviewer"] == assignee:
-            lane_problems.append(f"the reviewer must not be the builder profile ('{assignee}'): it would review its own work")
-        elif registry.load_profile(lane_cfg["reviewer"]) is None:
-            lane_problems.append(f"unknown reviewer profile '{lane_cfg['reviewer']}' "
-                                 f"(profiles: {', '.join(registry.profile_names()) or 'none'})")
-    if lane and lane_cfg["reviewer_light"]:
-        if lane_cfg["reviewer_light"] == assignee:
-            lane_problems.append(f"the light reviewer must not be the builder profile ('{assignee}'): its T0 tasks would be approved by the builder")
-        elif registry.load_profile(lane_cfg["reviewer_light"]) is None:
-            lane_problems.append(f"unknown light reviewer profile '{lane_cfg['reviewer_light']}' "
-                                 f"(profiles: {', '.join(registry.profile_names()) or 'none'})")
+    if lane and lane_cfg["reviewer"] and registry.load_profile(lane_cfg["reviewer"]) is None:
+        lane_problems.append(f"unknown reviewer profile '{lane_cfg['reviewer']}' "
+                             f"(profiles: {', '.join(registry.profile_names()) or 'none'})")
+    if lane and lane_cfg["reviewer_light"] and registry.load_profile(lane_cfg["reviewer_light"]) is None:
+        lane_problems.append(f"unknown light reviewer profile '{lane_cfg['reviewer_light']}' "
+                             f"(profiles: {', '.join(registry.profile_names()) or 'none'})")
+    if lane:
+        # The plan's reviewer reviews every role's work (and its quick reviewer takes the T0
+        # hand-offs), so a card whose role is carried by the profile it is handed to would be signed off by
+        # the profile that built it. Refused per card (the wave's other cards still go out), the message names
+        # the role, and the reviewer is settled here so the hand-off and the guard can never disagree.
+        for c in proposal["cards"]:
+            if c["skip"] or not c["profile"]:
+                continue
+            c["reviewer"] = light_reviewer(lane_cfg, handoff_tier(proposal["plan"], c["node"]))
+            why = self_review_problem(c["profile"], c["role"], c["reviewer"], lane_cfg["reviewer_light"])
+            if why:
+                c["role_refused"] = why
+                c["accept_problems"] = list(c.get("accept_problems") or []) + [{"msg": why}]
     problems = problems + lane_problems
     if problems and not registry.hermes_available():
         raise registry.HermesMissing()  # no boards or profiles because Hermes isn't here: say so, not "unknown board"
@@ -775,11 +860,11 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
                 baseline_tail = _baseline_tail(test_cmd, probe_cwd)
             c["brief"] = c["brief"].replace("(baseline is measured when the card is created)", baseline_tail, 1)
         if lane:
-            # T0 work at hand-off goes to the light reviewer, everything else to the main one (see light_reviewer)
-            c["reviewer"] = light_reviewer(lane_cfg, handoff_tier(proposal["plan"], c["node"]))
+            # T0 work at hand-off goes to the light reviewer, everything else to the main one; settled with the
+            # guard in the preflight (see `light_reviewer`), so the body names the profile the guard checked.
             c["brief"] = lane_body(c["brief"], c["reviewer"])
         c["parents"] = sorted(set(c["parents"]) | {batch[u] for u in c["upstream"] if u in batch})
-        args = ["--board", board, "create", f"{c['title']}", "--body-file", "-", "--assignee", assignee,
+        args = ["--board", board, "create", f"{c['title']}", "--body-file", "-", "--assignee", c["profile"],
                 "--idempotency-key", f"plangraph:{proposal['plan']}:{c['node']}", "--created-by", "plangraph", "--json"]
         for p in c["parents"]:
             args += ["--parent", p]
@@ -817,7 +902,8 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
             errors.append({"node": c["node"], "error": f"no task id in output: {r.stdout[:200]}"})
             continue
         batch[c["node"]] = tid
-        created.append({"node": c["node"], "card": tid, "parents": c["parents"], "model": c["model"], "provider": c["provider"]})
+        created.append({"node": c["node"], "card": tid, "parents": c["parents"], "profile": c["profile"],
+                        "model": c["model"], "provider": c["provider"]})
         # The plan learns of the card the moment it exists (card::, and worktree:: for a card worktree):
         # a run cut short between cards (shell timeout, crash) must never leave a running card the plan
         # doesn't know about, and the factory must find a usable workspace for a card that was cut short.
@@ -830,7 +916,8 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
         except Exception as e:  # noqa: BLE001  the card exists on the board; record the failed write-back, keep dispatching
             errors.append({"node": c["node"], "error": f"card {tid} created but its write-back to the plan failed: {e}"})
         head, grev = _repo_state(proposal["plan"])
-        run_m, run_p = run_model(c["model"], c["provider"], assignee)  # the model that will run: pin or the profile's own
+        # the model that will run: pin or the card's own profile default (the profile this card was sent to)
+        run_m, run_p = run_model(c["model"], c["provider"], c["profile"])
         rev_m, rev_p = ("", "")
         if lane:
             # Lane flow: the reviewer runs this same card later, so its run's model is settled at dispatch too
@@ -838,9 +925,10 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
             # `c["reviewer"]` is the one this hand-off goes to: the light profile for T0 work, else the main reviewer.
             rev_m, rev_p = run_model(c["model"], c["provider"], c["reviewer"])
         journal.card_dispatched(proposal["plan"], c["node"], tid, pack_hash=hashlib.sha256(c["brief"].encode()).hexdigest()[:16],
-                                graph_rev=grev, head=head, profile=assignee, model=run_m, provider=run_p,
+                                graph_rev=grev, head=head, profile=c["profile"], model=run_m, provider=run_p,
                                 baseline=_baseline(c["brief"]), board=board, held=hold, parents=c["parents"],
                                 skills=c["skills"],
+                                **({"role_warning": c["role_warning"]} if c.get("role_warning") else {}),
                                 **({"flow": "lane", "reviewer": c["reviewer"], "reviewer_model": rev_m,
                                     "reviewer_provider": rev_p} if lane else {}),
                                 **({"workspace": c_ws, "base_branch": wt_of[c["node"]]["base_branch"],
@@ -849,10 +937,15 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
     # background refresh — never blocks or fails this dispatch; the journal carries the outcome.
     if created and repo:
         kickoff_map_refresh(proposal["plan"], repo, plan)
+    # A wave the reviewer guard emptied (every card it had was refused) was refused as a whole: nothing was
+    # created, and the caller reads `refused` to say so. A wave where only some cards were refused keeps the
+    # cards that went out and reports the refused ones in `errors`.
+    self_refused = any(c.get("role_refused") for c in proposal["cards"])
     return {"dry_run": False, "board": board, "held": hold, "created": created, "errors": errors,
             "workspace": workspace or "scratch",
             "skipped": [{"node": c["node"], "why": c["skip"]} for c in proposal["cards"] if c["skip"]],
-            "plan_written": written}
+            "plan_written": written,
+            **({"refused": True} if self_refused and not created else {})}
 
 
 # ------------------------------------------------- conflict calibration log --
