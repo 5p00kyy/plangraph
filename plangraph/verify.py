@@ -296,6 +296,12 @@ DEFAULT_TEST_TIMEOUT = 300     # seconds for the frontmatter `test:` regression 
 OUT_TAIL = 600
 PRECHECK_REASON_LINES = 20     # a failing `precheck:` command's last N lines are the reason verify carries
 
+# The shell's "command not found" (127) and "found but not executable" (126) exits. A `run:`/`test:` line, or
+# the plan's `test:` suite, that exits one of these never ran a test - the check could not START (a card
+# worktree with no `.venv` is the everyday case). The check is still red (nothing was verified), but it is not a
+# failing test: it is never a REGRESSION, and the summary says "could not start" in the command's own words.
+COULD_NOT_START = (126, 127)
+
 # Artefacts that running tests leaves behind; never a scope violation.
 _IGNORED_PARTS = {"__pycache__", ".pytest_cache", "node_modules", ".mypy_cache", ".ruff_cache"}
 _TEST_DIRS = {"tests", "test", "__tests__"}
@@ -1201,7 +1207,16 @@ def _regression(cmd: str | None, base: dict | None, now: dict | None) -> dict:
         ok = now_o["failed"] <= base_o["failed"]
     else:
         ok = False   # red now, counts unavailable: cannot show it did not get worse
-    return {"ok": ok, "cmd": cmd, "baseline": base_o, "now": now_o}
+    return {"ok": ok, "cmd": cmd, "baseline": base_o, "now": now_o, **_unstarted_note(now_o, now)}
+
+
+def _unstarted_note(now_o: dict | None, now: dict | None) -> dict:
+    """`could_not_start: <the first line of the suite's output>` when the `test:` suite itself never ran
+    (exit 126/127 - no `.venv` in the worktree, say). Red, but not a regression: nothing got worse than the
+    baseline because no test ran, so `_summary` says so in words instead of shouting REGRESSION."""
+    if now_o is None or now_o.get("exit") not in COULD_NOT_START:
+        return {}
+    return {"could_not_start": _first_line((now or {}).get("out_tail"))}
 
 
 def _no_new_failures(now: dict | None, base: dict | None, regression: dict, owned: list) -> bool:
@@ -1226,15 +1241,27 @@ def _fmt_counts(d: dict | None) -> str:
     return s
 
 
+def _first_line(out: str | None) -> str:
+    """The first non-empty line of a command's output: the shell's own words for a check that could not start."""
+    for ln in (out or "").splitlines():
+        if ln.strip():
+            return ln.strip()
+    return ""
+
+
 def _summary(criteria: list[dict], scope: dict, tamper: dict, regression: dict, manual: list[str],
              confinement: dict | None = None, suite_where: str = "at landing") -> str:
     runnable = [c for c in criteria if c["ok"] is not None]
-    green = sum(1 for c in runnable if c["ok"])
+    # a check whose command could not start (exit 126/127) never ran a test: it is red, but it is counted in
+    # words, never as a failure - so a summary can never read as a test that failed when none ran
+    unstarted = [c for c in runnable if c.get("could_not_start")]
+    started = [c for c in runnable if not c.get("could_not_start")]
+    green = sum(1 for c in started if c["ok"])
     parts = []
-    if runnable:
+    if started:
         parts.append(f"{green} check{'s' * (green != 1)} passed"
-                     + (f", {len(runnable) - green} failed" if green != len(runnable) else ""))
-    else:
+                     + (f", {len(started) - green} failed" if green != len(started) else ""))
+    elif not unstarted:
         parts.append("no runnable checks")
     n_files = len(scope["owned_changed"]) + len(scope["outside"])
     parts.append(f"{n_files} file{'s' * (n_files != 1)} changed")
@@ -1251,18 +1278,27 @@ def _summary(criteria: list[dict], scope: dict, tamper: dict, regression: dict, 
         parts.append(f"{len(manual)} manual")
     r = regression
     if r["now"] is not None and (r["now"]["passed"] is not None or r["now"]["exit"] != 0):
-        txt = f"tests {_fmt_counts(r['now'])}"
-        if r["now"].get("timed_out"):   # cut off, not failed: say so and how to give it longer
-            txt = f"tests stopped after the {r['now']['timed_out']} s limit (set test_timeout: in the plan)"
-        if r["baseline"] is not None and r.get("scoped") is None:
-            txt += f" (was {_fmt_counts(r['baseline'])})"
-        if r["ok"] is False:
-            txt += " REGRESSION"
-        parts.append(txt)
+        if r["now"].get("exit") in COULD_NOT_START:
+            # the plan's `test:` suite could not start either: the same words as an accept line that could
+            # not, and never REGRESSION - no test ran, so nothing got worse than the baseline
+            unstarted.append({"out_tail": r.get("could_not_start") or ""})
+        else:
+            txt = f"tests {_fmt_counts(r['now'])}"
+            if r["now"].get("timed_out"):   # cut off, not failed: say so and how to give it longer
+                txt = f"tests stopped after the {r['now']['timed_out']} s limit (set test_timeout: in the plan)"
+            if r["baseline"] is not None and r.get("scoped") is None:
+                txt += f" (was {_fmt_counts(r['baseline'])})"
+            if r["ok"] is False:
+                txt += " REGRESSION"
+            parts.append(txt)
     if r.get("scoped") is not None:
         parts.append("regression " + (f"scoped to {len(r['scoped'])} test file(s)" if r["scoped"]
                                       else "skipped: no tests touch the changed files")
                      + f" (the whole suite runs {suite_where})")
+    if unstarted:
+        why = _first_line(unstarted[0].get("out_tail"))
+        parts.append(f"{len(unstarted)} check{'s' * (len(unstarted) != 1)} could not start"
+                     + (f" ({why})" if why else ""))
     return " · ".join(parts)
 
 
@@ -1597,6 +1633,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
                 item["cmd"] = cmd
             code, dur, out = _sh(cmd, ws, timeout)
             item.update(ok=code == 0, exit=code, dur_s=round(dur, 2), out_tail=out[-OUT_TAIL:])
+            if code in COULD_NOT_START:
+                item["could_not_start"] = True      # 126/127: the command never ran, so no test failed
         elif c.kind == "file":
             t0 = time.monotonic()
             p = os.path.join(ws, c.target or "")

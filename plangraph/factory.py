@@ -1381,6 +1381,20 @@ def _lane_answered_changes(rel: str, n, card: str, evs: list[dict], ix: Index, b
     ix.review_answered.setdefault(card, set()).add(last["id"])
 
 
+def _node_done_now(rel: str, nid: str) -> bool:
+    """Is this node `done` in the plan FILE right now?
+
+    The tick's plan was read when the pass started, and a landing check can wait minutes for the repo's landing
+    lock (`LandingLock`), so the owner can accept the node - or its pull request can merge - while the card
+    waits for its finishing step. Re-read before spending a landing check on finished work. A plan that cannot
+    be read is no proof the node is done: the check runs as usual."""
+    try:
+        node = svc.load_plan(svc.VAULT, rel).nodes.get(nid)
+    except Exception:  # noqa: BLE001 - an unreadable plan must never pass as "already done"
+        return False
+    return bool(node is not None and node.status == "done")
+
+
 def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str, board: str, reviewer: str) -> list[dict]:
     from . import policy, risk
     card = n.f("card")
@@ -1437,6 +1451,13 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
     lf = ix.land_failed.get(card)
     if lf and lf.get("event") == eid and lf.get("fingerprint") == fp["id"] and not _ci_base_moved(plan, lf):
         return []                                         # landing failed on exactly this state: the owner changes it first
+    if _node_done_now(rel, n.id):
+        # the node finished while the card waited for its finishing step (the owner accepted it, or its pull
+        # request merged): there is nothing left to check and nothing to announce. A landing check on finished
+        # work is a false alarm - the owner hears "the landing checks failed" about work they already accepted.
+        journal.emit("factory.landing_skipped", rel, "factory", n.id, card=card, event=eid,
+                     reason="node already done")
+        return []
     actions: list[dict] = []
     prev = ix.verify.get(card) or {}
     if prev.get("landing") and prev.get("event") == eid and prev.get("fingerprint") == fp["id"]:
