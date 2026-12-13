@@ -101,6 +101,15 @@ raises what needs the owner. Its journal events (all carry `card`):
   review.answered     {reviewer, event, verdict, light}   who answered a hand-off: the reviewer's profile (from the Kanban run),
                                                           the hand-off event id, verdict approve | changes, light = answered by a profile
                                                           other than the plan's main reviewer; once per event, both kinds
+  factory.reroute     {from_role, to_role, rounds, mode, applied, reason, held?, waiting?, blocked?, proposal?,
+                                                          gates, skipped, unblocked?, via?, refused?, restarted?}
+                                                          the lead moved a task that failed `REROUTE_ROUNDS` review rounds on
+                                                          one role to another: `applied` = the plan's `role::` was edited
+                                                          (autonomy auto, or the owner accepted the lead's proposal -- then
+                                                          `via: proposal` and `unblocked` says the wait was released); else a
+                                                          proposal was written for the owner and the card is held for the
+                                                          decision (`waiting`); `held` = no other role fits, or the owner did
+                                                          not take the proposed move up (`refused`); once per card per role
 
 Stall check (`_stall_check`, both flows): a running builder that shows no progress for `stall_minutes()` is parked
 and the task re-sent; `PLANGRAPH_STALL_MINUTES` or Settings `limits.stall_minutes` sets it (default 30). Progress is
@@ -619,6 +628,449 @@ def lane_reviewer_for(rel: str, plan, nid: str) -> str:
     from . import dispatch
     lane_cfg, _ = dispatch.lane_settings(plan.meta)
     return dispatch.light_reviewer(lane_cfg, dispatch.handoff_tier(rel, nid))
+
+
+# ---------------------------------------------------------------- the reroute --
+# A task that fails two review rounds on one role is moved to another one. The lead -- the factory
+# itself, which is what decides what happens to a failed card in the lane flow -- picks the row (see
+# `reroute_pick`), then either applies the `role::` edit itself (`autonomy: auto`) or writes a proposal
+# for the owner to accept (off and shadow, and auto when a gate fires: the adversarial case, the edit is
+# never applied directly). The task is then sent fresh: the card goes to the new role's profile and a
+# fresh `card.dispatched` freezes the new role snapshot, so the new role's round counter starts at zero
+# (`role_rounds`). With no row to move to, the card is held for the owner with the reason "failed N rounds
+# on <role>, no other role fits".
+#
+# A proposed move is settled the same way, later: the card is held while the proposal is open (blocked,
+# so the role that just failed it twice cannot take it a third time), and the next pass that sees the card
+# again reads the owner's decision -- accepted sends the task fresh on the role the proposal set
+# (`_reroute_send`, unblocking the card), dropped or accepted onto another role leaves it held
+# (`_reroute_after`). The `factory.reroute` entry is the once-per-card-per-role marker and carries the
+# proposal id, so no pass moves a task twice.
+#
+# The trigger is the count the reconciler keeps per card per role name (`Index.role_rounds`): a card whose
+# role has burned `REROUTE_ROUNDS` review rounds. `_lane_reroute` asks for it for every ready card, and
+# `_lane_reroute_settle` for a card the wait blocked; `reroute` refuses a card below the trigger and a
+# card it has already moved on this role, so asking twice never moves a task twice.
+REROUTE_ROUNDS = 2
+
+
+def reroute_rounds(rel: str, card: str, ix: "Index | None" = None) -> tuple[str, int]:
+    """The role a card is on now and the review rounds it has burned there: `(role name, rounds)`.
+
+    The role is the one the card's send froze (`card_role`), never the live rows of Settings > Roles, and
+    the rounds are the `changes` answers the reconciler journaled against that role (`role_rounds`). A card
+    a reroute has re-sent on another role starts that role's count at zero. `ix` is the caller's own pass
+    over the journal, when it has one (`_lane_reroute` does): without it the journal is read here.
+    """
+    name = (ix.card_role_name.get(card) if ix is not None else "") or card_role(rel, card).name
+    rounds = (ix.role_rounds if ix is not None else Index(rel).role_rounds).get(card) or {}
+    return name, int(rounds.get(name, 0))
+
+
+def _size_rank(size: str) -> int | None:
+    """Where a size sits on the engine's one scale (`analysis.SIZE_ORDER`), None for a size it does not know."""
+    from .analysis import SIZE_ORDER
+    s = str(size or "").strip().upper()
+    return SIZE_ORDER.index(s) if s in SIZE_ORDER else None
+
+
+def _self_review_problem(plan, role) -> str | None:
+    """Why a card on this role could not be sent: the profile that would review it is the one carrying it.
+
+    One reviewer reviews every role's work -- the plan's `reviewer:`, and its `reviewer_light:` for the T0
+    hand-offs -- so a row carried by either profile would be signed off by the profile that built it. The
+    send refuses that card (`dispatch.self_review_problem`), so such a row is no move at all.
+    """
+    from . import dispatch
+    profile = role_carrier(role)
+    if not profile:
+        return None
+    light = str(plan.meta.get("reviewer_light") or "").strip()
+    for who in (str(plan.meta.get("reviewer") or "").strip(), light):
+        if who:
+            why = dispatch.self_review_problem(profile, role, who, light)
+            if why:
+                return why
+    return None
+
+
+def reroute_pick(plan, nid: str, failing) -> dict:
+    """The role the lead moves this task to: `{"failing": name, "role": Role | None, "why": str}`.
+
+    The rules (the plan's `reroute` node):
+      - a different carrier profile from the role that failed;
+      - a `max_size` at least the task's size (a size the engine does not know is left to the send gate,
+        which refuses a task above its role's size anyway);
+      - the builder first when the failing role is not the builder, then the other rows in Settings order.
+    A row carried by something that is not a Hermes profile, and one whose profile is the profile that
+    would review it (`_self_review_problem`), is skipped: there is nowhere to send those cards. `role` is
+    None when no row fits, and `why` says so in plain words; `skipped` carries the plain reason for each
+    row that was passed over, for the journal.
+    """
+    from . import settings
+    n = plan.nodes.get(nid)
+    size = _size_rank(getattr(n, "size", "") if n is not None else "")
+    try:
+        from_profile = roles.carrier_profile(failing)
+    except (ValueError, AttributeError):
+        from_profile = ""
+    try:
+        rows = settings.all_roles()
+    except ValueError:
+        rows = []                  # a hand-broken store: no row to move to, never a crashed tick
+    cands = [r for r in rows if r.name != failing.name]
+    if failing.name != roles.BUILDER:
+        cands.sort(key=lambda r: 0 if r.name == roles.BUILDER else 1)   # stable: the others keep row order
+    skipped: list[str] = []
+    for r in cands:
+        profile = role_carrier(r)
+        if not profile:
+            skipped.append(f"{r.name} is not carried by a Hermes profile")
+            continue
+        if profile == from_profile:
+            skipped.append(f"{r.name} is carried by '{profile}', the profile that already failed it")
+            continue
+        cap = _size_rank(getattr(r, "max_size", ""))
+        if size is not None and cap is not None and size > cap:
+            skipped.append(f"the task's size is above the {r.name} role's max size {r.max_size}")
+            continue
+        why = _self_review_problem(plan, r)
+        if why:
+            skipped.append(why)
+            continue
+        return {"failing": failing.name, "role": r, "why": "", "skipped": skipped}
+    return {"failing": failing.name, "role": None, "why": "no other role fits", "skipped": skipped}
+
+
+def _reroute_marker(rel: str, card: str, from_role: str) -> dict | None:
+    """The `factory.reroute` entry already made for this card on this role: the once-per-card-per-role marker."""
+    for e in reversed(journal.read_entries(rel, kinds=["factory.reroute"])):
+        if e.get("card") == card and str(e.get("from_role") or "") == from_role:
+            return e
+    return None
+
+
+def _reroute_send(rel: str, plan, n, card: str, role, from_name: str) -> dict:
+    """Send a rerouted task fresh on its new role. -> {to_profile, moved, errors}.
+
+    The card goes to the new role's profile (`dispatch.card_profile`, so builder work keeps the plan's own
+    `assignee:`), and a fresh `card.dispatched` entry freezes the new role snapshot -- the snapshot
+    `card_role` reads, and what starts the new role's round count at zero. The entry copies the flow and the
+    reviewer the card's send froze, so the lane reconciler still judges the card and hands its work to the
+    reviewer it was promised. `assign` refuses a running card, so a card a worker holds keeps its worker and
+    only the journal records the move.
+    """
+    from . import dispatch
+    board = (plan.meta.get("board") or "").strip()
+    assignee = (plan.meta.get("assignee") or "").strip()
+    try:
+        profile = dispatch.card_profile(role, assignee)
+    except ValueError:                     # a carrier that is not a Hermes profile: nowhere to send it
+        profile = role_carrier(role)
+    prev = None
+    for e in journal.read_entries(rel, kinds=["card.dispatched"]):
+        if e.get("card") == card:
+            prev = e                        # the newest entry for this card wins
+    extra = {k: prev[k] for k in ("flow", "reviewer", "reviewer_model", "reviewer_provider", "board", "parents")
+             if prev and prev.get(k) not in (None, "", [])}
+    moved, errors = "", []
+    live = (ov.kanban_lookup([card]).get(card) or {}) if board else {}
+    who = str(live.get("assignee") or "").strip()
+    if board and profile and live.get("status") != "running" and who != profile:
+        ok, err = _kanban(board, "assign", card, profile)
+        if ok:
+            moved = profile
+            journal.emit("factory.reassigned", rel, "factory", n.id, card=card, from_profile=who, to=profile,
+                         reason=f"the lead moved it to the {role.name} role")
+        else:
+            errors.append(f"the card is still with {who or 'nobody'}, not {profile}: {err}")
+    journal.card_dispatched(rel, n.id, card, profile=profile, sent_role=role, reroute=True, reroute_from=from_name,
+                            **extra)
+    return {"to_profile": profile, "moved": moved, "errors": errors}
+
+
+def _reroute_proposal(rel: str, pid: str) -> dict | None:
+    """The reroute proposal `pid` as the store holds it now, None when there is none to read.
+
+    A hand-broken or emptied store answers None, and the caller reads that as a move the owner did not take
+    up (the card is held for them), never as a crashed tick.
+    """
+    from . import proposals
+    try:
+        return proposals.get(rel, pid)
+    except Exception:  # noqa: BLE001 - a store we cannot read is a decision we do not have
+        return None
+
+
+def _reroute_blocked_before(rel: str, card: str) -> bool:
+    """Whether the lead already blocked this card for a reroute: a card is held (blocked) at most once.
+
+    Kanban counts a re-block of the same kind after an unblock as an unblock loop and routes the card to
+    triage at the second one (`BLOCK_RECURRENCE_LIMIT`), and the owner putting the card back in front of its
+    worker is their own decision anyway (the same way an owner Send back starts the round cap again): the
+    lead records the hold, it does not fight the owner's action by blocking a second time.
+    """
+    for e in journal.read_entries(rel, kinds=["factory.reroute"]):
+        if e.get("card") == card and e.get("blocked"):
+            return True
+    return False
+
+
+def _reroute_wait_recorded(rel: str, card: str, pid: str) -> bool:
+    """Whether the lead already recorded the owner putting this card back in front of its worker.
+
+    A card the wait blocked, and that the owner puts back to `ready` while the proposal is open, is recorded
+    once (`restarted`): the owner's action stands, and from then on the lead leaves the card to the round
+    cap, so a further failed round on the failing role is still stopped and the journal does not grow an
+    entry per tick.
+    """
+    for e in journal.read_entries(rel, kinds=["factory.reroute"]):
+        if e.get("card") == card and str(e.get("proposal") or "") == pid and e.get("restarted"):
+            return True
+    return False
+
+
+def _reroute_hold(rel: str, plan, n, card: str, reason: str, *, from_role: str, rounds: int, mode: str,
+                  to_role: str | None = None, pid: str = "", held: bool = True, actor: str = "factory",
+                  skipped: list | None = None, **extra) -> dict:
+    """Hold a `ready` card for the owner with `reason`, journalled as a `factory.reroute` entry.
+
+    A card a worker is running is never blocked (that would orphan its worker), and a card the lead already
+    blocked for a reroute is not blocked again (`_reroute_blocked_before`); the journal records the hold
+    either way, and the entry is the once-per-card-per-role marker. `held` marks the end of the road (no
+    other role fits, or the owner did not take the proposed move up); a card waiting on a proposal nobody
+    has decided yet is journalled with `waiting` instead, so a later pass still knows to settle it.
+    """
+    board = (plan.meta.get("board") or "").strip()
+    live = (ov.kanban_lookup([card]).get(card) or {}) if board else {}
+    blocked, err = False, ""
+    if board and live.get("status") == "ready" and not _reroute_blocked_before(rel, card):
+        blocked, err = _kanban(board, "block", "--kind", "needs_input", card, reason)
+    journal.emit("factory.reroute", rel, actor, n.id, card=card, from_role=from_role, to_role=to_role,
+                 rounds=rounds, mode=mode, applied=False, held=bool(held), blocked=bool(blocked), reason=reason,
+                 skipped=skipped or [], **({"proposal": pid} if pid else {}),
+                 **({} if blocked or not err else {"error": err}), **extra)
+    out = {"node": n.id, "card": card, "from_role": from_role, "rounds": rounds, "did": "held", "ok": True,
+           "to_role": to_role, "reason": reason, "blocked": bool(blocked)}
+    return {**out, **({} if blocked or not err else {"errors": [err]})}
+
+
+def _reroute_unblock(rel: str, plan, n, card: str, reason: str) -> tuple[bool, str]:
+    """Put a card the lead held for a proposal back to `ready`, now the owner has decided it.
+
+    `unblock` is the only verb that returns a blocked card to ready, and the factory uses it here for the
+    owner's own decision -- they accepted the move, so the card goes back to work on the new role. A card
+    that is not blocked (a worker has it, or the wait never blocked it) is left alone.
+    """
+    board = (plan.meta.get("board") or "").strip()
+    live = (ov.kanban_lookup([card]).get(card) or {}) if board else {}
+    if not board or live.get("status") != "blocked":
+        return False, ""
+    return _kanban(board, "unblock", card, f"--reason={reason[:300]}")
+
+
+def _reroute_sent(rel: str, plan, n, card: str, to, from_name: str, rounds: int, mode: str, *,
+                  pid: str = "", gates: list | None = None, skipped: list | None = None, unblock: bool = False,
+                  reason: str = "", actor: str = "factory") -> dict:
+    """Send the card fresh on `to` and journal the move as applied -- the lead's own, or the owner's accept.
+
+    The send assigns the new role's profile and freezes the new role snapshot (`_reroute_send`); `unblock`
+    also releases a card the wait had blocked, which is what an accepted proposal needs. A failed verb is
+    reported, never raised: the journal still records the move.
+    """
+    sent = _reroute_send(rel, plan, n, card, to, from_name)
+    released, uerr = _reroute_unblock(rel, plan, n, card, reason) if unblock else (False, "")
+    errs = list(sent.get("errors") or []) + ([uerr] if uerr else [])
+    journal.emit("factory.reroute", rel, actor, n.id, card=card, from_role=from_name, to_role=to.name,
+                 rounds=rounds, mode=mode, applied=True, proposal=pid or None, gates=list(gates or []),
+                 reason=reason, to_profile=sent.get("to_profile") or None, skipped=skipped or [],
+                 **({"unblocked": True} if released else {}), **({"via": "proposal"} if pid else {}),
+                 **({"errors": errs} if errs else {}))
+    return {"node": n.id, "card": card, "from_role": from_name, "rounds": rounds, "did": "rerouted", "ok": True,
+            "to_role": to.name, "applied": True, "proposal": pid or None, "mode": mode, "reason": reason,
+            "to_profile": sent.get("to_profile"), "moved": sent.get("moved"), "unblocked": bool(released),
+            **({"errors": errs} if errs else {})}
+
+
+def _reroute_after(rel: str, plan, n, card: str, from_name: str, entry: dict) -> dict | None:
+    """The next step for a card whose reroute the journal already recorded (the `factory.reroute` marker).
+
+    None when the marker is the end of the road: the lead applied the move itself, or the card was held.
+    Otherwise the marker carries a proposal and this settles it, from what the owner did with it:
+      - still open: the card waits for them -- it is held (blocked) so the role that just failed it twice
+        cannot take it a third time while the decision is pending; a card the owner has since put back in
+        front of its worker is recorded once (`restarted`), reported as nothing, and then left alone, so
+        the round cap stops a further round on that role and no pass journals the same wait again;
+      - accepted, and the plan's `role::` now names the role the proposal set: the task is sent fresh on
+        that role (`_reroute_send`), and a card the wait had blocked is put back to `ready`;
+      - dropped, accepted onto another role than the proposal named, or gone from the store: the move did
+        not happen, so the card is held for the owner like a task with nowhere to go.
+    """
+    pid = str(entry.get("proposal") or "")
+    to_name = str(entry.get("to_role") or "")
+    rounds = int(entry.get("rounds") or 0)
+    if not pid or not to_name or entry.get("applied") or entry.get("held"):
+        return None                    # the move was applied, or the card was held: nothing left to do
+    mode = str(entry.get("mode") or mode_of(plan.meta))
+    skipped = list(entry.get("skipped") or [])
+    st = str((_reroute_proposal(rel, pid) or {}).get("status") or "")
+    if st == "open":
+        board = (plan.meta.get("board") or "").strip()
+        live = (ov.kanban_lookup([card]).get(card) or {}) if board else {}
+        if entry.get("waiting") and live.get("status") != "ready":
+            return None                # already held on this proposal: nothing left to do this pass
+        if _reroute_wait_recorded(rel, card, pid):
+            return None                # the owner has the card back in front of its worker: the wait is
+                                       # recorded, and the round cap is what a further round gets
+        reason = (f"failed {rounds} rounds on {from_name}: the lead proposes moving this task to "
+                  f"'{to_name}' (proposal {pid}); it needs your decision")
+        _reroute_hold(rel, plan, n, card, reason, from_role=from_name, rounds=rounds, mode=mode,
+                      to_role=to_name, pid=pid, held=False, waiting=True, restarted=True,
+                      gates=list(entry.get("gates") or []), skipped=skipped)
+        return None                    # recorded, not acted on: the round cap applies to this pass
+    if st == "accepted" and (n.f("role") or "").strip() == to_name:
+        from . import settings
+        to = settings.get_role(to_name)
+        if to is not None:
+            reason = (f"the task failed {rounds} review rounds on '{from_name}'; the owner accepted the move "
+                      f"to '{to_name}' (proposal {pid})")
+            return _reroute_sent(rel, plan, n, card, to, from_name, rounds, mode, pid=pid, unblock=True,
+                                 reason=reason, skipped=skipped)
+        reason = (f"failed {rounds} rounds on {from_name}: proposal {pid} moved the task to '{to_name}', a "
+                  f"role that is no longer in Settings > Roles; it needs your decision")
+        return _reroute_hold(rel, plan, n, card, reason, from_role=from_name, rounds=rounds, mode=mode,
+                             to_role=to_name, pid=pid, refused="role gone", skipped=skipped)
+    reason = (f"failed {rounds} rounds on {from_name}: the proposed move to '{to_name}' (proposal {pid}) "
+              f"was not taken up; it needs your decision")
+    return _reroute_hold(rel, plan, n, card, reason, from_role=from_name, rounds=rounds, mode=mode,
+                         to_role=to_name, pid=pid, refused=st or "gone", skipped=skipped)
+
+
+def reroute(rel: str, nid: str, card: str = "", *, plan=None, ix: "Index | None" = None,
+            actor: str = "factory") -> dict:
+    """Move a task that has failed `REROUTE_ROUNDS` review rounds on its role to another role.
+
+    The lead picks another role (`reroute_pick`) and then either applies the `role::` edit itself --
+    `autonomy: auto`, journalled as `factory.reroute` with both role names -- or writes a proposal
+    through `proposals.py` for the owner to accept (off, shadow, and auto when a gate fires). The task is
+    sent fresh (`_reroute_send`); a proposed move waits: the card is held (blocked) until the owner decides,
+    and the pass that sees it again reads their decision (`_reroute_after`: accepted sends the task fresh on
+    the new role, dropped leaves the card held). With no row that fits, the card is held with the reason
+    "failed N rounds on <role>, no other role fits".
+
+    `plan`/`ix` are the caller's own reads when it has them (`_lane_reroute` passes the tick's), so a pass
+    does not re-read the plan and the journal once per ready card.
+
+    Never moves a task twice on one role: the journal's `factory.reroute` entry for this card and this role
+    is the marker, so a card below the trigger, or one already moved (or held) on this role, is left alone.
+    `did` is one of: no reroute | rerouted | proposed | held | reroute failed.
+    """
+    plan = plan if plan is not None else svc.load_plan(svc.VAULT, rel)
+    n = plan.nodes.get(nid)
+    if n is None:
+        return {"node": nid, "did": "reroute failed", "ok": False, "errors": [f"no task '{nid}' in {rel}"]}
+    card = (card or n.f("card") or "").strip()
+    if not card:
+        return {"node": nid, "did": "no reroute", "ok": True, "why": "the task has no card yet"}
+    if n.status in ov.LANDED:
+        return {"node": nid, "did": "no reroute", "ok": True, "card": card, "why": f"the task is {n.status}"}
+    failing_name, rounds = reroute_rounds(rel, card, ix)
+    base = {"node": nid, "card": card, "from_role": failing_name, "rounds": rounds}
+    if rounds < REROUTE_ROUNDS:
+        return {**base, "did": "no reroute", "ok": True,
+                "why": f"failed {rounds} of {REROUTE_ROUNDS} rounds on '{failing_name}'"}
+    done = _reroute_marker(rel, card, failing_name)
+    if done is not None:
+        step = _reroute_after(rel, plan, n, card, failing_name, done)
+        return step if step is not None else {
+            **base, "did": "no reroute", "ok": True, "to_role": done.get("to_role"),
+            "why": "this card was already moved or held on this role"}
+    pick = reroute_pick(plan, nid, card_role(rel, card))
+    mode = mode_of(plan.meta)
+    if pick["role"] is None:
+        reason = f"failed {REROUTE_ROUNDS} rounds on {failing_name}, no other role fits"
+        held = _reroute_hold(rel, plan, n, card, reason, from_role=failing_name, rounds=rounds, mode=mode,
+                             actor=actor, skipped=pick.get("skipped") or [])
+        return {**base, "did": "held", "ok": True, "to_role": None, "reason": reason,
+                "blocked": held["blocked"], **({} if held.get("errors") else {})}
+    to = pick["role"]
+    op = {"op": "set", "node": nid, "field": "role", "value": to.name}
+    reason = f"the task failed {rounds} review rounds on '{failing_name}'; the lead moves it to '{to.name}'"
+    applied, pid, gates = False, "", []
+    try:
+        if mode == "auto":
+            res = svc.apply_or_propose(rel, [op], actor=actor, source="factory", reason=reason)
+            applied = bool(res.get("applied"))
+            if not applied:                # a gate fired (finished work, a plan switch): the owner decides
+                pid = str((res.get("proposal") or {}).get("id") or "")
+                gates = list(res.get("gates") or [])
+        else:
+            from . import proposals
+            pid = str((proposals.create(rel, [op], reason=reason, actor=actor, source="factory")).get("id") or "")
+    except Exception as e:  # noqa: BLE001 - ProposalError, OpError, Conflict, a broken store: report, never crash a tick
+        return {**base, "did": "reroute failed", "ok": False, "to_role": to.name, "errors": [str(e)]}
+    if applied:
+        return _reroute_sent(rel, plan, n, card, to, failing_name, rounds, mode, gates=gates, actor=actor,
+                             reason=reason, skipped=pick.get("skipped") or [])
+    if not pid:
+        # no proposal to settle: the card is held rather than left to the role that just failed it twice
+        reason = (f"failed {rounds} rounds on {failing_name}: the move to '{to.name}' could not be proposed; "
+                  f"it needs your decision")
+        held = _reroute_hold(rel, plan, n, card, reason, from_role=failing_name, rounds=rounds, mode=mode,
+                             to_role=to.name, gates=gates, actor=actor, skipped=pick.get("skipped") or [])
+        return {**base, "did": "held", "ok": True, "to_role": to.name, "reason": reason, "gates": gates,
+                "blocked": held["blocked"], **({} if held.get("errors") else {})}
+    # the move is the owner's to make: the card waits on the proposal, blocked, so the role that just
+    # failed it twice cannot take it a third time before the decision lands
+    wait_reason = (f"failed {rounds} rounds on {failing_name}: the lead proposes moving this task to "
+                   f"'{to.name}' (proposal {pid}); it needs your decision")
+    held = _reroute_hold(rel, plan, n, card, wait_reason, from_role=failing_name, rounds=rounds, mode=mode,
+                         to_role=to.name, pid=pid, held=False, waiting=True, gates=gates, actor=actor,
+                         skipped=pick.get("skipped") or [])
+    return {**base, "did": "proposed", "ok": True, "to_role": to.name, "applied": False, "proposal": pid,
+            "gates": gates, "mode": mode, "reason": wait_reason, "blocked": held["blocked"],
+            **({} if held.get("errors") else {})}
+
+
+def _lane_reroute(rel: str, plan, n, card: str, ix: Index) -> list[dict]:
+    """The lead moves a ready card that has failed `REROUTE_ROUNDS` rounds on its role to another role.
+
+    One step of the lane reconciler, for a `ready` card (the card is back with its role's worker after a
+    failed round): it asks `reroute` once per card per role -- the journal entry is the marker -- and
+    reports what it did. `reroute` also settles a proposal the owner has decided since (accepted sends the
+    task fresh on the new role, dropped holds it), so a card put back in front of its worker while a
+    proposal was open is settled here too. Skipped while Settings > Roles lists no role besides the
+    builder: with nowhere to move a task to, the round cap is what a twice-failed card gets, and a plan
+    that uses no roles keeps exactly the sending and stopping it had before roles existed.
+    """
+    from . import settings
+    try:
+        if len(settings.all_roles()) < 2:
+            return []
+    except ValueError:
+        return []                      # a hand-broken store: never a crashed tick
+    r = reroute(rel, n.id, card, plan=plan, ix=ix)
+    return [r] if r.get("did") in ("rerouted", "proposed", "held") else []
+
+
+def _lane_reroute_settle(rel: str, plan, n, card: str, ix: Index) -> list[dict]:
+    """The owner decided the reroute proposal a card was held on: the accepted move is sent fresh here.
+
+    A card the wait blocked is not `ready`, so `_lane_reroute` never sees it: this is the other end of the
+    same step, for a card whose role already has a `factory.reroute` entry. A card with no such entry -- one
+    blocked by the round cap, a stop, or the owner -- is not this step's business and reports nothing.
+    """
+    from . import settings
+    try:
+        if len(settings.all_roles()) < 2:
+            return []
+    except ValueError:
+        return []
+    failing_name, _rounds = reroute_rounds(rel, card, ix)
+    if _reroute_marker(rel, card, failing_name) is None:
+        return []
+    r = reroute(rel, n.id, card, plan=plan, ix=ix)
+    return [r] if r.get("did") in ("rerouted", "held") else []
 
 
 def _policy():
@@ -1356,8 +1808,11 @@ def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
 
     Per open card, by its Kanban state: `review` assigned to anyone but its card's reviewer (the light profile for
     T0 work, else the plan's) is reassigned; a stop
-    (blocked, gave_up, triage-routed) is raised once per Kanban event; a `ready` card whose reviewer has asked for
-    changes more than `max_rounds:` times (default 2) is blocked for the owner; a `done` card that a reviewer
+    (blocked, gave_up, triage-routed) is raised once per Kanban event, unless the card was waiting on a
+    reroute proposal the owner has now decided (`_lane_reroute_settle`: accepted sends the task fresh on the
+    new role); a `ready` card that has failed
+    `REROUTE_ROUNDS` review rounds on its role is moved to another one first (`_lane_reroute`), and one whose
+    reviewer has asked for changes more than `max_rounds:` times (default 2) is blocked for the owner; a `done` card that a reviewer
     approved gets its checks re-run on the exact worktree state, a policy decision and, in auto mode, the merge
     and `status:: done`. Every review answer is journaled as `review.answered` (the answering profile from the
     Kanban run, the hand-off event, verdict approve | changes, the light flag) - once per event, both kinds, as a
@@ -1404,9 +1859,15 @@ def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
         if st == "review" and want and (k.get("assignee") or "").strip() != want:
             actions.append(_lane_reassign(rel, n, card, board, want, (k.get("assignee") or "").strip()))
         elif st in ("blocked", "triage"):
-            actions += _lane_raise_stop(rel, n, card, evs, ix, k)
+            rr = _lane_reroute_settle(rel, plan, n, card, ix)   # the owner decided a reroute proposal
+            actions += rr
+            if not rr:                                          # nothing settled: a stop is raised as always
+                actions += _lane_raise_stop(rel, n, card, evs, ix, k)
         elif st == "ready":
-            actions += _lane_round_cap(rel, n, card, board, evs, ix, cap)
+            rr = _lane_reroute(rel, plan, n, card, ix)      # the lead moves a twice-failed task to another role
+            actions += rr
+            if not rr:                                      # a move (or a hold) settles the card this tick
+                actions += _lane_round_cap(rel, n, card, board, evs, ix, cap)
         elif st == "done":
             actions += _lane_done(rel, plan, n, k, evs, ix, mode, board, reviewer)
     if not finished_only:
