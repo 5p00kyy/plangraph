@@ -1032,14 +1032,26 @@ def _plan_base(plan) -> str | None:
     return ws[len("worktrees:"):].strip() or None if ws.startswith("worktrees:") else None
 
 
-def _node_branch(repo: str, n, wt: str = "") -> str | None:
+def _node_branch(repo: str, n, wt: str = "", plan_rel: str = "") -> str | None:
     """The branch that holds this node's work, if one exists in `repo`: the card worktree's own branch, else
-    the node's `branch::`, else the branch the `worktree::` path names (plangraph/<plan-hash>/<node>)."""
+    the name dispatch recorded for the card (`dispatch.branch_of`, `<type>/<task id>`), else the node's
+    `branch::`, else the branch the `worktree::` path names (plangraph/<plan-hash>/<node>, the naming before
+    branches were named that way).
+
+    `plan_rel` is the plan the card belongs to, whose journal holds the recorded name; without it (a caller
+    that has only the node) the recorded name is skipped and the older namings answer alone. A recorded name
+    whose branch is gone falls through to them, so a deleted branch is not an exception."""
     if wt and Path(wt).is_dir():
         b = _git_out(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         if b and b != "HEAD":
             return b
-    cands = [n.f("branch").strip()]
+    cands: list[str] = []
+    if plan_rel:
+        from . import dispatch   # lazily: dispatch imports this module
+        rec = dispatch.branch_of(plan_rel, getattr(n, "id", "") or "")
+        if rec:
+            cands.append(rec)
+    cands.append(n.f("branch").strip())
     m = re.search(r"plangraph-worktrees/([^/]+)/([^/]+)/?$", wt or "")
     if m:
         cands.append(f"plangraph/{m.group(1)}/{m.group(2)}")
@@ -1063,7 +1075,7 @@ def unmerged_branch(rel: str, nid: str) -> dict | None:
     repo = _repo(plan)
     if not repo or not Path(repo).is_dir():
         return None
-    b = _node_branch(repo, n, n.f("worktree").strip())
+    b = _node_branch(repo, n, n.f("worktree").strip(), rel)
     if not b:
         return None
     base = _plan_base(plan) or _git_out(repo, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip() or None

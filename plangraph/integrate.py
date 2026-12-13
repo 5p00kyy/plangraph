@@ -88,13 +88,21 @@ def wave_nodes(plan_rel: str, wave: int | None = None, nodes: list[str] | None =
 
 def _branch_of(plan_rel: str, plan: Plan, nid: str, repo: str) -> tuple[str | None, str]:
     """The node's landed branch in `repo` and where the name came from; (None, '') when the node
-    has no branch there (its work was never cut, or the branch is gone). First match wins: the
-    node's own `branch::`, then the branch naming of its `worktree::` path, then the card-
-    worktree naming convention dispatch cuts with (`plangraph/<plan-hash>/<node>`)."""
+    has no branch there (its work was never cut, or the branch is gone). First match wins: the name
+    dispatch recorded for the card (`dispatch.branch_of`, `<type>/<task id>`), then the node's own
+    `branch::`, then the branch naming of its `worktree::` path, then the card-worktree naming
+    convention dispatch cut before branches were named that way (`plangraph/<plan-hash>/<node>`).
+
+    The recorded name is only a candidate, not an answer: a card whose branch was deleted falls
+    through to the older namings, and a card sent before dispatch recorded names has none at all —
+    both are still found."""
     n = plan.nodes.get(nid)
     if n is None or not repo:
         return None, ""
     cands: list[tuple[str, str]] = []
+    rec = dispatch.branch_of(plan_rel, nid)
+    if rec:
+        cands.append((rec, "dispatch"))
     b = n.f("branch").strip()
     if b:
         cands.append((b, "branch::"))
