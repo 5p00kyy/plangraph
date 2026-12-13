@@ -1,15 +1,17 @@
 """`plangraph update --check`: the newest release, how this install got here, and the one line it prints.
 
-The HTTP call is always stubbed (update._fetch): no test touches the network, and the 24 h cache lives
-under a temp XDG_DATA_HOME, never the real data folder.
+`plangraph update` itself: the steps it runs as stubbed subprocesses (update._run), the server it asks
+as a stubbed GET (update._get_json), the poll clock as a stubbed sleep (update._sleep/_clock), and the
+one confirmation as a stubbed input — no test touches the network or the real install.
 """
 import json
 import sys
 import time
+import types
 
 import pytest
 
-from plangraph import cli, registry, service, update
+from plangraph import cli, registry, service, settings, update
 
 WHEEL = "https://github.com/5p00kyy/plangraph/releases/download/v0.3.0/plangraph-0.3.0-py3-none-any.whl"
 
@@ -282,7 +284,278 @@ def test_update_check_says_up_to_date(vault, data_home, capsys, monkeypatch, pay
 
 
 def test_update_without_check_says_what_it_needs(vault, data_home, capsys, monkeypatch):
-    _FakeFetch(monkeypatch, release())
-    code, out = run(capsys, "update")
+    # the old contract (a bare `update` refusing without --check) is replaced below by the run tests:
+    # a bare `plangraph update` now updates. Kept here as the offline branch of the new contract.
+    _FakeFetch(monkeypatch, None)
+    monkeypatch.setattr(update, "how_installed", lambda: "pipx")
+    code, out = run(capsys, "update", "--yes")
     assert code == 1
-    assert out.startswith("ERROR: ") and "\n" not in out and "--check" in out
+    assert out.startswith("ERROR: ") and "\n" not in out and "nothing changed" in out
+
+
+# ---- plangraph update: the run, its steps, its confirmation, its failures -----------------------------------
+
+class _FakeResult:
+    """What a stubbed subprocess reports: returncode, stdout, stderr."""
+
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+class _FakeRunner:
+    """Stands in for update._run: records every argv, answers from the first `answers` entry whose
+    prefix matches, and falls back to `default`. No test touches the real install."""
+
+    def __init__(self, monkeypatch, answers=None, default=None):
+        self.calls, self.answers = [], list(answers or [])
+        self.default = default if default is not None else _FakeResult()
+        monkeypatch.setattr(update, "_run", self)
+
+    def __call__(self, argv, timeout=300):
+        self.calls.append(list(argv))
+        for match, result in self.answers:
+            if list(argv)[:len(match)] == list(match):
+                return result
+        return self.default
+
+
+class _FakeServer:
+    """Stands in for update._get_json: every call answers with `payload` (None = nothing listening)."""
+
+    def __init__(self, monkeypatch, payload=None):
+        self.calls, self.payload = [], payload
+        monkeypatch.setattr(update, "_get_json", self)
+
+    def __call__(self, url, timeout=5):
+        self.calls.append(url)
+        return self.payload
+
+
+class _ScriptedServer:
+    """Stands in for update._get_json: answers from `script` in order, the last entry repeating. Models
+    a server that is not up yet and then comes up — what a `Type=simple` restart looks like."""
+
+    def __init__(self, monkeypatch, script):
+        self.calls, self.script = [], list(script)
+        monkeypatch.setattr(update, "_get_json", self)
+
+    def __call__(self, url, timeout=5):
+        self.calls.append(url)
+        return self.script[min(len(self.calls) - 1, len(self.script) - 1)]
+
+
+def _no_real_wait(monkeypatch):
+    """The poll clock for tests that run the deadline out: every _sleep advances it, so the bounded
+    deadline passes without real time. The check still polls; only the waiting is stubbed."""
+    clock = [0.0]
+    monkeypatch.setattr(update, "_clock", lambda: clock[0])
+    monkeypatch.setattr(update, "_sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+
+DOCTOR_CLEAN = json.dumps([{"id": "hermes", "state": "ok", "say": "Hermes Agent is installed.", "fix": ""}])
+LAST_SETUP = {"preset": "local", "names": {"builder": "fb", "reviewer": "rv", "planner": "pl"},
+              "at": "2026-12-01T00:00:00"}
+UNIT_LINE = "plangraph.service\tenabled\t\n"
+
+
+@pytest.fixture()
+def upd(vault, data_home, monkeypatch):
+    """A pipx install of 0.2.1 with 0.3.0 out: every external call stubbed, the server answering the new
+    version, doctor clean, the last setup remembered, the unit present. Tests flip one stub at a time."""
+    monkeypatch.setattr("plangraph.__version__", "0.2.1")
+    monkeypatch.setattr(update, "how_installed", lambda: "pipx")
+    _FakeFetch(monkeypatch, release())
+    monkeypatch.setenv("PLANGRAPH_VAULT", str(vault))
+    monkeypatch.delenv("PLANGRAPH_HOST", raising=False)
+    monkeypatch.delenv("PLANGRAPH_PORT", raising=False)
+    monkeypatch.setattr(registry, "last_setup", lambda: dict(LAST_SETUP))
+    server = _FakeServer(monkeypatch, {"version": "0.3.0", "build": "b"})
+    runner = _FakeRunner(monkeypatch, answers=[(["systemctl", "--user", "list-unit-files"],
+                                                _FakeResult(0, UNIT_LINE))],
+                         default=_FakeResult(0, DOCTOR_CLEAN))
+    return types.SimpleNamespace(runner=runner, server=server, vault=vault)
+
+
+def test_pipx_update_runs_the_steps_in_order_and_says_what_it_found(upd, capsys):
+    code, out = run(capsys, "update", "--yes")
+    assert code == 0
+    assert [c[:3] for c in upd.runner.calls] == [
+        ["pipx", "install", "--force"],
+        ["plangraph", "hermes", "setup"],
+        ["systemctl", "--user", "list-unit-files"],
+        ["systemctl", "--user", "restart"],
+        ["plangraph", "hermes", "doctor"],
+    ]
+    assert upd.runner.calls[1] == ["plangraph", "hermes", "setup", "--preset", "local", "--apply",
+                                   "--builder", "fb", "--reviewer", "rv", "--planner", "pl"]
+    assert out.startswith("0.2.1 -> 0.3.0 (pipx)")
+    assert "installed 0.3.0 (pipx install --force)" in out
+    assert "hermes setup re-applied (preset local)" in out
+    assert "restarted plangraph.service" in out
+    assert "server: plangraph 0.3.0 at http://127.0.0.1:8470/api/version" in out
+    assert f"plans folder: {upd.vault} (Settings), still there" in out
+    assert "hermes doctor: clean" in out
+
+
+def test_the_one_confirmation_runs_the_update_when_answered_yes(upd, capsys, monkeypatch):
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda: (asked.append(1), "y")[1])
+    code, out = run(capsys, "update")
+    assert code == 0
+    assert len(asked) == 1                            # exactly one confirmation
+    assert "Update 0.2.1 -> 0.3.0 via pipx? [y/N]" in out
+    assert any(c[0] == "pipx" for c in upd.runner.calls)
+
+
+def test_a_no_to_the_confirmation_changes_nothing(upd, capsys, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda: "n")
+    code, out = run(capsys, "update")
+    assert code == 0
+    assert "nothing changed: 0.2.1 stays installed" in out
+    assert upd.runner.calls == []
+
+
+def test_no_terminal_to_ask_changes_nothing(upd, capsys, monkeypatch):
+    def eof():
+        raise EOFError
+    monkeypatch.setattr("builtins.input", eof)
+    code, out = run(capsys, "update")
+    assert code == 0
+    assert "nothing changed: 0.2.1 stays installed" in out
+    assert upd.runner.calls == []
+
+
+def test_up_to_date_runs_nothing(upd, capsys, monkeypatch):
+    _FakeFetch(monkeypatch, release(tag="v0.2.1"))
+    code, out = run(capsys, "update", "--yes")
+    assert code == 0
+    assert out.startswith("up to date")
+    assert upd.runner.calls == []
+
+
+@pytest.mark.parametrize("mode,expect", [
+    ("source", ["git pull", "pipx install --force ."]),
+    ("pip", ["python -m pip install --upgrade " + WHEEL]),
+    ("unknown", ["python -m pip install --upgrade " + WHEEL]),
+])
+def test_other_installs_print_the_exact_commands_instead_of_running(upd, capsys, monkeypatch, mode, expect):
+    monkeypatch.setattr(update, "how_installed", lambda: mode)
+    code, out = run(capsys, "update", "--yes")
+    assert code == 0
+    assert f"(0.2.1 -> 0.3.0 ({mode}))" in out or f"({mode})" in out
+    for line in expect:
+        assert line in out
+    assert upd.runner.calls == []
+
+
+def test_a_failed_reinstall_stops_before_setup_and_restart_and_says_the_old_version(upd, capsys, monkeypatch):
+    runner = _FakeRunner(monkeypatch, answers=[(["pipx"], _FakeResult(1, "", "Connection reset by peer"))],
+                         default=_FakeResult(0, DOCTOR_CLEAN))
+    code, out = run(capsys, "update", "--yes")
+    assert code == 1
+    assert out.startswith("ERROR: ")
+    assert "0.2.1 is still installed" in out
+    assert "setup and restart were not run" in out
+    assert [c[:2] for c in runner.calls] == [["pipx", "install"]]
+
+
+def test_a_release_without_a_wheel_is_said_plainly(upd, capsys, monkeypatch):
+    payload = release()
+    payload["assets"] = [{"name": "x.tar.gz", "browser_download_url": "https://example.invalid/x.tar.gz"}]
+    _FakeFetch(monkeypatch, payload)
+    code, out = run(capsys, "update", "--yes")
+    assert code == 1
+    assert "no wheel asset" in out and "stays installed" in out
+    assert upd.runner.calls == []
+
+
+def test_a_failed_setup_is_said_and_the_restart_still_runs(upd, capsys, monkeypatch):
+    _FakeRunner(monkeypatch, answers=[
+        (["plangraph", "hermes", "setup"], _FakeResult(1, "", "boom")),
+        (["systemctl", "--user", "list-unit-files"], _FakeResult(0, UNIT_LINE)),
+    ], default=_FakeResult(0, DOCTOR_CLEAN))
+    code, out = run(capsys, "update", "--yes")
+    assert code == 1
+    assert "plangraph hermes setup failed (exit 1)" in out
+    assert "restarted plangraph.service" in out
+
+
+def test_no_setup_remembered_is_said_and_skipped(upd, capsys, monkeypatch):
+    monkeypatch.setattr(registry, "last_setup", lambda: None)
+    code, out = run(capsys, "update", "--yes")
+    assert code == 0
+    assert "nothing remembered on this machine (never applied); skipped" in out
+    assert not any(c[:3] == ["plangraph", "hermes", "setup"] for c in upd.runner.calls)
+
+
+def test_a_missing_unit_is_said_plainly(upd, capsys, monkeypatch):
+    runner = _FakeRunner(monkeypatch, answers=[(["systemctl", "--user", "list-unit-files"], _FakeResult(0, ""))],
+                         default=_FakeResult(0, DOCTOR_CLEAN))
+    code, out = run(capsys, "update", "--yes")
+    assert code == 0
+    assert "no plangraph.service unit" in out and "restart it by hand" in out
+    assert not any("restart" in c for c in runner.calls)
+
+
+def test_systemctl_missing_is_said_plainly(upd, capsys, monkeypatch):
+    def no_systemctl(argv, timeout=300):
+        if argv[0] == "systemctl":
+            raise FileNotFoundError(2, "No such file or directory: 'systemctl'")
+        return _FakeResult(0, DOCTOR_CLEAN)
+    monkeypatch.setattr(update, "_run", no_systemctl)
+    code, out = run(capsys, "update", "--yes")
+    assert code == 0
+    assert "systemctl is not on PATH" in out
+
+
+def test_a_server_still_on_the_old_version_is_a_finding(upd, capsys, monkeypatch):
+    server = _FakeServer(monkeypatch, {"version": "0.2.1", "build": "b"})
+    _no_real_wait(monkeypatch)                        # the restart poll runs its deadline out on the stubbed clock
+    code, out = run(capsys, "update", "--yes")
+    assert code == 1
+    assert "server: still 0.2.1" in out
+    assert len(server.calls) > 1                       # polled until the deadline, not a single probe
+
+
+def test_a_server_that_is_not_answering_is_a_finding(upd, capsys, monkeypatch):
+    server = _FakeServer(monkeypatch, None)
+    _no_real_wait(monkeypatch)                         # the restart poll runs its deadline out on the stubbed clock
+    code, out = run(capsys, "update", "--yes")
+    assert code == 1
+    assert "nothing answering" in out
+    assert len(server.calls) > 1
+
+
+def test_a_restarted_server_that_takes_its_time_is_waited_for(upd, capsys, monkeypatch):
+    # A `Type=simple` unit: `systemctl restart` returns before the server listens (~1 s measured on this
+    # host), so the check must poll for the new version, not call a successful update a failure.
+    server = _ScriptedServer(monkeypatch, [None,
+                                           {"version": "0.2.1", "build": "b"},
+                                           {"version": "0.3.0", "build": "b"}])
+    slept = []
+    monkeypatch.setattr(update, "_sleep", slept.append)
+    code, out = run(capsys, "update", "--yes")
+    assert code == 0
+    assert "server: plangraph 0.3.0 at http://127.0.0.1:8470/api/version" in out
+    assert len(server.calls) == 3                      # it waited through the not-yet-up answers
+    assert slept == [update.POLL_INTERVAL_SECONDS] * 2
+
+
+def test_a_gone_plans_folder_is_a_finding(upd, capsys, monkeypatch):
+    monkeypatch.setenv("PLANGRAPH_VAULT", str(upd.vault / "gone"))
+    code, out = run(capsys, "update", "--yes")
+    assert code == 1
+    assert "is gone (Settings still names it)" in out
+
+
+def test_a_doctor_that_is_not_clean_is_said_with_its_first_fix(upd, capsys, monkeypatch):
+    doctor = json.dumps([{"id": "hermes", "state": "fix",
+                          "say": "Hermes Agent is not installed, so nothing can run tasks.",
+                          "fix": "install Hermes Agent"}])
+    _FakeRunner(monkeypatch, answers=[
+        (["systemctl", "--user", "list-unit-files"], _FakeResult(0, UNIT_LINE)),
+        (["plangraph", "hermes", "doctor"], _FakeResult(1, doctor, "")),
+    ], default=_FakeResult(0, DOCTOR_CLEAN))
+    code, out = run(capsys, "update", "--yes")
+    assert code == 1
+    assert "hermes doctor: not clean — Hermes Agent is not installed" in out
