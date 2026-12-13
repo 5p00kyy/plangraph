@@ -6,6 +6,10 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+Plan format: unchanged
+
 ### Added
 - **`plangraph update`** installs the newest release the way this copy was installed. A pipx install is reinstalled from the release's wheel, the agent profiles are set up again with the choices made the first time, the service is restarted when there is one, and it ends by saying which version is answering. A clone or a plain pip install gets the exact commands printed instead.
 - **`plangraph update --check`** says in one line whether a newer release is out. It asks GitHub at most once a day and says nothing alarming when offline.
@@ -14,9 +18,10 @@ All notable changes to plangraph are recorded here. The format follows
 - **A warning when Hermes is older** than this plangraph expects. It never refuses to start.
 - **An idle factory says why**: waiting on you, on a dependency, on a limit, or finished.
 - **`scripts/run_main.sh`** for a maintainer who runs `main`: it installs the newest commit, checks it, and puts the previous build back if the check fails (docs/RELEASING.md).
-- **The factory's messages can be turned off**, per plan with a `notify: off` line or for every plan with the `notify.target` setting (Settings > factory); the skip is written to the journal either way.
+- **The factory's messages can be turned off**, per plan with a `notify: off` line or for every plan with the `notify.target` setting (Settings > General); the skip is written to the journal either way.
 
 ### Changed
+- **Comments that cite the plan are caught before review.** An added line that names a task id or says which task owns a file is reported with the other pre-review findings, so code reads on its own.
 - **One message per stuck task.** A task that is stuck or failed reaches you once through Hermes' home channel, not on every pass.
 - **Landing by pull request runs less locally.** Under `land: pr` the factory runs the task's own checks and the tests that touch the changed files; the pull request's checks run the whole suite.
 - **A paused factory still reviews and lands finished work.** Pausing stops new work from being sent, nothing else.
@@ -28,6 +33,13 @@ All notable changes to plangraph are recorded here. The format follows
 - The command line no longer breaks when `PYTHONPATH` leaks in from another program's environment.
 - Finished work is counted from the journal, so a task that landed is not counted twice or missed after its card is archived.
 - Private names and paths in a change are caught before review, not at landing.
+- The factory no longer re-checks or announces a task that is already done, and a check that could not start is reported as that, not as a regression.
+- Uncommitted leftovers in a task's working copy (generated files, stray output) are dealt with before landing instead of stopping it.
+- Processes a finished task left running are ended, and a working copy is never removed while something is still running in it.
+- One landing check runs per repository at a time, so two landings cannot trip over each other.
+- `updates.check` and `notify.target` can be read and set with `plangraph config`, not only in the app.
+
+Plan format: unchanged. `notify: off` is a new optional value; plans written for 0.2 open as they are.
 
 ## [0.2.1] - 2026-12-09
 
@@ -91,7 +103,8 @@ First public release.
 ### Security
 - API keys you add go straight into Hermes's `.env` (mode 600 for a new file) and never onto a command line, into plangraph's settings, the journal or a log.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/5p00kyy/plangraph/compare/v0.1.0...v0.1.1

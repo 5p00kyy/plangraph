@@ -1316,7 +1316,7 @@ def _plan_url(rel: str, node_id: str | None) -> str:
 def _notify_owner(rel: str, node_id: str | None, key: str, why: str) -> None:
     """Tell the owner a task stopped, once per `key` (`notify.once`), with the plan link. The plan's `notify:`
     frontmatter names the target (`telegram`, `telegram:123`, ...); absent it is the `notify.target` setting
-    (Settings > factory), and absent that the home channel. `off`, `none` or `false` - the plan's or the
+    (Settings > General), and absent that the home channel. `off`, `none` or `false` - the plan's or the
     setting's - sends nothing and journals `factory.notify_skipped` once per key instead (`notify.skipped`).
     Never raises: a message that cannot go out is journaled `factory.notify_failed` and the tick carries on."""
     from . import notify, settings
