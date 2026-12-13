@@ -222,11 +222,47 @@ def _run(fn, *a, **kw):
         raise _err(e) from e
 
 
+# ------------------------------------------------------------------------------------------------ updates --
+# `updates.check` (Settings > General): may the app ask GitHub for a newer release? Off by default -
+# nothing leaves the machine unless asked, and setup asks once so the user chooses.
+# The schema entry is registered here, at import, because this node
+# owns api.py: settings.py's SCHEMA grows by one bool, so the Settings screen, POST /api/settings
+# and settings.get learn the key the same way they learn every other one. A bare `plangraph config`
+# process does not import api, so it does not list the key; wiring it into the CLI is left to
+# whoever next owns cli.py (up-run).
+def _register_updates_check() -> None:
+    from . import settings
+    if "updates.check" in settings.BY_KEY:
+        return
+    s = settings.Setting(
+        key="updates.check", section="general", label="Check for updates",
+        help="On: the app asks GitHub once a day whether a newer plangraph is out, and the home "
+             "screen says so, quietly, when one is. Off: nothing leaves the machine unless you run "
+             "`plangraph update --check` yourself.",
+        type="bool", default=False, order=5)
+    settings.SCHEMA = settings.SCHEMA + (s,)
+    settings.BY_KEY[s.key] = s
+
+
+_register_updates_check()
+
+
 @app.get("/api/version")
 def api_version():
-    """The plangraph release this server runs (pyproject.toml is the one source) and the UI build id."""
+    """The plangraph release this server runs (pyproject.toml is the one source) and the UI build id.
+
+    With `updates.check` on, `latest` too: the newest stable release newer than this one, read from
+    update.latest()'s 24 h cache. Absent when the check is off, GitHub is unreachable or malformed,
+    or this install is already current - the home screen's quiet notice answers only to `latest`
+    being there."""
     from . import __version__
-    return JSONResponse({"version": __version__, "build": web_version()}, headers={"Cache-Control": "no-cache"})
+    out = {"version": __version__, "build": web_version()}
+    from . import settings, update
+    if settings.get("updates.check"):
+        latest = update.latest()
+        if update.is_newer(latest, __version__):
+            out["latest"] = latest
+    return JSONResponse(out, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/plans")
