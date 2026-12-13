@@ -6,8 +6,19 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Roles you can add.** A role is a row you add in Settings > Who does what > Roles: a name, one line saying what kind of work it is for, the Hermes profile that carries it out, how many of its tasks may run at once, the largest task size it takes, and — only when its profile is billed per call — a dollar limit per task. A task names its role with a `role::` line; no line means the builder, and an unknown or removed role is built by the builder with a plan-check warning. Sending, rework, the hand-off to review and the ledger all follow the task's role, and a role you edit or remove applies to the tasks sent afterwards, never to one already running. See "Roles" in docs/roles.md.
+- **The look check.** An `accept:: look: <glob> [min N]` line names screenshots a finished task left in its own working copy; a role whose model can see scores them against a fixed rubric in one call, and the score and the numbered defects go in the journal. A score under the line's pass mark (7 out of 10 by default) sends the task back to its role with the defects as the note, before the reviewer sees it. See docs/look-check.md.
+
 ### Changed
 - Task branches are named `<type>/<task>` (`fix/landing-lock`, `feat/role-registry`) from the task's `type::` line, or guessed from its files and title when it has none, instead of the older `plangraph/<hash>/<task>` name.
+
+### Fixed
+- **A task past its dollar limit is held.** A running task on a role billed per call is stopped and held once its spend reaches the role's dollar limit, with the amount in the reason: `spent $X.XX of $Y.YY limit on role <name>`. A role that is not billed per call is never held for cost.
+- **A paused factory still reviews and lands finished work.** Pausing stops new work from being sent and nothing else: a card that is finished still goes through its review and lands.
+- **A working copy is never removed while a process is still running in it**, and a process a finished task left running is ended instead of left behind.
+- **One landing check runs per repository at a time**, so two landings cannot trip over each other, and the time one spends waiting for the other does not count against its own limit.
+- **The command line ignores a leaked `PYTHONPATH`.** `plangraph` runs its own installed code even when another program's `PYTHONPATH` is in the environment, and the programs it starts inherit the clean environment.
 
 ## [0.3.0] - 2026-12-13
 
