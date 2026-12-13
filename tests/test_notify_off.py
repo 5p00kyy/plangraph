@@ -185,7 +185,7 @@ def test_an_unreadable_plan_still_uses_the_setting(env, hermes, monkeypatch):
 
 def test_the_setting_is_registered_for_the_settings_screen():
     s = settings.BY_KEY["notify.target"]
-    assert (s.section, s.label, s.type, s.default) == ("factory", "Where the factory messages you", "str", "")
+    assert (s.section, s.label, s.type, s.default) == ("general", "Where the factory messages you", "str", "")
     assert s.section in settings.SECTIONS                 # the Settings screen groups by section
     assert s.help and len(s.help) > 15
     assert settings.get("notify.target") == ""            # default: the home channel
