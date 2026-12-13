@@ -5,8 +5,8 @@
 #   scripts/run_main.sh --status   say what runs here and what main is, change nothing
 # Releases stay for everyone else (`plangraph update`); a release is a commit that already ran here.
 #
-# It waits rather than interrupt: while the service has a child process (a landing check running) it
-# does nothing and says so, and the next run tries again. Every run appends one JSON line to
+# It waits rather than interrupt: while the service keeps a child process (a landing check running)
+# it does nothing and says so, and the next run tries again. Every run appends one JSON line to
 # $STATE/channel.jsonl (installed, current, busy, failed, rolled_back), the record a release reads.
 #
 # Settings (environment): PLANGRAPH_UNIT (default plangraph.service, a systemd --user unit),
@@ -45,10 +45,18 @@ if [ "$want" = "$have" ]; then
   say "already running $want"; exit 0
 fi
 
+# The service starts short-lived helpers all the time; only a child that stays (a landing check) means
+# busy. Look for a moment with no children for up to PLANGRAPH_GAP_WAIT seconds (default 120).
 pid="$(systemctl --user show -p MainPID --value "$unit" 2>/dev/null || echo 0)"
-if [ -n "$pid" ] && [ "$pid" != 0 ] && pgrep -P "$pid" >/dev/null 2>&1; then
-  say "busy: $unit has a check running; trying again next time"
-  record busy "$want"; exit 0
+if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+  left="${PLANGRAPH_GAP_WAIT:-120}"
+  while pgrep -P "$pid" >/dev/null 2>&1; do
+    if [ "$left" -le 0 ]; then
+      say "busy: $unit has a check running; trying again next time"
+      record busy "$want"; exit 0
+    fi
+    sleep 2; left=$((left - 2))
+  done
 fi
 
 # Build a wheel from the committed tree at $want. The version gets a local label (0.2.1+g<sha>) so
