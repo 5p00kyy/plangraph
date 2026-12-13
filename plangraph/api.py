@@ -222,31 +222,6 @@ def _run(fn, *a, **kw):
         raise _err(e) from e
 
 
-# ------------------------------------------------------------------------------------------------ updates --
-# `updates.check` (Settings > General): may the app ask GitHub for a newer release? Off by default -
-# nothing leaves the machine unless asked, and setup asks once so the user chooses.
-# The key is registered here, at import, because the check it turns on is served by this module:
-# api_version() below is the only reader of it. Registering it grows settings.SCHEMA and BY_KEY by
-# one bool, so the Settings screen, POST /api/settings and settings.get pick the key up the same way
-# they pick up every other one, and it needs no edit in settings.py. A bare `plangraph config`
-# process never imports api, so it does not list the key; the app's own server does.
-def _register_updates_check() -> None:
-    from . import settings
-    if "updates.check" in settings.BY_KEY:
-        return
-    s = settings.Setting(
-        key="updates.check", section="general", label="Check for updates",
-        help="On: the app asks GitHub once a day whether a newer plangraph is out, and the home "
-             "screen says so, quietly, when one is. Off: nothing leaves the machine unless you run "
-             "`plangraph update --check` yourself.",
-        type="bool", default=False, order=5)
-    settings.SCHEMA = settings.SCHEMA + (s,)
-    settings.BY_KEY[s.key] = s
-
-
-_register_updates_check()
-
-
 @app.get("/api/version")
 def api_version():
     """The plangraph release this server runs (pyproject.toml is the one source) and the UI build id.
