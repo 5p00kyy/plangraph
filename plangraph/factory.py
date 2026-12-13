@@ -49,9 +49,20 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           state; `wait_seconds` is how long the check
                                                           waited for another landing check on the repo
   factory.reassigned {from_profile, to}                   a review card handed to the plan's reviewer
+  factory.look       {event, passed, scored, failed, scores, note}  a finished card's `look:` lines were
+                                                          scored before its review (plangraph.look, one call
+                                                          per line, `scored` lines, `failed` of them under
+                                                          their pass mark): `passed` False sends the card back
+                                                          to the profile that carries its role
+                                                          (`_lane_send_back`) with `note` = the score and the
+                                                          numbered defects of the lines that failed, or, when
+                                                          Kanban cannot move it, holds it for the owner
+                                                          (`factory.raised`). Once per hand-off (`event` = the
+                                                          `review_requested` event id)
   factory.raised     {what, event, reason}                blocked | gave_up | routed_to_triage | crashed (event = the
                                                           Kanban event id), self_review | wrong_reviewer | unreviewed
-                                                          (event = the completed event id): once per event.
+                                                          (event = the completed event id), look (event = the
+                                                          hand-off event id): once per event.
                                                           land_failed carries the failed worktree state
                                                           (`fingerprint`): once per state, so a repeat on the
                                                           identical state raises and notifies once, not every tick
@@ -99,7 +110,10 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           `rounds` = changes_requested events so far; the round cap counts from there.
                                                           did: sent back | commented | answered; an `answered` (a card stopped in triage)
                                                           carries needs_promote + question: the answer is on the card, the card still
-                                                          needs promoting in Kanban (no model-free triage -> todo verb)
+                                                          needs promoting in Kanban (no model-free triage -> todo verb).
+                                                          The factory's own look send-back carries `look: true`: that entry is what
+                                                          counts one review round on the card's role, so a verb Kanban refused
+                                                          (no entry) burns none
   factory.pre_switch  {cards, nodes, reason}              cards created before the plan went `flow: lane` (their `card.dispatched`
                                                           carries no `flow: lane`): the reconciler never judges them (no card switches
                                                           flow mid-build) - they wait on an old-flow decision, listed once per distinct set
@@ -369,6 +383,7 @@ class Index:
         self.card_role_name: dict[str, str] = {}   # card -> the role name its newest card.dispatched went out on (the round counter's key)
         self.role_rounds: dict[str, dict[str, int]] = {}  # card -> {role name: review rounds burned} (the reroute trigger reads it)
         self.leftover: dict[str, set] = {}     # lane: card -> the finish event ids its factory.leftover_ended cleanup ran for (once per card per finish)
+        self.look: dict[str, dict] = {}        # lane: card -> {hand-off event id: factory.look} (its `look:` lines were scored)
         self.lead_approved: dict[str, dict] = {}  # owner lead card -> factory.lead_approved (nothing to fix)
         self.pre_switch: dict | None = None   # lane: latest factory.pre_switch (the set of pre-switch cards listed so far)
         self.progress: dict[str, dict] = {}   # card -> latest card.progress (the worktree state its stall clock runs from)
@@ -443,6 +458,14 @@ class Index:
                 self.pr_opened[card] = e
             elif k == "factory.sent_back" and card:
                 self.sent_back[card] = int(e.get("rounds") or 0)
+                if e.get("look"):
+                    # a look line under its pass mark sent the card back to its role: that send-back is one
+                    # review round on the role the card went out on, the count the reroute trigger reads.
+                    # Counted on the send-back, not on `factory.look`: a send-back Kanban refused journals
+                    # nothing and burns no round
+                    name = self.card_role_name.get(card) or roles.BUILDER
+                    d = self.role_rounds.setdefault(card, {})
+                    d[name] = d.get(name, 0) + 1
             elif k == "review.answered" and card:
                 self.review_answered.setdefault(card, set()).add(int(e.get("event") or 0))
                 if e.get("verdict") == "changes":
@@ -453,6 +476,8 @@ class Index:
                     d[name] = d.get(name, 0) + 1
             elif k == "factory.leftover_ended" and card:
                 self.leftover.setdefault(card, set()).add(int(e.get("event") or 0))
+            elif k == "factory.look" and card:
+                self.look.setdefault(card, {})[int(e.get("event") or 0)] = e   # scored once per hand-off
             elif k == "factory.pre_switch":
                 self.pre_switch = e            # the latest listing wins: it carries the set listed so far
             elif k == "card.progress" and card:
@@ -2009,6 +2034,14 @@ def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
         # else chosen for it now the way dispatch chose it (`lane_reviewer_for`)
         want = ix.lane_reviewer.get(card) or lane_reviewer_for(rel, plan, n.id)
         _lane_answered_changes(rel, n, card, evs, ix, board, reviewer)   # journal which reviewer asked for changes (once per event)
+        # a finished card's `look:` lines are scored before its review is acted on: a line that fails sends
+        # the card back to its role here (once per hand-off), so the reviewer never gets to approve it. A
+        # card the reviewer already claimed, or one already `done`, is scored here and held by `_lane_done`
+        # instead - the reviewer's run can be over before this tick.
+        looked = _look_gate(rel, plan, n, card, st, evs, ix)
+        if looked:
+            actions += looked
+            continue
         if st == "review" and want and (k.get("assignee") or "").strip() != want:
             actions.append(_lane_reassign(rel, n, card, board, want, (k.get("assignee") or "").strip()))
         elif st in ("blocked", "triage"):
@@ -2050,6 +2083,99 @@ def _lane_reassign(rel: str, n, card: str, board: str, reviewer: str, who: str) 
         return {"node": n.id, "did": "reassign failed", "card": card, "errors": [err]}
     journal.emit("factory.reassigned", rel, "factory", n.id, card=card, from_profile=who, to=reviewer)
     return {"node": n.id, "did": "reassigned", "card": card, "to": reviewer}
+
+
+def _look_specs(n) -> list:
+    """The task's `look:` accept lines as `LookSpec`s, in the order the lines are written.
+
+    `verify.parse_accept` types every `look:` line (a malformed one keeps the kind and carries the raw
+    value as its target), and `verify.parse_look` reads the glob and the pass mark out of the source line.
+    A line the plan check already reports (`look-bad-glob` / `look-bad-min`) names no usable glob, so it is
+    left out here rather than taking a tick down.
+    """
+    from . import verify
+    out = []
+    for c in verify.parse_accept(n.fl("accept")):
+        if c.kind != "look":
+            continue
+        try:
+            out.append(verify.parse_look(c.source_line))
+        except verify.LookError:
+            continue
+    return out
+
+
+def _look_note(failed: list) -> str:
+    """The note a failed look check sends the card back with: `look score S/10 (min M):` and the numbered
+    defects, one such block per line that failed. A line that passed contributes nothing - not its score,
+    not its defects (a passing score can still name a nit) - so the note carries only what is wrong.
+    """
+    from .verify import LOOK_SCORE_MAX
+    blocks = []
+    for spec, res in failed:
+        lines = [f"look score {res.score}/{LOOK_SCORE_MAX} (min {spec.min_score}):"]
+        defects = [str(d).strip() for d in res.defects if str(d).strip()]
+        lines += [f"{i}. {d}" for i, d in enumerate(defects, 1)]
+        if not defects:
+            lines.append("the look check named no defects")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _lane_look(rel: str, plan, n, card: str, evs: list[dict], ix: Index) -> dict | None:
+    """Score a finished card's `look:` lines, once per hand-off, and return what was recorded.
+
+    The screenshots the task left in its worktree are scored by a vision role, one `look.run_look` call per
+    `look:` line (`plangraph.look`), on the first tick that sees the card's newest hand-off - whatever the
+    card's status by then (`review`, `running` under a reviewer who claimed it, or already `done`). The
+    result is `factory.look` and comes back as `{"passed": bool, "note": str}`: `note` is the score and the
+    numbered defects of the lines that failed, and nothing from a line that passed.
+
+    Keyed on the hand-off event id, so the vision call is spent once per hand-off and a caller that runs
+    again (a later tick, `_lane_done`) reads the entry rather than scoring twice. None when there is nothing
+    to look at: no `look:` accept line, no usable one, no worktree, or no `review_requested` hand-off yet.
+    The look call itself never raises (`look.run_look` turns every failure into a failed result).
+    """
+    from . import look
+    specs = _look_specs(n)
+    wt = (n.f("worktree") or "").strip()
+    hand = [e for e in evs if e["kind"] == "review_requested"]
+    if not specs or not wt or not hand:
+        return None
+    eid = hand[-1]["id"]
+    scored = ix.look.get(card, {}).get(eid)
+    if scored is None:                       # the first tick to see this hand-off spends the look calls
+        results = [(spec, look.run_look(Path(wt), spec, (n.desc or n.title).strip(), plan=rel, node=n.id,
+                                        actor="factory")) for spec in specs]
+        failed = [(spec, res) for spec, res in results if not res.passed]
+        note = _look_note(failed) if failed else ""
+        journal.emit("factory.look", rel, "factory", n.id, card=card, event=eid, passed=not failed,
+                     scored=len(specs), failed=len(failed), scores=[res.score for _s, res in results],
+                     note=note[:_NOTE_LIMIT])
+        scored = {"passed": not failed, "note": note}
+        ix.look.setdefault(card, {})[eid] = scored
+    return scored
+
+
+def _look_gate(rel: str, plan, n, card: str, st: str | None, evs: list[dict], ix: Index) -> list[dict]:
+    """The look check on the tick: score the newest hand-off's `look:` lines and send a failed card back.
+
+    A card still in `review` whose look failed goes back to the profile that carries its role
+    (`_lane_send_back`, once per hand-off - a verb Kanban refuses is retried from the recorded note without a
+    second vision call), so the reviewer never gets to approve it. A card that has left `review` (the
+    reviewer claimed it, or it is already `done`) is scored here and left to `_lane_done`, which refuses to
+    land it and raises it for the owner: a card a reviewer answers inside the tick interval must not slip
+    past the look check. Returns the actions taken; [] when there is nothing to look at, the look passed, or
+    the card is somewhere this gate does not act (`ready` / `blocked` / `triage`: it is with its role or the
+    owner).
+    """
+    if st not in ("review", "running", "done"):
+        return []
+    scored = _lane_look(rel, plan, n, card, evs, ix)
+    if not scored or scored.get("passed") or st != "review":
+        return []
+    out = _lane_send_back(rel, plan, n.id, str(scored.get("note") or ""), look=True)
+    return [{**out, "look": True}]
 
 
 def _plan_url(rel: str, node_id: str | None) -> str:
@@ -2203,6 +2329,20 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
 
     if not approved:
         return raise_("unreviewed", "the work was handed over without a review; nothing lands until a reviewer approves it")
+    # The look check gates the landing: a card whose newest hand-off failed its `look:` lines is never
+    # verified or merged, however it got here. The lines are scored here too (once per hand-off, so the tick's
+    # own gate already scored them), because a reviewer that claims and answers the card inside one tick
+    # interval is the common case - it would never be seen in `review`. Sending it back needs Kanban to move
+    # it, which a `done` card refuses: that card is raised for the owner with the look note as the reason, the
+    # way a self-review or an unreviewed card is, and never landed.
+    look = _lane_look(rel, plan, n, card, evs, ix)
+    if look and not look.get("passed"):
+        out = _lane_send_back(rel, plan, n.id, str(look.get("note") or ""), look=True)
+        if out.get("ok"):
+            return [{**out, "look": True}]         # it moved: the card is back with its role, nothing lands
+        # the whole note is the reason (every defect); `_notify_owner` cuts the message it sends
+        return raise_("look", "the look check failed and the card could not be sent back: "
+                              f"{str(look.get('note') or '').strip()}")
     runs = ov.card_runs(board, card) if board else []
     done_run = next((r for r in reversed(runs) if r["outcome"] == "completed"), {})
     who = (done_run.get("profile") or k.get("assignee") or "").strip()
@@ -4259,7 +4399,7 @@ def stop_question(board: str, card: str) -> dict | None:
     return None
 
 
-def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
+def _lane_send_back(rel: str, plan, nid: str, note: str, look: bool = False) -> dict:
     """Owner Send back on a `flow: lane` plan: the note goes onto the task's SAME card as a comment and the card goes
     back to the profile that carries its ROLE (`card_role`: the snapshot its send froze), not to the plan's builder.
     No new card, no lead card, no rework.
@@ -4273,6 +4413,10 @@ def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
     `done` are refused; `ready` / `running` / `scheduled` -> the note as a comment only (the builder has the card, or
     will); a card held before it was sent is refused. Journals `factory.sent_back` (+ the usual `owner.action`
     changes) once a verb has worked; the round cap counts from the rounds recorded there.
+
+    `look=True` is the factory's own send-back for a card whose `look:` lines scored under their pass mark
+    (`_lane_look`): the `factory.sent_back` entry then carries `look: true`, which is what counts one review
+    round on the card's role (`Index`) - a send-back Kanban refuses journals nothing and burns no round.
 
     The card is then assigned to that role's profile when it is not already there: Kanban's `reopen-review` restores
     the implementer the hand-off named and a card whose hand-off named none keeps whoever holds it (the reviewer),
@@ -4308,7 +4452,7 @@ def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
         gap = ("no `hermes kanban` verb moves a triage card to todo without a model (`specify` rewrites its title "
                "and body with the auxiliary LLM); promote the card in Kanban, then it takes the answer")
         journal.emit("factory.sent_back", rel, "web", nid, card=card, note=note[:500], from_status=st, rounds=rounds,
-                     did="answered", needs_promote=True, question=q)
+                     did="answered", needs_promote=True, question=q, **({"look": True} if look else {}))
         return out("answered", True, gap, from_status=st, needs_promote=True, question=q)
     if st == "done" or st not in ("review", "blocked", "ready", "running", "todo", "scheduled"):
         why = {"done": "it is done (approved); undo it, or add a task"}
@@ -4346,7 +4490,7 @@ def _lane_send_back(rel: str, plan, nid: str, note: str) -> dict:
     rounds = sum(1 for e in evs if e["kind"] == "changes_requested")
     journal.owner_action(rel, nid, "changes", actor="web", reason=note[:500], card=card)
     journal.emit("factory.sent_back", rel, "web", nid, card=card, note=note[:500], from_status=st, rounds=rounds,
-                 did=did, to=to or None)
+                 did=did, to=to or None, **({"look": True} if look else {}))
     return out(did, ok, *errs, from_status=st, to=to or None)
 
 
