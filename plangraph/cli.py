@@ -392,6 +392,8 @@ def _main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("update", help="keep this plangraph install current")
     s.add_argument("--check", action="store_true",
                    help="one line: whether a newer release exists, and how to install it")
+    s.add_argument("--yes", action="store_true",
+                   help="skip the one confirmation and update now")
     s = sub.add_parser("hermes", help="manage the Hermes side of plangraph")
     hsub = s.add_subparsers(dest="hcmd", required=True)
     h = hsub.add_parser("install", help="link the plangraph worker skills into Hermes profiles")
@@ -601,9 +603,13 @@ def _main(argv: list[str] | None = None) -> int:
     elif a.cmd == "config":
         out = _config_cmd(a.action, a.key, a.value)
     elif a.cmd == "update":
-        if not a.check:
-            raise ValueError("plangraph update needs --check (plangraph update --check reports whether a newer release exists)")
-        out = _update_check()
+        if a.check:
+            out = _update_check()
+        else:
+            from . import update
+            out, code = update.run(yes=a.yes)
+            print(out)
+            return code
     elif a.cmd == "serve":
         if a.port is not None:      # flag > env var > Settings > default: api.main resolves the rest
             os.environ["PLANGRAPH_PORT"] = str(a.port)
