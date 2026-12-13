@@ -67,6 +67,12 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           once per card per finish, and a later tick skips a card
                                                           already recorded here
   factory.pr_opened  {pr, url, branch, commit}            `land: pr`: the card's pull request is open; it lands once merged
+  factory.kept_copy  {worktree, where, pids, processes, message, event?}   a working copy was NOT removed because
+                                                          processes are still working in it (`procs_in`): `where` is
+                                                          send (dispatch) or landing (factory), `processes` the count.
+                                                          Nothing is removed until the copy is free, and the send or
+                                                          landing is retried on a later tick, so this repeats while a
+                                                          process sits in the copy.
   factory.sent_back   {note, from_status, rounds, did}    the owner's Send back on the card (`_lane_send_back`): the note went onto the
                                                           card as a comment and the card went back to its builder, no new card.
                                                           `rounds` = changes_requested events so far; the round cap counts from there.
@@ -1591,6 +1597,17 @@ def _lane_pr(rel: str, plan, n, card: str, pr: dict, eid: int, ix: Index, wt: st
 
 
 def _lane_pr_landed(rel: str, plan, n, card: str, pr: dict, eid: int, st: dict, wt: str) -> dict:
+    """A merged pull request finishes the card: `status:: done`, then the card worktree and its local branch go.
+
+    A copy with a process still working in it is kept (`procs_in`) and nothing else happens: the work is on
+    origin already, but a writer in the copy means the copy is not ours to delete, and the task must not read
+    as finished while its copy is in use. The tick journals `factory.kept_copy` and returns; the landing is
+    retried on the next tick, which takes this same path again (the PR is MERGED, so nothing merges twice)
+    until the copy is free - then the status write, the `factory.landed` line and the removal happen, once."""
+    busy = procs_in(Path(wt)) if str(wt or "").strip() else []
+    if busy:
+        journal_kept_copy(rel, n.id, wt, busy, "landing", card=card, event=eid)
+        return {"node": n.id, "did": "kept copy", "card": card, "worktree": wt, "pids": busy}
     from . import prland
     repo, base = svc._repo(plan), svc._plan_base(plan)
     sync = prland.sync_base(repo, base)
@@ -1876,26 +1893,27 @@ def _stop_workers(workers: list[dict]) -> list[dict]:
     return out
 
 
-def _procs_in(path: str) -> list[int]:
-    """The pids whose working directory is `path` or a directory inside it. Read-only: it signals nothing.
+def procs_in(path: Path | str) -> list[int]:
+    """Every pid whose /proc/<pid>/cwd resolves to `path` or to a directory inside it. Read-only: it signals nothing.
 
     Both sides are resolved and compared with `Path.is_relative_to`, never a string prefix, so a process in
-    `wt-10` is not mistaken for one in `wt-1`. Never pid 1, this process or its parent, and never another uid's
-    process: a finished card must not take the factory (or anyone else) down with its leftovers. Unreadable
-    /proc entries are skipped. An empty path matches nothing."""
-    if not str(path or "").strip():
+    `wt-10` is not mistaken for one in `wt-1`. Unreadable /proc entries are skipped. An empty path (''), and one
+    /proc cannot resolve, matches nothing. This is the widest reading of "in use": every process counts, whoever
+    owns it, because a working copy must never be removed under one (see `journal_kept_copy`). The caller that
+    signals narrows it with `_procs_in`, which takes the str form older callers pass."""
+    raw = str(path).strip() if path is not None else ""
+    if not raw:
         return []
     try:
-        root = Path(str(path)).resolve()
-    except OSError:
+        root = Path(raw).resolve()
+    except (OSError, ValueError):
         return []
-    skip = {1, os.getpid(), os.getppid()}
-    me = os.getuid()
     out: list[int] = []
     for pid in _PROC.pids():
-        if pid in skip or _PROC.uid(pid) != me:
+        try:
+            cwd = _PROC.cwd(pid)
+        except (OSError, ValueError):
             continue
-        cwd = _PROC.cwd(pid)
         if not cwd:
             continue
         try:
@@ -1904,6 +1922,27 @@ def _procs_in(path: str) -> list[int]:
         except (OSError, ValueError):
             continue
     return out
+
+
+def journal_kept_copy(rel: str, node: str | None, path: str, pids: list[int], where: str,
+                      card: str | None = None, **more) -> dict | None:
+    """One journal line for a working copy left in place because processes are still running in it (`procs_in`).
+
+    Both removal sites journal the same event (`where`: "send" for dispatch, "landing" for the factory), so the
+    owner reads one shape whatever kept the copy. The removal is retried on a later tick, so this repeats until
+    the copy is free. Returns the journal entry (`journal.emit` is best effort and may return None)."""
+    n = len(pids)
+    return journal.emit("factory.kept_copy", rel, "factory", node or None, card=card or None, worktree=path,
+                        where=where, pids=list(pids), processes=n,
+                        message=f"kept working copy, {n} process{'es' if n != 1 else ''} still running", **more)
+
+
+def _procs_in(path) -> list[int]:
+    """`procs_in` narrowed to the pids this factory may signal: never pid 1, this process or its parent, and never
+    another uid's process - a finished card must not take the factory (or anyone else) down with its leftovers."""
+    skip = {1, os.getpid(), os.getppid()}
+    me = os.getuid()
+    return [p for p in procs_in(path) if p not in skip and _PROC.uid(p) == me]
 
 
 def _end_in_tree(wt: str) -> dict:
