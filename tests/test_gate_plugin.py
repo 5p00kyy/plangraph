@@ -229,6 +229,29 @@ def test_green_verify_stamps_report_hash_and_default_reviewer(env):
     assert verify.report_hash(verify_results(env)[-1]["report"]) == stamp["report_hash"]   # hash is of the journaled report
 
 
+GOOD_HANDOFF = """all done
+
+COMMIT: Read the ship value again after a write
+
+The value was cached at start-up, so a later write left it stale. It is now read again after each write, which
+keeps the two in step.
+
+TESTING: test_ship.py writes twice and checks the second value is read.
+"""
+
+
+def test_a_plan_that_publishes_commits_refuses_a_hand_off_with_no_commit_message(env):
+    env.write_plan(meta="flow: lane\nreviewer: reviewer\ncommit_on_accept: true\nland: pr\n")
+    env.card()
+    out = env.call("kanban_request_review", summary="all done", reviewer="reviewer")
+    assert out["action"] == "block"
+    msg = out["message"]
+    assert "COMMIT MESSAGE NOT READY" in msg and "no COMMIT: block" in msg
+    assert "TESTING:" in msg and "kanban_request_review" in msg      # the format, and what to do next
+    out = env.call("kanban_request_review", summary=GOOD_HANDOFF, reviewer="reviewer")
+    assert out["action"] == "modify"
+
+
 def test_named_reviewer_is_kept_and_no_metadata_is_fine(env):
     env.write_plan()
     env.card()

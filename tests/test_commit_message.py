@@ -1,27 +1,32 @@
-"""A factory commit reads like a careful person's: the builder writes the message.
+"""A factory commit and pull request read like a careful person's: the builder writes them, plangraph checks them.
 
-The builder ends its hand-off summary with a `COMMIT:` block - a subject, a blank line and a body - and
-plangraph cleans it: no product name, no tier code, no `factory`, no generated-by line. The plan reference
-(`plangraph: <plan> node <id>`) is a setting, off by default, and the pull request carries the same subject
-and the same body. The lane fixture board and repo come from the reconciler tests.
+The builder ends its hand-off summary with a `COMMIT:` block (a subject, a blank line and a body) and a
+`TESTING:` paragraph. plangraph never rewrites those words: `message_problems` refuses a missing, thin or
+tool-flavoured message with the reason (the hand-off gate shows it to the builder; the landing refuses it as a last
+line of defence), so nothing thin is published. The commit carries the subject and body; the pull request carries
+the body and the testing paragraph. The plan reference (`plangraph: <plan> node <id>`) is a setting, off by
+default. The lane fixture board and repo come from the reconciler tests.
 """
 import pytest
 
-from plangraph import prland, service, settings
-from test_reconciler import P, _git, build, env  # noqa: F401
+from plangraph import prland, service, settings, verify
+from test_reconciler import HANDOFF, P, _git, build, env  # noqa: F401
 
-SUMMARY = """Alpha passes now.
+BODY = ("The queue counted a running card as finished, so the next tick sent it twice. A running card now\n"
+        "counts as in flight until its builder exits.")
+TESTING = "test_queue.py sends the same card on two ticks and checks it went out once."
+SUMMARY = f"""Alpha passes now.
 
 COMMIT: Fix the landing lock
 The first draft held the lock per plan.
 
 COMMIT: Stop re-sending a task whose builder is still running
-The queue counted a running card as finished, so the next tick sent it twice.
-Opened by the plangraph factory after review (T1, watched).
-Generated with a local model.
+
+{BODY}
+
+TESTING: {TESTING}
 """
 SUBJECT = "Stop re-sending a task whose builder is still running"
-BODY = "The queue counted a running card as finished, so the next tick sent it twice."
 
 
 # ------------------------------------------------------------------ the message the builder wrote --
@@ -46,7 +51,7 @@ def test_a_lower_case_commit_word_in_prose_is_not_a_block():
     not read as a new block, so it cannot become the commit subject."""
     msg = service.commit_message_from(SUMMARY + "\nCommit: none, per the rules\n")
     assert msg is not None and msg[0] == SUBJECT    # not "none, per the rules"
-    assert msg[1].splitlines()[0] == BODY           # the real block's body, kept
+    assert msg[1].startswith(BODY.splitlines()[0])  # the real block's body, kept
     assert service.commit_message_from("Done: alpha passes.\n\ncommit: not a marker\n\nWhy.") is None
 
 
@@ -64,22 +69,57 @@ def test_the_subject_is_cut_to_72_characters_at_a_word():
     assert len(service.commit_message_from(f"COMMIT: {'x' * 90}\n\nbody")[0]) == 72
 
 
-def test_body_lines_about_the_tool_are_dropped():
-    _, body = service.commit_message_from(
-        "COMMIT: Fix the thing\n\n"
-        "Kept this line.\n"
-        "plangraph ran the checks.\n"
-        "Tier T1, watched.\n"
-        "The factory landed it.\n"
-        "Co-authored-by: Someone <a@b.c>\n"
-        "Generated with a model.\n"
-        "Kept this one too.\n")
-    assert body == "Kept this line.\nKept this one too."
+def test_the_builders_words_are_kept_as_written():
+    # a sentence about the project's own factory is honest text in this repo: it is never stripped
+    body = "The factory now refuses a thin message. plangraph tells the builder why, in the same session."
+    m = service.handoff_message(f"COMMIT: Refuse a thin message\n\n{body}\n\nTESTING: test_gate.py covers it.")
+    assert m == {"subject": "Refuse a thin message", "body": body, "testing": "test_gate.py covers it."}
 
 
-def test_a_body_paragraph_break_survives_a_dropped_line():
-    _, body = service.commit_message_from("COMMIT: Fix the thing\n\nOne.\n\nT1 note.\n\nTwo.")
+def test_a_body_paragraph_break_survives():
+    _, body = service.commit_message_from("COMMIT: Fix the thing\n\nOne.\n\n\nTwo.")
     assert body == "One.\n\nTwo."
+
+
+def test_the_testing_paragraph_is_not_part_of_the_commit_body():
+    m = service.handoff_message(SUMMARY)
+    assert (m["subject"], m["body"], m["testing"]) == (SUBJECT, BODY, TESTING)
+    assert service.commit_message_from(SUMMARY) == (SUBJECT, BODY)
+
+
+# ------------------------------------------------------------------------- what may be published --
+def test_a_good_message_has_no_problems():
+    assert service.message_problems(service.handoff_message(SUMMARY), "Alpha", "alpha") == []
+
+
+@pytest.mark.parametrize("summary, why", [
+    ("Alpha passes now.", "no COMMIT: block"),
+    (f"COMMIT: {SUBJECT}\n\nTESTING: {TESTING}", "at least two sentences"),
+    (f"COMMIT: {SUBJECT}\n\nFixed it.\n\nTESTING: {TESTING}", "at least two sentences"),
+    (f"COMMIT: Alpha\n\n{BODY}\n\nTESTING: {TESTING}", "repeats the task title"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY}", "no TESTING: paragraph"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY}\n\nTESTING: tests 732 pass", "only a count"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY} Tier T1.\n\nTESTING: {TESTING}", "risk tier"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY} Card t_a5d201fd.\n\nTESTING: {TESTING}", "task card id"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY}\n\nTESTING: {TESTING}\n\nOpened by the factory after review.", "own words"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY}\nCo-authored-by: A <a@b.c>\n\nTESTING: {TESTING}", "co-author"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY} Written by DeepSeek.\n\nTESTING: {TESTING}", "model name"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY} See Projects/Lane/notes.md.\n\nTESTING: {TESTING}", "local or vault path"),
+    (f"COMMIT: {SUBJECT}\n\n{BODY} Done for alpha-task.\n\nTESTING: {TESTING}", "names the task id"),
+])
+def test_a_thin_or_tool_flavoured_message_is_refused_with_the_reason(summary, why):
+    problems = service.message_problems(service.handoff_message(summary), "Alpha", "alpha-task")
+    assert any(why in p for p in problems), problems
+
+
+def test_a_merge_plan_needs_no_testing_paragraph():
+    m = service.handoff_message(f"COMMIT: {SUBJECT}\n\n{BODY}")
+    assert service.message_problems(m, "Alpha", "alpha", testing=False) == []
+
+
+def test_docs_only_is_a_testing_paragraph():
+    m = service.handoff_message(f"COMMIT: {SUBJECT}\n\n{BODY}\n\nTESTING: Docs only.")
+    assert service.message_problems(m, "Alpha", "alpha") == []
 
 
 # ------------------------------------------------------------------------------- the commit itself --
@@ -182,8 +222,7 @@ def test_the_trailer_setting_puts_the_plan_reference_last(env, tmp_path, monkeyp
     assert "landed" in [a["did"] for a in env.tick()["actions"]]
     lines = _git(env.repo, "log", "-1", "--format=%B", "master").splitlines()
     assert lines[-1] == "plangraph: Plan node alpha"
-    assert lines[0] == SUBJECT and BODY in lines
-    assert not [l for l in lines[:-1] if "plangraph" in l.lower() or "factory" in l.lower() or "T1" in l]
+    assert lines[0] == SUBJECT and "\n".join(lines[2:-2]) == BODY
 
 
 def test_a_hand_off_with_no_summary_falls_back_to_the_cards_run_summary(env):
@@ -214,17 +253,49 @@ class FakeGitHub:
         return {"pr": 7, "url": "https://example.invalid/7", "branch": _git(wt, "rev-parse", "--abbrev-ref", "HEAD")}
 
 
-@pytest.mark.parametrize("summary, title, body", [
-    (SUMMARY, SUBJECT, BODY),
-    ("Alpha passes now.\nLooked: opened it, shots/a.png", "Alpha", ""),
-])
-def test_a_pull_request_carries_the_same_subject_and_body(env, monkeypatch, summary, title, body):
+def test_a_pull_request_carries_the_subject_then_the_body_and_testing_and_nothing_else(env, monkeypatch):
     env.edit("commit_on_accept: true\n", "commit_on_accept: true\nland: pr\n")
     gh = FakeGitHub(monkeypatch)
-    approve(env, summary)
+    approve(env, SUMMARY)
     dids = [a["did"] for a in env.tick()["actions"]]
     assert dids[:3] == ["verified", "decided", "pr opened"], dids
-    assert gh.opened[0]["title"] == title
-    assert gh.opened[0]["body"] == body
-    assert gh.opened[0]["head"] == title and gh.opened[0]["full"].splitlines()[0] == title
-    assert "Opened by" not in gh.opened[0]["body"] and "plangraph" not in gh.opened[0]["body"]
+    assert gh.opened[0]["title"] == SUBJECT
+    assert gh.opened[0]["body"] == f"{BODY}\n\n{TESTING}"
+    assert gh.opened[0]["head"] == SUBJECT and gh.opened[0]["full"] == f"{SUBJECT}\n\n{BODY}"
+    opened = env.kinds("factory.pr_opened")[-1]
+    assert (opened["subject"], opened["body"]) == (SUBJECT, BODY)      # what the squash commit will say
+
+
+def test_a_pull_request_is_never_opened_without_a_real_description(env, monkeypatch):
+    env.edit("commit_on_accept: true\n", "commit_on_accept: true\nland: pr\n")
+    gh = FakeGitHub(monkeypatch)
+    approve(env, "Alpha passes now.\nLooked: opened it, shots/a.png")
+    r = env.tick()
+    assert [a["did"] for a in r["actions"]][:3] == ["verified", "decided", "land failed"], r
+    assert gh.opened == []
+    assert "no COMMIT: block" in env.kinds("factory.land_failed")[-1]["error"]
+
+
+def test_the_squash_commit_is_the_subject_and_body_without_the_testing_paragraph(env, monkeypatch):
+    from test_land_pr import FakeGitHub as Hub
+    env.edit("commit_on_accept: true\n", "commit_on_accept: true\nland: pr\n")
+    gh = Hub(monkeypatch)
+    approve(env, SUMMARY)
+    env.tick()
+    gh.checks()
+    env.tick()
+    assert gh.merged == [7] and gh.squash == (f"{SUBJECT} (#7)", BODY)
+
+
+def test_the_gate_refuses_a_thin_message_at_hand_off_with_the_format(env):
+    env.edit("commit_on_accept: true\n", "commit_on_accept: true\nland: pr\n")
+    assert verify._message_gate(P, "alpha", None) == []                # an older plugin sent no summary
+    assert verify._message_gate(P, "alpha", SUMMARY) == []
+    problems = verify._message_gate(P, "alpha", "built it, tests pass")
+    assert problems == ["no COMMIT: block at the end of the hand-off summary"]
+    assert "TESTING:" in verify.MESSAGE_HELP and "COMMIT:" in verify.MESSAGE_HELP
+
+
+def test_a_merge_plan_with_no_published_commits_is_not_checked(env):
+    env.edit("commit_on_accept: true\n", "commit_on_accept: false\n")
+    assert verify._message_gate(P, "alpha", "built it") == []

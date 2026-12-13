@@ -60,6 +60,18 @@ def _git(d, *a, check=True):
     return r.stdout.strip()
 
 
+# a builder's hand-off as the gate accepts it: the report, then the commit message that is published
+HANDOFF = """built
+
+COMMIT: Keep the counter in step with the file
+
+The counter was read once at start-up, so a later write left it stale. It is now read again after each write,
+which keeps the two in step.
+
+TESTING: test_counter.py checks the value after a second write.
+"""
+
+
 class Board:
     """The fixture Kanban board: what the dispatcher and the workers would write."""
 
@@ -97,8 +109,8 @@ class Board:
         return cur.lastrowid
 
     # ---- what the workers do
-    def builder_ships(self, card, reviewer="reviewer"):
-        rid = self.run(card, "review_requested", "built")
+    def builder_ships(self, card, reviewer="reviewer", summary=None):
+        rid = self.run(card, "review_requested", HANDOFF if summary is None else summary)
         self.ev(card, "review_requested", {"summary": "built", "implementer": "builder", "reviewer": reviewer}, run=rid)
         self.set(card, "review", reviewer or "builder")
 
@@ -272,7 +284,7 @@ def test_two_review_rounds_then_landed(env):
     dids = [(a["did"], a["node"]) for a in r["actions"]]
     assert dids == [("verified", "alpha"), ("decided", "alpha"), ("landed", "alpha"), ("sent", "beta")], dids
     assert env.status() == "done"
-    assert _git(env.repo, "log", "-1", "--format=%s", "master") == "Alpha"
+    assert _git(env.repo, "log", "-1", "--format=%s", "master") == "Keep the counter in step with the file"
     assert (env.repo / "a.py").read_text() == "A = 3\n"
     assert not wt.exists()                                  # worktree cleaned up by landing
     v = env.kinds("verify.result")[-1]

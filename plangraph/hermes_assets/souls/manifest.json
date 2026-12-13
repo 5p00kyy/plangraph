@@ -1,13 +1,13 @@
 {
   "builder": {
     "file": "builder.md",
-    "version": 1,
-    "sha256": "85ea5e344b33874a01a1b450c7113b87140384419f86c4abc79a2632b4afda4e"
+    "version": 2,
+    "sha256": "5ad2c2d1610496069dfede15c18d9eb86745f3e01b9862a428a4e10eed30f6cd"
   },
   "reviewer": {
     "file": "reviewer.md",
-    "version": 1,
-    "sha256": "7e43917775b105d8873fc88d99906c86a46e88b9669162c105990028bb1b4d59"
+    "version": 2,
+    "sha256": "8006db442a7a082a4b1c003a93a9dc19fbbb60a0b9b401aa70e3a1f839384dfa"
   },
   "planner": {
     "file": "planner.md",
@@ -16,7 +16,7 @@
   },
   "reviewer_light": {
     "file": "reviewer_light.md",
-    "version": 1,
-    "sha256": "f9c0e6ec0c562371f6ed819458442ec5dc4e36664acad8074fd0cba9e794c114"
+    "version": 2,
+    "sha256": "4c181df1657e4de54d7b06a0294bf11825e2bad2c9598b26d193e92c6415bad7"
   }
 }

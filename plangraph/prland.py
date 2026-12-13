@@ -5,9 +5,8 @@ checks), the factory's landing becomes:
 
 1. commit the task's files in its card worktree (`service.commit_owned(land=False)`), as before;
 2. push the card branch to `origin` and open a pull request against the base branch (`open_pr`), journaled as
-   `factory.pr_opened`, and post the check summary and why the work may land as one comment on it (`comment`) -
-   a comment, not the pull request body, because a squash merge copies the body into the commit; the task is not
-   done yet;
+   `factory.pr_opened`. The title and description are the builder's own commit subject, body and testing
+   paragraph; nothing else is posted on it. The task is not done yet;
 3. on later ticks, read the pull request (`status`): checks still running means wait; a red check, a conflict or a
    pull request closed by hand stops the task for the owner (`factory.land_failed`); a branch that fell behind the
    base is brought up to date once (`update_branch`); green and mergeable is squash-merged (`merge`);
@@ -83,22 +82,6 @@ def open_pr(repo: str, wt: str, base: str, title: str, body: str) -> dict:
     return {"pr": int(m.group(1)), "url": url, "branch": b}
 
 
-def comment(repo: str, number: int, text: str) -> dict:
-    """Post `text` as one comment on pull request `number`: one `gh pr comment`. -> {url} (gh's link to the comment,
-    '' when it printed none) or {error}, the same shape and error handling `open_pr` has - and it never raises: a
-    comment that could not be posted is the caller's to journal, and the pull request is open either way."""
-    s = slug(repo)
-    if not s:
-        return {"error": "commenting on a pull request needs the repo to have a GitHub origin remote"}
-    try:
-        r = _gh("pr", "comment", str(number), "--repo", s, "--body", text)
-    except (OSError, subprocess.SubprocessError) as e:
-        return {"error": f"{type(e).__name__}: {e}"}
-    if r.returncode != 0:
-        return {"error": f"commenting on pull request #{number} failed: {_tail(r)}"}
-    return {"url": (r.stdout or "").strip().splitlines()[-1] if (r.stdout or "").strip() else ""}
-
-
 def summarize(view: dict) -> dict:
     """`gh pr view --json state,mergeStateStatus,mergeCommit,statusCheckRollup,url` -> what the factory acts on:
     {state: OPEN|MERGED|CLOSED, merge_state, merge_commit, failed: [check names], pending: bool, url}."""
@@ -129,9 +112,12 @@ def status(repo: str, number: int) -> dict:
         raise RuntimeError(f"reading pull request #{number}: gh returned no JSON ({e})")
 
 
-def merge(repo: str, number: int) -> str:
-    """Squash-merge the pull request. '' on success, else gh's error."""
-    r = _gh("pr", "merge", str(number), "--repo", slug(repo), "--squash", timeout=120)
+def merge(repo: str, number: int, subject: str | None = None, body: str | None = None) -> str:
+    """Squash-merge the pull request. '' on success, else gh's error. `subject` and `body` set the squash commit's
+    message (the pull request's description also carries a testing paragraph, which does not belong in history);
+    without them GitHub's repository default is used."""
+    extra = (["--subject", subject, "--body", body or ""] if subject else [])
+    r = _gh("pr", "merge", str(number), "--repo", slug(repo), "--squash", *extra, timeout=120)
     return "" if r.returncode == 0 else _tail(r)
 
 

@@ -358,7 +358,15 @@ def lane_body(brief: str, reviewer: str) -> str:
         f"with reviewer=\"{reviewer}\" and your report as the summary. Always name `{reviewer}`: a review with no "
         "reviewer goes back to you, and you may not review your own work.\n"
         "The reviewer answers on this same card. If changes are requested, fix them here and request review again; "
-        "do not open a new card."
+        "do not open a new card.\n\n"
+        "## Commit message (REQUIRED, it is published)\n"
+        "End your hand-off summary with the commit message. It becomes the public commit and pull request, word "
+        "for word, so write it for someone reading the repository a year from now:\n\n"
+        "COMMIT: <imperative subject under 72 characters saying what the change does, not the task title>\n\n"
+        "<two to four sentences: what was wrong or missing, what the change does, and why this way>\n\n"
+        "TESTING: <which tests you added or changed and what they prove; \"Docs only.\" for a docs change>\n\n"
+        "No task or card ids, risk tiers, model names, review process or local paths. The hand-off is refused "
+        "until the message passes."
     )
     marker = "\n## Stop and report if"
     if marker in brief:

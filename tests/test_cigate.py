@@ -481,7 +481,7 @@ def test_the_plugin_tells_verify_how_long_it_may_take(env, monkeypatch):
     class Done:
         pid, returncode = 1, 0
 
-        def communicate(self, timeout=None):
+        def communicate(self, input=None, timeout=None):
             return json.dumps({"lane": False}), ""
 
     def fake_popen(cmd, **kw):

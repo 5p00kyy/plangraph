@@ -92,12 +92,8 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           `event` is the finish hand-off event id: the cleanup runs
                                                           once per card per finish, and a later tick skips a card
                                                           already recorded here
-  factory.pr_opened  {pr, url, branch, commit}            `land: pr`: the card's pull request is open; it lands once merged
-  factory.pr_commented {pr, url, event}                   the one comment posted on it: the landing check summary and
-                                                          one plain sentence saying why it may land (never the pull
-                                                          request body: a squash merge copies the body into the commit)
-  factory.pr_comment_failed {pr, error, event}            that comment could not be posted. The landing carries on:
-                                                          the pull request is open, and only the comment is missing
+  factory.pr_opened  {pr, url, branch, commit, subject, body}  `land: pr`: the card's pull request is open; it lands
+                                                          once merged, squashed into one commit of `subject` and `body`
   factory.kept_copy  {worktree, where, pids, processes, message, event?}   a working copy was NOT removed because
                                                           processes are still working in it (`procs_in`): `where` is
                                                           send (dispatch) or landing (factory), `processes` the count.
@@ -2440,10 +2436,10 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
         # The `review_requested` event payload carries only the lead paragraph, so the whole hand-off is read
         # from the run that event names (`_handoff_summary`); the event payload and `card_text` (the task_runs
         # reader the factory already uses) are later fallbacks for a board that stored no run summary.
-        msg = (svc.commit_message_from(_handoff_summary(runs, life[-2]))
-               or svc.commit_message_from(life[-2].get("summary") or "")
-               or svc.commit_message_from(card_text(card)))
-        actions.append(_lane_land(rel, n, card, d, rep, eid, wt, msg))
+        full = (svc.handoff_message(_handoff_summary(runs, life[-2]))
+                or svc.handoff_message(life[-2].get("summary") or "")
+                or svc.handoff_message(card_text(card)))
+        actions.append(_lane_land(rel, n, card, d, rep, eid, wt, full))
     return actions
 
 
@@ -2473,7 +2469,7 @@ def _raise_land_failure(rel: str, n, card: str, eid: int, fp: str, error: str) -
 
 
 def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str,
-               message: tuple[str, str] | None = None) -> dict:
+               full: dict | None = None) -> dict:
     """Commit the node's files in the card worktree and merge them onto the base branch (service.commit_owned),
     and only then write `status:: done`. `message` is the builder's own (subject, body) for the commit, when it
     wrote one. A failure at either step is journaled against the exact worktree state, raised for the owner
@@ -2492,8 +2488,15 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str,
     out = _end_leftover(rel, n.id, card, wt, (plan.meta.get("board") or "").strip())
     if out["ended"] or out["left"]:
         _journal_leftover(rel, n.id, card, eid, out)
-    if prland.land_mode(plan.meta) == "pr":
-        return _lane_open_pr(rel, plan, n, card, d, rep, eid, wt, fail, message)
+    pr_mode = prland.land_mode(plan.meta) == "pr"
+    # the last line of defence for public text: the hand-off gate already refused a thin or tool-flavoured message
+    # in the builder's session, so this only catches a hand-off that bypassed it. Nothing thin is published.
+    problems = svc.message_problems(full, n.title, n.id) if pr_mode else []
+    if problems:
+        return fail("the commit message is not ready to publish: " + "; ".join(problems))
+    message = (full["subject"], full["body"]) if full else None
+    if pr_mode:
+        return _lane_open_pr(rel, plan, n, card, d, rep, eid, wt, fail, message, (full or {}).get("testing") or "")
     # the runner's own dirty generated output in the landing checkout is committed, then the landing tried once more
     commit = _commit_owned_retry(rel, n.id, card, message=message)
     if isinstance(commit, dict) and commit.get("ci"):
@@ -2514,10 +2517,12 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str,
 
 
 def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt: str, fail,
-                  message: tuple[str, str] | None = None) -> dict:
+                  message: tuple[str, str] | None = None, testing: str = "") -> dict:
     """`land: pr`: commit the node's files in its card worktree, push the branch and open a pull request into the
-    base branch. The pull request carries the builder's own words: the same subject as the commit and the same
-    body (`message`), the task title alone when the builder wrote none. The task is not done yet: `_lane_pr`
+    base branch. The pull request carries the builder's own words: the commit's subject as its title, and the
+    commit body followed by the testing paragraph as its description. No comment is posted: the checks on the pull
+    request are the public record, and why the work may land is the owner's business, not the reader's. The squash
+    commit later gets the subject and body only (`_lane_pr`). The task is not done yet: `_lane_pr`
     follows the pull request on later ticks and lands it once GitHub has merged it. A failure is journaled
     against the committed state, so it is not retried in a loop."""
     from . import prland
@@ -2531,35 +2536,17 @@ def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt
     if isinstance(commit, dict):
         return fail(commit.get("error") or "the commit failed")
     subject, body = message if message else (n.title, "")
+    description = "\n\n".join(p for p in (body.strip(), testing.strip()) if p)
     try:
-        r = prland.open_pr(repo, wt, base, subject, body)
+        r = prland.open_pr(repo, wt, base, subject, description)
     except (OSError, subprocess.SubprocessError) as e:
         r = {"error": f"{type(e).__name__}: {e}"}
     if r.get("error"):
         return fail(r["error"])
     journal.emit("factory.pr_opened", rel, "factory", n.id, card=card, event=eid, pr=r["pr"], url=r["url"],
                  branch=r["branch"], commit=commit if isinstance(commit, str) else None, tier=d.get("tier"),
-                 why=safe_word(d), summary=rep.get("summary"))
-    _pr_comment(repo, rel, n, card, d, rep, r, eid)
+                 why=safe_word(d), summary=rep.get("summary"), subject=subject, body=body)
     return {"node": n.id, "did": "pr opened", "card": card, "pr": r["pr"], "url": r["url"]}
-
-
-def _pr_comment(repo: str, rel: str, n, card: str, d: dict, rep: dict, pr: dict, eid: int) -> None:
-    """Post the pull request's one comment right after `_lane_open_pr` opened it: the landing check summary, then one
-    plain sentence saying why the work may land. It is a comment and not the pull request body because a squash merge
-    copies the body into the commit, and the commit reads like a person wrote it. A comment that cannot be posted is
-    journaled (`factory.pr_comment_failed`) and never stops the landing: the pull request is open either way."""
-    from . import prland
-    try:
-        r = prland.comment(repo, int(pr.get("pr") or 0), pr_comment_text(rep, d))
-    except (OSError, subprocess.SubprocessError) as e:
-        r = {"error": f"{type(e).__name__}: {e}"}
-    if r.get("error"):
-        journal.emit("factory.pr_comment_failed", rel, "factory", n.id, card=card, event=eid, pr=pr.get("pr"),
-                     error=str(r["error"])[:300])
-        return
-    journal.emit("factory.pr_commented", rel, "factory", n.id, card=card, event=eid, pr=pr.get("pr"),
-                 url=r.get("url") or "")
 
 
 def _lane_pr(rel: str, plan, n, card: str, pr: dict, eid: int, ix: Index, wt: str) -> dict | None:
@@ -2584,7 +2571,9 @@ def _lane_pr(rel: str, plan, n, card: str, pr: dict, eid: int, ix: Index, wt: st
     try:
         st = prland.status(repo, num)
         if st["state"] == "OPEN" and not st["pending"] and not st["failed"] and st["merge_state"] in prland.MERGEABLE:
-            err = prland.merge(repo, num)
+            subject = str(pr.get("subject") or "").strip()
+            err = prland.merge(repo, num, f"{subject} (#{num})" if subject else None,
+                               str(pr.get("body") or "") if subject else None)
             if err:
                 return fail(f"merging pull request #{num} failed: {err}")
             st = prland.status(repo, num)
@@ -2672,11 +2661,6 @@ def _ci_refused(rel: str, n, card: str, commit: dict, fail) -> dict:
 
 
 SAFE_WORDS = {"T0": "checked", "T1": "watched"}
-# the same three choices as the digest's one word, as plain sentences for the pull request comment: they say why the
-# work may land, in words a reader outside the factory understands - no tier code, no product name.
-SAFE_SENTENCES = {"checked": "Low risk: checks passed and the reviewer approved.",
-                  "sampled": "Picked for a spot check.",
-                  "watched": "Middle risk: listed in the owner's summary."}
 
 
 def safe_word(d: dict) -> str:
@@ -2690,19 +2674,6 @@ def safe_word(d: dict) -> str:
     if any("audit sample" in str(r) for r in d.get("reasons") or []):
         return "sampled"
     return SAFE_WORDS.get(str(d.get("tier")), "watched")
-
-
-def safe_sentence(d: dict) -> str:
-    """`safe_word`'s choice for this decision as one plain sentence: the comment's answer to "why may this land?"."""
-    return SAFE_SENTENCES.get(safe_word(d), SAFE_SENTENCES["watched"])
-
-
-def pr_comment_text(rep: dict, d: dict) -> str:
-    """The one comment a `land: pr` pull request gets: the landing check summary ("1 check passed · 3 files changed ·
-    tests 691 pass"), then one plain sentence saying why it may land. The summary belongs here rather than in the
-    commit or the pull request body, which a squash merge copies into the commit."""
-    summary = str((rep or {}).get("summary") or "").strip()
-    return f"{summary}\n\n{safe_sentence(d)}" if summary else safe_sentence(d)
 
 
 def _lane_send(rel: str) -> list[dict]:
