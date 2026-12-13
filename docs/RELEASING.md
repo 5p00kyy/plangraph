@@ -2,6 +2,10 @@
 
 plangraph uses [Semantic Versioning](https://semver.org). The version lives in one place: `version` in `pyproject.toml`. `plangraph --version`, `plangraph.__version__`, `GET /api/version` and the built wheel all read it from there.
 
+## Run main before releasing it
+
+The maintainer's own machine runs the newest `main`, so a release is a commit that has already done real work. `scripts/run_main.sh` installs `origin/main` when it is newer than what runs, restarts the service, checks that the version names the commit and the app answers, and puts the previous build back if not. It waits while a landing check is running. Run it from a timer; `scripts/run_main.sh --status` says what runs. Each run adds a line to `~/.local/share/plangraph/channel/channel.jsonl`. Everyone else stays on releases through `plangraph update`.
+
 ## Cut a release
 
 1. Make sure `main` is green and the `## [Unreleased]` section of `CHANGELOG.md` lists what changed, in plain words a user cares about (Added, Changed, Fixed, Removed).

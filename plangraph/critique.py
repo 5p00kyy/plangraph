@@ -123,7 +123,9 @@ INSTRUCTION = (
     "Node ids are the `id` values in the plan above.\n"
     "Every task you add: a unique kebab-case id, kind: \"task\", size \"S\" or \"M\", "
     "code:: naming real files from the survey pack (at most 3), at least one typed accept line, "
-    "and needs:: naming every node whose output it builds on.\n"
+    "and needs:: naming every node whose output it builds on. "
+    "Give a task `role` in fields when another role fits it better than the builder; leave it out "
+    "for builder work; use only the role names listed.\n"
 )
 
 
