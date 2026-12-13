@@ -24,6 +24,12 @@ passes through unchanged and the diff is never added — so the builder sees it 
 fixes it on its own card before review, instead of a trace surfacing at landing.
 A missing command is a plain failure (the shell's 127), not a crash.
 
+``run`` also reads the card's own ADDED lines itself and reports any that cite the plan — another
+task of the plan in brackets, the task's own id, or one of the ``TRACE_PHRASES`` about which task
+owns a file — the same way: the file, the line, and what to write instead, and verify fails on the
+builder's own card before review. A Markdown file is never read, and an id too short or with no
+hyphen in it is left alone (``trace_ids``).
+
 ``parse_accept`` / ``lift_suggestions`` are pure. ``run`` (bottom of the file) executes the
 criteria for one node and checks scope, test tampering and regression against a baseline;
 it is a pure read of the user's tree (a baseline, when it must be measured, uses a
@@ -56,7 +62,7 @@ MACHINE_KINDS = ("run", "test", "file", "screen")
 
 # A `look:` line names screenshots and a pass mark: `look: <glob> [min N]`. A role with
 # vision=True scores them out of LOOK_SCORE_MAX against a fixed rubric (plangraph.look), so
-# `min N` is the score that passes; d-look-pass fixes the default at LOOK_MIN_DEFAULT.
+# `min N` is the score that passes and LOOK_MIN_DEFAULT is the bar when the line names none.
 LOOK_MIN_DEFAULT = 7
 LOOK_SCORE_MAX = 10
 
@@ -112,7 +118,7 @@ class LookSpec:
     """One `look:` accept line: the glob naming the screenshots, and the pass mark (0-LOOK_SCORE_MAX).
 
     `min_score` is the score a vision role's judgement must reach for the look check to pass;
-    it defaults to LOOK_MIN_DEFAULT (d-look-pass) and a line may raise or lower it with `min N`.
+    it defaults to LOOK_MIN_DEFAULT and a line may raise or lower it with `min N`.
     """
     glob: str
     min_score: int = LOOK_MIN_DEFAULT
@@ -194,8 +200,8 @@ def _look_parts(value: str) -> tuple[str, str | None]:
 def parse_look(line: str) -> LookSpec:
     """`look: <glob> [min N]` -> LookSpec(glob, min_score).
 
-    The pass mark defaults to LOOK_MIN_DEFAULT (d-look-pass: 7) and `min N` sets it, so a line
-    may hold a screen to a higher or lower bar. N must be a whole number from 0 to
+    The pass mark defaults to LOOK_MIN_DEFAULT (7) and `min N` sets it, so a line may hold a
+    screen to a higher or lower bar. N must be a whole number from 0 to
     LOOK_SCORE_MAX, the rubric's scale: `look: shots/*.png min 11` is rejected with LookError
     because the score is out of 10. A line with no glob is rejected the same way.
 
@@ -296,6 +302,19 @@ DEFAULT_TEST_TIMEOUT = 300     # seconds for the frontmatter `test:` regression 
 OUT_TAIL = 600
 PRECHECK_REASON_LINES = 20     # a failing `precheck:` command's last N lines are the reason verify carries
 
+# A card's own added lines must stand on their own for a reader who has never seen the plan, so
+# `run` reads them itself (see the module docstring) and reports every one that cites the plan: a
+# comment naming another task of the same plan in brackets, the task's own id, or a phrase about
+# which task owns a file. The phrases are held as tuples of their words so this file carries none of
+# them itself and is therefore never a trace of its own. An id shorter than TRACE_MIN_ID characters,
+# or with no hyphen in it, is left alone: `ship` or `comets` would hit ordinary words.
+TRACE_PHRASES = (("this", "node", "owns"), ("this", "task", "owns"),
+                 ("whoever", "next", "owns"), ("another", "task", "owns"))
+TRACE_MESSAGE = "say what the code does, not which task wrote it"
+TRACE_MIN_ID = 6
+TRACE_MARKDOWN = (".md", ".markdown", ".mdx")   # a document may cite the plan: it is not code
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
 # The shell's "command not found" (127) and "found but not executable" (126) exits. A `run:`/`test:` line, or
 # the plan's `test:` suite, that exits one of these never ran a test - the check could not START (a card
 # worktree with no `.venv` is the everyday case). The check is still red (nothing was verified), but it is not a
@@ -379,13 +398,98 @@ def _file_text(ws: str, rel: str, host: str = "", checkout: str = "") -> str:
         return ""
 
 
+# ---- plan traces: a card's own added lines that cite the plan -------------------
+def trace_ids(plan, nid: str) -> set[str]:
+    """The ids the trace check looks for: this task's own id and every other node of the same plan.
+    An id shorter than TRACE_MIN_ID characters, or with no hyphen in it, is left out."""
+    return {i for i in {nid, *plan.nodes} if i and len(i) >= TRACE_MIN_ID and "-" in i}
+
+
+def trace_hit(line: str, own: str, ids: set[str]) -> bool:
+    """True when one added line cites the plan: another task's id in brackets, this task's own id
+    anywhere in the line, or one of the TRACE_PHRASES about which task owns a file."""
+    low = line.lower()
+    if any(" ".join(p) in low for p in TRACE_PHRASES):
+        return True
+    if own and own in line:
+        return True
+    return any(f"({i})" in line or f"[{i}]" in line for i in ids)
+
+
+def _is_markdown(path: str) -> bool:
+    """True for a document (`TRACE_MARKDOWN`): only code has to stand on its own."""
+    return (path or "").lower().endswith(TRACE_MARKDOWN)
+
+
+def added_lines(ws: str, ref: str, path: str, host: str = "", checkout: str = "") -> list[tuple[int, str]]:
+    """(the line number in the file now, the text) of every line `path` gained since `ref`, from
+    `git diff -U0`. A file with no diff, a binary or an unreadable one gives []."""
+    r = _git(ws, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-renames", ref,
+             "--", f":(top,literal){path}", timeout=60, host=host, checkout=checkout)
+    if r.returncode != 0:
+        return []
+    out: list[tuple[int, str]] = []
+    ln = 0
+    for raw in (r.stdout or "").splitlines():
+        m = _HUNK_RE.match(raw)
+        if m:
+            ln = int(m.group(1))     # a hunk header names the first line it adds in the file now
+            continue
+        if not ln or raw[:1] not in ("+", "-", " "):
+            continue
+        if raw.startswith("+"):
+            out.append((ln, raw[1:]))
+            ln += 1
+        elif raw.startswith(" "):
+            ln += 1
+    return out
+
+
+def _entry_added_lines(ws: str, ref: str, e: dict, host: str = "", checkout: str = "") -> list[tuple[int, str]]:
+    """The lines one changed file gained: a file the status read as new (untracked) is all of it,
+    anything else is diffed against the card's base."""
+    if e.get("x") == "?" or e.get("y") == "?":
+        text = _file_text(ws, e.get("rel") or "", host=host, checkout=checkout)
+        return list(enumerate(text.splitlines(), 1))
+    return added_lines(ws, ref, e.get("path") or "", host=host, checkout=checkout)
+
+
+def plan_traces(ws: str, entries: list[dict], ref: str, plan, nid: str,
+                host: str = "", checkout: str = "", generated: list[str] | None = None) -> list[dict]:
+    """This card's own ADDED lines that cite the plan, as [{file, line, text}] in file order.
+
+    Only added lines count (a line that was already there is not this card's doing), only files that
+    are not Markdown, and only ids that look like a task id (trace_ids). A rename or a copy is
+    skipped: its target reads as one whole new file, whose older lines are not this card's. `ref` is
+    the card's base; with no base to diff against the caller passes HEAD, so the uncommitted work is
+    what gets read. The phrases stand on their own: they are looked for even when neither this task's
+    id nor any other node's id qualifies. A `generated:` path is skipped the way scope and tamper
+    skip it: a built artefact (a rebuilt web bundle) carries text this card never wrote, and the
+    builder cannot fix it inside its own files.
+    """
+    ids = trace_ids(plan, nid)
+    own = nid if (nid and len(nid) >= TRACE_MIN_ID and "-" in nid) else ""
+    hits: list[dict] = []
+    seen: set[str] = set()
+    for e in entries:
+        rel = e.get("rel") or ""
+        if (not rel or rel in seen or e.get("orig") or _ignored(rel) or _is_markdown(rel)
+                or fnd.match_generated(rel, generated)):
+            continue
+        seen.add(rel)
+        for ln, text in _entry_added_lines(ws, ref, e, host=host, checkout=checkout):
+            if trace_hit(text, own, ids):
+                hits.append({"file": rel, "line": ln, "text": text.strip()})
+    return hits
+
+
 class _RemoteReadError(RuntimeError):
     """A `repo_host:` scope/tamper read failed over ssh: an unreachable host (ssh exit 255),
     or the `repo:` checkout path on the host is not a git repository. It carries the ssh
     CompletedProcess so the caller can name the reason via overlays._remote_failure. A dead
     read must fail scope and tamper with the reason — it must never pass as 'not a git
-    repository' (the the blind spot: a read that cannot see the work silently switching
-    the check off is worse than a stale read)."""
+    repository', because a read that cannot see the work silently switching the check off is
+    worse than a stale read."""
 
     def __init__(self, host: str, proc: subprocess.CompletedProcess, msg: str):
         super().__init__(msg)
@@ -704,7 +808,7 @@ def _base_ref(ws: str, rel: str, nid: str, meta: dict) -> dict | None:
     landing. Otherwise the base is the `base_sha` journaled when the worktree was cut: merge-base is
     HEAD, missing, or a rewrite moved it somewhere `base_sha` is not behind.
     how == "merge-base": `git merge-base <base branch> HEAD`. Attributes only the card's own commits, also after
-    base was merged into the card or the card was rebased (s-basediff). It is HEAD itself once the card has
+    base was merged into the card or the card was rebased. It is HEAD itself once the card has
     landed on base, which says nothing about the card, so then
     how == "dispatch": the `base_sha` journaled when the worktree was cut. That one also lists whatever base
     changed after dispatch and the card merged in; it is only the fallback."""
@@ -1323,7 +1427,7 @@ def _run_screens(screens: list[tuple[dict, str]], ws: str, preview: str, preview
 # At a kanban hand-off (the lane-flow gate) the gate must not pay for the whole suite again:
 # the full suite already runs once at landing. So `handoff` mode restricts the regression
 # section to the tests that touch the card's changed files; the accept lines still all run.
-# A `land: pr` plan scopes every local run the same way (d-land-suite): CI is the full gate.
+# A `land: pr` plan scopes every local run the same way: CI is the full gate.
 
 _EVERYTHING_FILES = frozenset({"conftest.py", "pyproject.toml", "setup.cfg", "setup.py",
                                "pytest.ini", "tox.ini"})
@@ -1505,10 +1609,14 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     ``handoff=True`` — the lane-flow gate (``gate``): the regression section runs only the tests
     that touch the files the card changed (or skips when none do) — the full suite already runs
     once at landing, so a review round does not pay for it again. The default (every landing and
-    CLI path) runs the full suite — except a ``land: pr`` plan (d-land-suite): CI is the full
-    gate there, so every local run is the quick one (the task's accept lines plus the tests for
-    the files it touched) and the pull request's checks decide. That quick run stays usable by
-    hand (``plangraph verify``) for when CI itself is broken.
+    CLI path) runs the full suite — except a ``land: pr`` plan: CI is the full gate there, so
+    every local run is the quick one (the task's accept lines plus the tests for the files it
+    touched) and the pull request's checks decide. That quick run stays usable by hand
+    (``plangraph verify``) for when CI itself is broken.
+
+    The report also carries ``traces`` when the card's own added lines cite the plan (the module
+    docstring has the rule): {ok, count, files, reason}, each reason line naming the file and the
+    line it came from.
 
     The report states facts and carries `findings` (`findings.of`): the open problems as {code, evidence,
     clearable_by}. ``typecheck=True`` (a recheck) also runs the plan's `typecheck:` command.
@@ -1533,7 +1641,7 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         raise ValueError("Verify works on a single task, not a group")
     if test_timeout == DEFAULT_TEST_TIMEOUT:   # a plan whose suite takes longer says so: `test_timeout: <seconds>`
         test_timeout = plan_test_timeout(plan.meta)
-    # d-land-suite: under `land: pr` CI is the full gate — every local run (the
+    # under `land: pr` CI is the full gate — every local run (the
     # factory's pre-PR landing verify, the by-hand `plangraph verify`) keeps the task's own accept
     # lines and the tests for the files it touched; the pull request's checks run the whole suite.
     land_pr = prland.land_mode(plan.meta) == "pr"
@@ -1572,6 +1680,7 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
 
     # 1. scope + tamper first: running the tests below may itself create files
     prefix = ""
+    entries: list[dict] = []      # empty when the read below failed: then there is no diff to read either
     base_ref: dict | None = None
     try:
         base_ref = _base_ref(ws, rel, nid, plan.meta)
@@ -1603,8 +1712,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     except _RemoteReadError as e:
         # a `repo_host:` read failed over ssh (unreachable host, ssh exit 255, or the `repo:`
         # checkout path on the host is not a git repository): the check cannot see the work, so
-        # it fails with the reason — it must never pass as "not a git repository" (a dead read
-        # silently switches scope and tamper off: the the blind spot).
+        # it fails with the reason — it must never pass as "not a git repository", because a dead
+        # read silently switches scope and tamper off.
         reason = ov._remote_failure(e.host, e.proc)
         scope = {"ok": False, "outside": [], "owned_changed": [], "others": {}, "note": reason}
         tamper = {"ok": False, "files": [], "why": [reason]}
@@ -1669,6 +1778,22 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         pc_res = {"cmd": pc_cmd, "ok": code == 0, "exit": code, "dur_s": round(dur, 2)}
         if code != 0:
             pc_res["reason"] = _reason_tail(out, PRECHECK_REASON_LINES)
+
+    # 2c. plan traces: the card's own added lines must read on their own. A comment that cites
+    # another task of the plan, or says which task owns a file, is only clear to someone who has
+    # seen the plan, so it is reported the way the precheck above reports its findings — the file,
+    # the line, and what to write instead — and it fails verify on the builder's own card.
+    traces = None
+    if is_git:
+        try:
+            found = plan_traces(ws, entries, base_ref["ref"] if base_ref else "HEAD", plan, nid,
+                                host=host, checkout=rws, generated=generated)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            found = []      # a diff that cannot be read reports nothing: scope and tamper already
+                            # fail on a read that cannot see the work
+        if found:
+            traces = {"ok": False, "count": len(found), "files": sorted({h["file"] for h in found}),
+                      "reason": "\n".join(f"{h['file']}:{h['line']}: {TRACE_MESSAGE}" for h in found)}
 
     # 3. regression gate: the plan's `test:` suite against a baseline. At hand-off (the lane-flow
     # gate) only the tests that touch the card's changed files run — the full suite already runs
@@ -1799,7 +1924,7 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         tc_res = {"cmd": tcmd, "ok": code == 0, "exit": code, "dur_s": round(dur, 2), "out_tail": out[-OUT_TAIL:]}
     ok = (all(c["ok"] for c in criteria if c["ok"] is not None) and scope["ok"] and tamper["ok"]
           and confinement["ok"] and regression["ok"] is not False and (tc_res is None or tc_res["ok"])
-          and (pc_res is None or pc_res["ok"]))
+          and (pc_res is None or pc_res["ok"]) and (traces is None or traces["ok"]))
     ci_res = None
     if ci and ok:    # the project's own CI is the last and slowest check: never spent on work that is already red
         from . import cigate
@@ -1812,6 +1937,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         summary += ", CI check " + ("passed" if ci_res.get("ok") else "FAILED")
     if pc_res is not None and not pc_res["ok"]:
         summary += ", precheck FAILED"
+    if traces is not None:
+        summary += ", plan traces found"
     if regression.get("others_failing"):
         summary += " (failures are in other tasks' tests)"
     report = {"ok": bool(ok), "at": _now_iso(), "criteria": criteria, "manual": manual, "notes": notes, "scope": scope,
@@ -1820,6 +1947,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         report["typecheck"] = tc_res
     if pc_res is not None:
         report["precheck"] = pc_res
+    if traces is not None:
+        report["traces"] = traces
     if ci_res is not None:
         report["ci"] = ci_res
     if generated:
@@ -1865,6 +1994,12 @@ def format_report(r: dict) -> str:
                 lines += ["      " + ln for ln in reason.splitlines()]
             else:
                 lines.append("      (no output)")
+    tr = r.get("traces")
+    if isinstance(tr, dict):
+        files = ", ".join(tr.get("files") or [])
+        lines.append(f"  \u2717 traces: {tr.get('count')} line(s) cite the plan"
+                     + (f" ({files})" if files else ""))
+        lines += ["      " + ln for ln in str(tr.get("reason") or "").splitlines()]
     if r.get("screen"):
         lines.append("  screenshots and facts.json: " + r["screen"]["out"])
     if r["scope"]["outside"]:

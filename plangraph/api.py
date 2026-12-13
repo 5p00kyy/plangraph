@@ -225,11 +225,11 @@ def _run(fn, *a, **kw):
 # ------------------------------------------------------------------------------------------------ updates --
 # `updates.check` (Settings > General): may the app ask GitHub for a newer release? Off by default -
 # nothing leaves the machine unless asked, and setup asks once so the user chooses.
-# The schema entry is registered here, at import, because this node
-# owns api.py: settings.py's SCHEMA grows by one bool, so the Settings screen, POST /api/settings
-# and settings.get learn the key the same way they learn every other one. A bare `plangraph config`
-# process does not import api, so it does not list the key; wiring it into the CLI is left to
-# whoever next owns cli.py (up-run).
+# The key is registered here, at import, because the check it turns on is served by this module:
+# api_version() below is the only reader of it. Registering it grows settings.SCHEMA and BY_KEY by
+# one bool, so the Settings screen, POST /api/settings and settings.get pick the key up the same way
+# they pick up every other one, and it needs no edit in settings.py. A bare `plangraph config`
+# process never imports api, so it does not list the key; the app's own server does.
 def _register_updates_check() -> None:
     from . import settings
     if "updates.check" in settings.BY_KEY:
@@ -1597,7 +1597,7 @@ def try_it(plan_path: str, req: Request):
     return FileResponse(f, headers={"Cache-Control": "no-store"})
 
 
-# ------------------------------------------------------------------------------------- task runs (who-build) --
+# ------------------------------------------------------------------------------------- task runs --
 # "Ask your agent / a researcher to do this": POST /api/task/run starts agent_tasks.run_task in a background thread
 # ({job}); GET /api/task/run/{job} is polled for {state: running|ready|failed, finding_path?, error?, seconds}.
 # Kept ahead of the SPA catch-all below, which would otherwise answer the GET. The run is read-only: the runner
