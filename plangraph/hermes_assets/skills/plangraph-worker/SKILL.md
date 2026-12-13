@@ -64,7 +64,9 @@ finish the card yourself. The card goes to a reviewer on the same card.
      and a plan with no `preview:` makes every screen check red. Don't spend rounds on UI: block asking for the
      line to become `you:` (or a real check plus `preview:`).
 2. Hand off with `kanban_request_review(summary=<what changed, the commands you ran and what they
-   printed>, reviewer=<the reviewer profile named in the brief>)`. Always pass `reviewer=`: a hand-off
+   printed, ending with the COMMIT: and TESTING: blocks the brief describes>, reviewer=<the reviewer
+   profile named in the brief>)`. The commit message is published as the commit and the pull request;
+   the gate refuses a missing or thin one with the reason. Always pass `reviewer=`: a hand-off
    with none can come back to you, and you would review your own work. Use `kanban_complete` only when
    the brief says there is no reviewer.
 3. If the hand-off tool returns an error, read it, fix what it asks and call it again.

@@ -10,7 +10,8 @@ from plangraph import souls
 FORBIDDEN = ("pa" + "cey", "spo" + "oky", "home" + "lab", "qw" + "en", "bas" + "alt", "lla" + "ma", "192" + ".168", "/ro" + "ot/", "priv" + "ate", "5p00" + "kyy"[:0] + "ky", "pcon" + "ning")
 DEFAULT = souls.HERMES_DEFAULTS[0]
 ROLES = souls.ROLES
-SHIPPED_VERSION = {"planner": 2}     # planner: one-shot drafting is told not to explore (survey applies to cards)
+SHIPPED_VERSION = {"planner": 2,    # planner: one-shot drafting is told not to explore (survey applies to cards)
+                   "builder": 2, "reviewer": 2, "reviewer_light": 2}   # 2: the published commit message and TESTING:
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -125,7 +126,7 @@ def test_install_writes_text_and_marker_once(tmp_path):
     souls.install(h, "reviewer")
     assert (h / "SOUL.md").read_text(encoding="utf-8") == souls.shipped("reviewer")
     mk = json.loads((h / souls.MARKER).read_text())
-    assert mk == {"schema": 1, "role": "reviewer", "version": 1, "sha256": souls.sha256(souls.shipped("reviewer"))}
+    assert mk == {"schema": 1, "role": "reviewer", "version": 2, "sha256": souls.sha256(souls.shipped("reviewer"))}
     assert souls.classify(h, "reviewer") == "shipped"
     before = ((h / "SOUL.md").read_bytes(), (h / souls.MARKER).read_bytes())
     souls.install(h, "reviewer")

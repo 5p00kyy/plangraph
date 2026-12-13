@@ -1195,14 +1195,32 @@ def _finish_card_branch(repo: str, wt: str, b: str, base: str | None = None,
 
 
 # ---- the commit message --------------------------------------------------------------------------------------
-# A factory commit reads like the owner's own: the builder writes the subject and the body in a `COMMIT:` block
-# at the end of its hand-off summary, and plangraph cleans it - no product name, no tier code, no
-# generated-by line. The plan reference is a setting (`commits.trailer`), off by default.
+# A factory commit and pull request read like the owner's own: the builder writes them at the end of its hand-off
+# summary - a `COMMIT:` block (subject, blank line, what changed and why) and a `TESTING:` block (which tests prove
+# it). plangraph never rewrites that text: `message_problems` refuses a missing, thin or tool-flavoured one with the
+# reason, so the builder fixes it in its own session (the hand-off gate) and nothing thin is ever published. The
+# plan reference is a setting (`commits.trailer`), off by default.
 COMMIT_SUBJECT_MAX = 72
 _COMMIT_MARK = re.compile(r"^COMMIT[*_`]*\s*:\s*[*_`]*\s*(?P<subject>.*)$")
+_TESTING_MARK = re.compile(r"^TESTING[*_`]*\s*:\s*[*_`]*\s*(?P<subject>.*)$")
 _COMMIT_LEAD = re.compile(r"^[\s>*#_`-]+")
-_COMMIT_BRAND = re.compile(r"plangraph|factory|\bT[0-3]\b", re.I)
-_COMMIT_GENERATED = re.compile(r"^(co-authored-by|generated)\b", re.I)
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+MESSAGE_BODY_MIN = 100            # characters of what-and-why: two real sentences, not a restated title
+# what a tool writes about itself, never what a change does: refused, never stripped (stripping is what turned
+# honest sentences into empty pull requests)
+_MESSAGE_BANNED = (
+    (re.compile(r"\bT[0-3]\b"), "a risk tier code (T0-T3)"),
+    (re.compile(r"\bt_[0-9a-f]{6,}\b"), "a task card id"),
+    (re.compile(r"opened by|reviewer approved|plan node|spot check|\bwatched\b", re.I), "the landing process's own words"),
+    (re.compile(r"^\s*(co-authored-by|generated (by|with))\b", re.I | re.M), "a generated-by or co-author line"),
+    (re.compile(r"\b(deepseek|qwen|claude|opus|sonnet|gpt-\d|chatgpt)\b", re.I), "a model name"),
+    (re.compile(r"(/" r"root/|/home/[a-z]|~/|\bProjects/)"), "a local or vault path"),
+)
+
+
+def _marker(rx: re.Pattern, line: str) -> str | None:
+    m = rx.match(_COMMIT_LEAD.sub("", line).strip())
+    return m.group("subject").strip() if m else None
 
 
 def _commit_mark(line: str) -> str | None:
@@ -1210,25 +1228,28 @@ def _commit_mark(line: str) -> str | None:
     `COMMIT:` line (the subject is on the next line) gives "". Dressing is tolerated, so a quoted
     (`> COMMIT:`) or bolded (`**COMMIT:**`) line is a marker too. The marker is upper-case, so a later
     prose line like `Commit: none, per the rules` is not a block and cannot win as the last one."""
-    m = _COMMIT_MARK.match(_COMMIT_LEAD.sub("", line).strip())
-    return m.group("subject").strip() if m else None
+    return _marker(_COMMIT_MARK, line)
 
 
-def _commit_body_line(line: str) -> bool:
-    """Is this body line worth keeping? Drops the tool's own words: the product name, a tier code, `factory`,
-    and a `Co-authored-by:` / `Generated ...` line (what a tool adds; the owner's own commits carry none)."""
-    t = line.strip()
-    return not (_COMMIT_BRAND.search(t) or _COMMIT_GENERATED.match(t))
+def _tidy(lines: list[str]) -> str:
+    out: list[str] = []
+    for line in lines:
+        line = line.rstrip()
+        if not line.strip():
+            if out and out[-1].strip():
+                out.append("")             # keep the paragraph break the builder wrote
+            continue
+        out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    return "\n".join(out)
 
 
-def commit_message_from(summary: str) -> tuple[str, str] | None:
-    """(subject, body) from the LAST `COMMIT:` block of a builder's hand-off summary, or None when there is no
-    block or its subject is empty. A block is a `COMMIT:` line (with the subject on it or on the next line), a
-    blank line and a body.
-
-    The subject is one line, cut to `COMMIT_SUBJECT_MAX` characters at a word, without a trailing full stop.
-    Body lines that mention plangraph, a tier code (T0-T3) or `factory`, or that start with `Co-authored-by`
-    or `Generated`, are dropped (the body a tool would write about itself, not what the change does)."""
+def handoff_message(summary: str) -> dict | None:
+    """{subject, body, testing} from the LAST `COMMIT:` block of a builder's hand-off summary, or None when there is
+    no block or its subject is empty. The body runs to a `TESTING:` line (or the end); the testing paragraph runs from
+    that line to the end. The subject is one line, cut to `COMMIT_SUBJECT_MAX` characters at a word, without a
+    trailing full stop. Nothing else is changed: the words are the builder's."""
     lines = (summary or "").splitlines()
     marks = [(i, s) for i, l in enumerate(lines) if (s := _commit_mark(l)) is not None]
     if not marks:
@@ -1247,18 +1268,55 @@ def commit_message_from(summary: str) -> tuple[str, str] | None:
         cut = subject[:COMMIT_SUBJECT_MAX]
         sp = cut.rfind(" ")
         subject = (cut[:sp] if sp > 0 else cut).rstrip(" .")
-    body: list[str] = []
-    for line in body_lines:
-        line = line.rstrip()
-        if not line.strip():
-            if body and body[-1].strip():
-                body.append(line)          # keep the paragraph break the builder wrote
-            continue
-        if _commit_body_line(line):
-            body.append(line)
-    while body and not body[-1].strip():
-        body.pop()
-    return subject, "\n".join(body)
+    testing: list[str] = []
+    t = next((k for k, l in enumerate(body_lines) if _marker(_TESTING_MARK, l) is not None), None)
+    if t is not None:
+        first = _marker(_TESTING_MARK, body_lines[t]) or ""
+        testing = ([first] if first else []) + body_lines[t + 1:]
+        body_lines = body_lines[:t]
+    return {"subject": subject, "body": _tidy(body_lines), "testing": _tidy(testing)}
+
+
+def commit_message_from(summary: str) -> tuple[str, str] | None:
+    """(subject, body) of `handoff_message`, or None: the commit carries what changed and why, not the testing
+    paragraph (that is the pull request's)."""
+    m = handoff_message(summary)
+    return (m["subject"], m["body"]) if m else None
+
+
+def _sentences(text: str) -> int:
+    return len(_SENTENCE_END.findall(text or ""))
+
+
+def message_problems(msg: dict | None, title: str = "", nid: str = "", testing: bool = True) -> list[str]:
+    """Why this hand-off's commit message (and pull request description) may not be published, or [] when it may.
+
+    Deterministic only - whether the words are TRUE of the diff is the reviewer's call. `testing=False` skips the
+    testing paragraph (a plan that lands by local merge publishes no pull request)."""
+    if not msg:
+        return ["no COMMIT: block at the end of the hand-off summary"]
+    out: list[str] = []
+    subject, body, test = msg.get("subject") or "", msg.get("body") or "", msg.get("testing") or ""
+    if title and subject.strip().lower() == title.strip().lower():
+        out.append("the subject repeats the task title; say what the change does")
+    if nid and subject.strip().lower() == nid.strip().lower():
+        out.append("the subject is the task id")
+    if len(body.strip()) < MESSAGE_BODY_MIN or _sentences(body) < 2:
+        out.append(f"the body needs at least two sentences ({MESSAGE_BODY_MIN}+ characters) on what changed and why")
+    if testing:
+        bare = re.sub(r"[\d\s,.;:()/-]|\b(tests?|pass(ed)?|fail(ed)?|skipped|ok|green|all)\b", "", test, flags=re.I)
+        if not test.strip():
+            out.append("no TESTING: paragraph (which tests were added or changed and what they prove; "
+                       "\"Docs only.\" for a docs change)")
+        elif len(bare) < 8:
+            out.append("the TESTING: paragraph is only a count; say which tests prove what")
+    text = "\n".join((subject, body, test))
+    for rx, what in _MESSAGE_BANNED:
+        if rx.search(text):
+            out.append(f"it contains {what}")
+    if nid and "-" in nid and re.search(rf"(?<![\w-]){re.escape(nid)}(?![\w-])", text):
+        out.append("it names the task id")
+    return out
 
 
 def _trailer_wanted() -> bool:

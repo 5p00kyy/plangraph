@@ -2094,7 +2094,31 @@ def gate_info(plan_path: str, nid: str) -> dict:
     return {"lane": bool(lane), "reviewer": str(plan.meta.get("reviewer") or "").strip() if lane else "", "node": nid}
 
 
-def gate(plan_path: str, nid: str, workspace: str | None = None) -> dict:
+def _message_gate(plan_path: str, nid: str, summary: str | None) -> list[str]:
+    """The hand-off's commit message problems (`service.message_problems`) when this plan publishes commits
+    (`commit_on_accept: true`), else []. `summary` None means the caller did not pass one (an older gate plugin):
+    nothing to check here, and the landing still refuses a thin message."""
+    from . import prland, service as svc
+    if summary is None:
+        return []
+    plan = svc.load_plan(svc.VAULT, svc._safe_rel(plan_path))
+    if str(plan.meta.get("commit_on_accept") or "").strip().lower() not in ("true", "yes", "1"):
+        return []
+    n = plan.nodes[nid]
+    return svc.message_problems(svc.handoff_message(summary), n.title, nid,
+                                testing=prland.land_mode(plan.meta) == "pr")
+
+
+MESSAGE_HELP = (
+    "End the summary with your commit message, written for a reader of the public repository:\n\n"
+    "COMMIT: <imperative subject under 72 characters saying what the change does, not the task title>\n\n"
+    "<two to four sentences: what was wrong or missing, what the change does, and why this way>\n\n"
+    "TESTING: <which tests you added or changed and what they prove; \"Docs only.\" for a docs change>\n\n"
+    "Never mention task or card ids, risk tiers, models, the review process or local paths. Write about the "
+    "project's own features by name; that is allowed.")
+
+
+def gate(plan_path: str, nid: str, workspace: str | None = None, summary: str | None = None) -> dict:
     """What the Hermes gate plugin needs, as one JSON-able dict. {"lane": False} when the plan is not
     lane flow or the node is not one of its tasks; else verify runs (and journals) and the result has
     ok, text (the report as `plangraph verify` prints it), hash and the report. A verify that cannot
@@ -2114,8 +2138,16 @@ def gate(plan_path: str, nid: str, workspace: str | None = None) -> dict:
                      ci_deadline=None if budget is None else time.monotonic() + budget - 15.0)
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as e:
         return {"lane": True, "reviewer": info["reviewer"], "error": f"{type(e).__name__}: {e}"}
-    return {"lane": True, "reviewer": info["reviewer"], "ok": bool(report["ok"]), "text": format_report(report),
-            "hash": report_hash(report), "report": report}
+    text = format_report(report)
+    try:
+        problems = _message_gate(plan_path, nid, summary)
+    except (ValueError, KeyError, OSError) as e:
+        problems = [f"could not read the plan to check the commit message: {e}"]
+    if problems:
+        text += ("\n\nCOMMIT MESSAGE NOT READY:\n" + "\n".join(f"  - {p}" for p in problems)
+                 + "\n\n" + MESSAGE_HELP)
+    return {"lane": True, "reviewer": info["reviewer"], "ok": bool(report["ok"]) and not problems, "text": text,
+            "hash": report_hash(report), "report": report, "message_problems": problems}
 
 
 def _main(argv: list[str]) -> int:
@@ -2124,9 +2156,12 @@ def _main(argv: list[str]) -> int:
                                  description="Lane-flow gate entry point: one JSON line on stdout.")
     ap.add_argument("--gate", nargs=2, metavar=("PLAN", "NODE"), required=True)
     ap.add_argument("--workspace", default="")
+    ap.add_argument("--summary-stdin", action="store_true",
+                    help="read the builder's hand-off summary from stdin and check its commit message")
     a = ap.parse_args(argv)
     try:
-        out = gate(a.gate[0], a.gate[1], a.workspace or None)
+        summary = sys.stdin.read() if a.summary_stdin else None
+        out = gate(a.gate[0], a.gate[1], a.workspace or None, summary)
     except Exception as e:  # never a traceback instead of the JSON line
         out = {"lane": True, "error": f"{type(e).__name__}: {e}"}
     print(json.dumps(out, default=str))

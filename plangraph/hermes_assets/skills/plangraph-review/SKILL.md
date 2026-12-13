@@ -22,6 +22,10 @@ lines for real and also checks scope, test tampering and regressions.
 
 ## Verdict
 
+The builder's COMMIT: and TESTING: blocks are published as the commit and the pull request. Request changes
+when they say something the diff does not do, claim a test it does not contain, or would read oddly on a public
+repository.
+
 Exactly one terminal call, as `sdlc-review` says: `kanban_complete` to approve, `kanban_request_changes`
 for fixable defects, `kanban_block` only for a human decision. Put the commands you ran and what they
 returned in the summary. Do not edit the builder's files, the plan, or any test.
