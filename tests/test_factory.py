@@ -1,6 +1,8 @@
 """factory: build -> verify -> review -> policy -> land / rework / stop. Kanban and the hermes CLI are faked."""
 import json
 import subprocess
+import threading
+import time
 import uuid
 
 import pytest
@@ -572,3 +574,249 @@ def test_baseline_keys_skip_stderr_log_lines_and_ansi():
     assert all("\x1b" not in k for k in keys)
     b = dispatch._baseline("- Test command: `x`. Baseline at hand-off: exit 0; " + " / ".join(keys) + "\n")
     assert b["passed"] == 799 and b["failed"] == 0
+
+
+# ---------------------------------------------------------------- idle says why --
+def _one_node_plan(env, node_fields):
+    """A one-node plan whose single wave-1 node carries `node_fields` (owner::, missing accept::, ...)."""
+    (env.vault / env.plan).write_text(
+        f"---\ntype: plan\nrepo: {env.repo}\nworkspace: dir:{env.repo}\nboard: game\nassignee: builder\n"
+        f"commit_on_accept: true\nautonomy: auto\n---\n# Game\n\n"
+        f"## Ship\nid:: ship\ncode:: src/ship.py\n{node_fields}")
+
+
+def test_idle_journals_why_nothing_is_sent(env):
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    assert did(factory.tick(env.plan)) == []
+    entries = journal.read_entries(env.plan, ["factory.idle"])
+    assert len(entries) == 1
+    e = entries[0]
+    assert e["count"] == 1 and "last_ts" not in e
+    assert len(e["reasons"]) == 1 and e["reasons"][0]["node"] == "ship"
+    assert "owner:: you" in e["reasons"][0]["why"] and e["reasons"][0]["blocked_by"] == []
+    assert e["reason"] == "ship: is owner:: you: the owner does this one, not a worker"
+
+
+def test_identical_idle_repeats_collapse_into_one_entry(env):
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    for _ in range(3):
+        assert did(factory.tick(env.plan)) == []
+    entries = journal.read_entries(env.plan, ["factory.idle"])
+    assert len(entries) == 1                                    # three idles, one entry: the repeats collapsed
+    assert entries[0]["count"] == 1                             # append-only: the entry itself is never rewritten
+    assert entries[0]["reason"] == "ship: is owner:: you: the owner does this one, not a worker"
+    idle = factory.autopilot(env.plan)["idle"]
+    assert idle["count"] == 3 and "owner:: you" in idle["why"]  # the count lives in the factory's idle state
+    st = factory._read_state()[env.plan]["idle"]
+    assert st["count"] == 3 and st["last_ts"] >= st["ts"]       # ts stays the first occurrence, last_ts the newest
+
+
+def test_changed_idle_reasons_append_a_new_entry(env):
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    factory.tick(env.plan)
+    factory.tick(env.plan)                                      # the repeat collapses (count in the factory state)
+    assert factory._read_state()[env.plan]["idle"]["count"] == 2
+    _one_node_plan(env, "code:: src/ship.py\n")                 # no accept:: any more: a different reason
+    factory.tick(env.plan)
+    entries = journal.read_entries(env.plan, ["factory.idle"])
+    assert len(entries) == 2                                    # three idles, two distinct reasons: two entries
+    assert "no accept" in entries[1]["reasons"][0]["why"]
+    assert factory.autopilot(env.plan)["idle"]["count"] == 1    # the new reason starts at 1
+
+
+def test_status_line_shows_the_first_idle_reason(env):
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    assert "idle" not in factory.autopilot(env.plan)            # not idle yet: no key
+    factory.tick(env.plan)
+    idle = factory.autopilot(env.plan)["idle"]
+    assert idle["node"] == "ship" and "owner:: you" in idle["why"]
+
+
+def test_idle_reasons_carry_what_a_node_waits_on(env):
+    (env.vault / env.plan).write_text(
+        f"---\ntype: plan\nrepo: {env.repo}\nworkspace: dir:{env.repo}\nboard: game\nassignee: builder\n"
+        f"commit_on_accept: true\nautonomy: auto\n---\n# Game\n\n"
+        f"## One\nid:: one\ncode:: src/ship.py\naccept:: run: true\n\n"
+        f"## Two\nid:: two\nneeds:: one\ncode:: src/ship.py\naccept:: run: true\n")
+    prev = {"cards": [{"node": "two", "skip": "is in review: the reviewer holds it"}]}
+    assert factory._idle_reasons(env.plan, prev, set(), set()) == [
+        {"node": "two", "why": "is in review: the reviewer holds it", "blocked_by": ["one"]}]
+
+
+def test_idle_collects_the_reason_a_rejected_leaf_gives(env):
+    _one_node_plan(env, "code:: src/ship.py\n")                    # no accept::: the ready leaf is rejected
+    why: list[dict] = []
+    assert factory._first_ready_builder_leaf(env.plan, "game", "builder", set(), why) == []
+    assert why == [{"node": "ship",
+                    "why": "has no accept:: lines; a worker couldn't know when it's done",
+                    "blocked_by": []}]
+
+
+def test_idle_merges_the_leaf_view_and_resolves_what_they_wait_on(env):
+    (env.vault / env.plan).write_text(
+        f"---\ntype: plan\nrepo: {env.repo}\nworkspace: dir:{env.repo}\nboard: game\nassignee: builder\n"
+        f"commit_on_accept: true\nautonomy: auto\n---\n# Game\n\n"
+        f"## A\nid:: a\ncode:: src/ship.py\naccept:: run: true\nowner:: you\n\n"
+        f"## B\nid:: b\nneeds:: a\ncode:: src/ship.py\n")
+    prev = {"cards": [{"node": "a", "skip": "is owner:: you: the owner does this one, not a worker"}]}
+    leaf_why = [{"node": "b", "why": "has no accept:: lines; a worker couldn't know when it's done",
+                 "blocked_by": []}]
+    factory._emit_idle(env.plan, prev, {"a"}, set(), leaf_why)
+    e = journal.read_entries(env.plan, ["factory.idle"])[0]
+    assert e["reasons"] == [
+        {"node": "a", "why": "is owner:: you: the owner does this one, not a worker", "blocked_by": []},
+        {"node": "b", "why": "has no accept:: lines; a worker couldn't know when it's done",
+         "blocked_by": ["a"]}]
+    assert e["reason"] == "a: is owner:: you: the owner does this one, not a worker"
+
+
+def test_idle_with_nothing_to_say_keeps_the_old_sentence(env):
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    factory._emit_idle(env.plan, {"cards": []}, set(), set())
+    e = journal.read_entries(env.plan, ["factory.idle"])[0]
+    assert e["reasons"] == []
+    assert e["reason"] == "nothing a builder can take: wave 1 is owner, decision or review work"
+
+
+def test_idle_reasons_reach_past_wave_one(env):
+    """Two ready leaves clash on the same file, so the second is deferred to a later wave and the
+    wave-1 preview never lists it; the ready-leaf search examines it, and its skip reason must
+    reach the idle entry too, with `reason` for the status line."""
+    (env.vault / env.plan).write_text(
+        f"---\ntype: plan\nrepo: {env.repo}\nworkspace: dir:{env.repo}\nboard: game\nassignee: builder\n"
+        f"commit_on_accept: true\nautonomy: auto\n---\n# Game\n\n"
+        f"## X\nid:: x\ncode:: src/ship.py\n\n"
+        f"## Y\nid:: y\ncode:: src/ship.py\n")
+    assert did(factory.tick(env.plan)) == []
+    entries = journal.read_entries(env.plan, ["factory.idle"])
+    assert len(entries) == 1
+    e = entries[0]
+    assert {r["node"] for r in e["reasons"]} == {"x", "y"}
+    y = [r for r in e["reasons"] if r["node"] == "y"][0]
+    assert "no accept" in y["why"] and y["blocked_by"] == []
+    assert e["reason"] == "x: has no accept:: lines; a worker couldn't know when it's done"
+
+
+def test_a_node_examined_by_both_views_is_journed_once(env):
+    """One node with no accept:: is skipped by the wave-1 preview and re-examined by the ready-leaf
+    search; the two identical reasons collapse into one, and the entry carries `reason`."""
+    _one_node_plan(env, "code:: src/ship.py\n")
+    assert did(factory.tick(env.plan)) == []
+    entries = journal.read_entries(env.plan, ["factory.idle"])
+    assert len(entries) == 1
+    e = entries[0]
+    assert e["reasons"] == [{"node": "ship",
+                             "why": "has no accept:: lines; a worker couldn't know when it's done",
+                             "blocked_by": []}]
+    assert e["reason"] == "ship: has no accept:: lines; a worker couldn't know when it's done"
+
+
+def test_collapsing_gives_an_older_entry_the_reason_it_lacked(env):
+    """Entries journaled before `reason` existed keep working: with no factory state the collapse seeds
+    from the journal entry, the repeat count keeps going up in state, and the status line reports the
+    first reason -- the journal entry itself is never rewritten."""
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    jf = journal.plan_file(env.plan)
+    jf.parent.mkdir(parents=True, exist_ok=True)
+    jf.write_text(json.dumps({"kind": "factory.idle", "plan": env.plan, "actor": "factory", "ts": 1000.0,
+                              "count": 1,
+                              "reasons": [{"node": "ship",
+                                           "why": "is owner:: you: the owner does this one, not a worker",
+                                           "blocked_by": []}]}) + "\n", encoding="utf-8")
+    factory._emit_idle(env.plan, {"cards": [{"node": "ship",
+                                             "skip": "is owner:: you: the owner does this one, not a worker"}]},
+                       {"ship"}, set())
+    e = journal.read_entries(env.plan, ["factory.idle"])[0]
+    assert e["count"] == 1 and "reason" not in e and "last_ts" not in e  # the old entry stands as written
+    st = factory._read_state()[env.plan]["idle"]
+    assert st["count"] == 2 and st["ts"] == 1000.0 and st["last_ts"] >= 1000.0
+    idle = factory.autopilot(env.plan)["idle"]
+    assert idle["count"] == 2 and idle["node"] == "ship" and "owner:: you" in idle["why"]
+
+
+def test_an_idle_collapse_never_loses_a_concurrent_journal_append(env):
+    """The collapse must not rewrite the journal: while another thread appends entries, identical idle
+    emissions fold their count into the factory's state and leave the journal to append alone, so an
+    entry appended between (or during) two identical idles survives and the count still goes up. On a
+    read-modify-write collapse, the appends landing inside the rewrite are deleted."""
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    assert did(factory.tick(env.plan)) == []                    # the first idle: one entry, count 1
+    assert len(journal.read_entries(env.plan, ["factory.idle"])) == 1
+    # a fat journal: a read-modify-write rewrite's window grows with the file, so the race is not a maybe
+    jf = journal.plan_file(env.plan)
+    with jf.open("a", encoding="utf-8") as fh:
+        for _ in range(800):
+            fh.write(json.dumps({"v": 2, "kind": "plan.apply", "plan": env.plan, "actor": "web",
+                                 "ts": 900.0, "pad": "x" * 200}) + "\n")
+    stop = threading.Event()
+    markers: list[int] = []
+    lock = threading.Lock()
+
+    def appender():
+        i = 0
+        while not stop.is_set():
+            journal.emit("plan.apply", env.plan, "web", marker=i)
+            with lock:
+                markers.append(i)
+            i += 1
+
+    t = threading.Thread(target=appender, daemon=True)
+    t.start()
+    try:
+        for _ in range(10):
+            factory._emit_idle(env.plan, {"cards": [{"node": "ship",
+                                                     "skip": "is owner:: you: the owner does this one, not a worker"}]},
+                               {"ship"}, set())                  # identical reasons: collapse, no rewrite
+            time.sleep(0.002)
+    finally:
+        stop.set()
+        t.join(timeout=10)
+    assert markers
+    seen = {e["marker"] for e in journal.read_entries(env.plan)
+            if e.get("kind") == "plan.apply" and "marker" in e}
+    assert seen == set(markers)                                  # every concurrent append survived
+    assert factory.autopilot(env.plan)["idle"]["count"] == 11    # 1 tick + 10 collapses
+
+
+def test_idle_clears_when_work_goes_out(env):
+    """The reviewer's repro: an idle reason must not outlive the send that follows it. Once the factory
+    sends, `autopilot()` has no idle key -- the old reason no longer describes the plan."""
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    factory.tick(env.plan)
+    assert "idle" in factory.autopilot(env.plan)              # idling: the status line shows why
+    _one_node_plan(env, "accept:: run: true\n")               # owner hold removed: sendable
+    assert "sent" in did(factory.tick(env.plan))
+    assert "idle" not in factory.autopilot(env.plan)          # cleared: work went out
+
+
+def test_idle_after_a_send_is_a_fresh_period(env):
+    """Idle, send, then idle again for the same reason: two journal entries, the repeat count back to 1.
+    The two idle periods do not merge -- the cleared marker stops the journal fallback reviving the old
+    entry, so the second idle is a fresh emission."""
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    factory.tick(env.plan)                                    # idle period 1
+    assert factory.autopilot(env.plan)["idle"]["count"] == 1
+    _one_node_plan(env, "accept:: run: true\n")               # send
+    assert "sent" in did(factory.tick(env.plan))
+    assert "idle" not in factory.autopilot(env.plan)
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")  # idle period 2, same reason
+    factory.tick(env.plan)
+    entries = journal.read_entries(env.plan, ["factory.idle"])
+    assert len(entries) == 2                                  # two idle periods, two entries
+    assert entries[0]["reasons"] == entries[1]["reasons"]     # the same reason both times
+    assert factory._read_state()[env.plan]["idle"]["count"] == 1   # a fresh count, not merged
+
+
+def test_idle_clears_while_work_is_in_flight(env):
+    """Requirement 1 also covers work in flight: a node carrying a card (the open_nodes / _send_beside
+    branch) must clear the idle state exactly like a fresh send does -- work is running, so the old reason
+    no longer describes the plan. The in-flight tick records no new idle of its own."""
+    _one_node_plan(env, "accept:: run: true\nowner:: you\n")
+    factory.tick(env.plan)                                    # idle: nothing a builder can take
+    assert "idle" in factory.autopilot(env.plan)
+    env.cards["t_inflight"] = {"status": "running"}           # a card is now in flight on the node
+    _one_node_plan(env, "accept:: run: true\nstatus:: active\ncard:: t_inflight\n")
+    factory.tick(env.plan)                                    # open_nodes branch: work in flight
+    assert "idle" not in factory.autopilot(env.plan)          # cleared: work is in flight
+    entries = journal.read_entries(env.plan, ["factory.idle"])
+    assert len(entries) == 1                                  # the in-flight tick journalled no new idle

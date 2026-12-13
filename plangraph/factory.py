@@ -26,6 +26,14 @@ next tick appends the checks and sends the fixes to a builder. A lead that answe
 nothing to fix: no builder card, and the work goes back to the owner to accept. With autonomy off there is no loop
 to read the lead, so the note goes straight to a builder.
   factory.skipped    {reason}   a tick that found the plan's lock held (see `tick`)
+  factory.idle       {reason, reasons}                 the auto send found nothing it could send: `reason` is the first
+                                                          skip reason (what the status line shows); `reasons` lists every
+                                                          {node, why, blocked_by} the dry run would not send. The journal
+                                                          stays append-only: an entry is appended only when the reasons
+                                                          change, identical repeats collapse into a `count` the factory
+                                                          keeps in its idle state (autopilot.json, written under the
+                                                          tick lock), and `autopilot()["idle"]` reports first reason
+                                                          plus that count
 Pause ("Stop the line") lives in <journal dir>/autopilot.json: `paused` is false, true / "sending" (Stop sending: no new
 cards, running work finishes) or "now" (Stop now, lane plans: open cards parked with `schedule`, their recorded workers
 terminated once the spawn fingerprint matches, never `block`; resume unblocks what it parked, listed under `parked`).
@@ -162,7 +170,60 @@ def autopilot(path: str) -> dict:
         out["flow"] = "lane"     # additive: only lane plans carry it (the runner ticks them whatever their mode)
     if pause_level(rel) == "now":
         out["pause"] = "now"     # additive: absent for Stop sending and for the old boolean pause
+    idle = _first_idle_reason(rel)
+    if idle:
+        out["idle"] = idle       # additive: why nothing is being sent; the status line shows the first reason
     return out
+
+
+def _idle_count(value) -> int:
+    """A repeat count read from factory state or a journal entry, tolerant of junk: 1 when it can't be read."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return n if n >= 1 else 1
+
+
+def _first_idle_reason(rel: str) -> dict | None:
+    """The first reason nothing is being sent ({node, why, blocked_by, count}), or None when the plan has
+    never idled (or only idled to entries from before reasons were recorded): what the status line shows as
+    the reason nothing is being sent. The repeat `count` lives in the factory's idle state beside the
+    journal (collapsing never rewrites the journal, so the entry itself can't carry it); entries journaled
+    before that state existed fall back to the journal entry's own count. A `cleared` marker (work went
+    out since the last idle) stops that fallback: the plan sent, so the old journal reason is stale, and
+    the next idle starts a fresh entry instead of reviving it."""
+    st = _read_state().get(rel, {}).get("idle")
+    if isinstance(st, dict) and st.get("reasons"):
+        first = dict(st["reasons"][0])
+        first["count"] = _idle_count(st.get("count"))
+        return first
+    if isinstance(st, dict) and "cleared" in st:
+        return None
+    entries = journal.read_entries(rel, ["factory.idle"])
+    reasons = (entries[-1].get("reasons") or []) if entries else []
+    if not reasons:
+        return None
+    first = dict(reasons[0])
+    first["count"] = _idle_count(entries[-1].get("count"))
+    return first
+
+
+def _clear_idle(rel: str) -> None:
+    """Stop the status line reporting an idle reason once the factory has sent something or has work in
+    flight: the old reason no longer describes the plan. Writes a `cleared` marker rather than deleting
+    the key, so `_first_idle_reason` does not resurrect the stale reason from the append-only journal,
+    and the next idle starts a fresh entry at count 1 instead of merging into the old one. Writes only
+    when the plan actually carries idle state to clear. Under the tick's flock like every other state
+    write; best effort, like every other state write."""
+    try:
+        st = _read_state()
+        entry = (st.get(rel) or {}).get("idle")
+        if isinstance(entry, dict) and entry.get("reasons"):
+            st.setdefault(rel, {})["idle"] = {"cleared": time.time()}
+            _write_state(st)
+    except Exception:  # noqa: BLE001 - a state write must never fail a tick
+        pass
 
 
 def is_paused(rel: str) -> bool:
@@ -2333,8 +2394,37 @@ def _send_beside(rel: str, plan, open_nodes: list, board: str, assignee: str, ka
            [{"node": e.get("node"), "did": "send failed", "errors": [e.get("error")]} for e in r.get("errors") or []]
 
 
-def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set) -> list[str]:
-    """The first ready leaf, in plan order, that the dispatch preview would actually send ([] if none)."""
+def _idle_skip_reasons(cards: list[dict], owned: set | None = None) -> list[dict]:
+    """What a dry run says about each card it would not send, in plan order: {node, why, blocked_by}.
+    `why` is the card's own skip reason; a card the dry run refused (too big for one builder, nothing a
+    machine can check) carries its refusal messages instead; `blocked_by` names the open cards upstream.
+    `owned` explains an owner-held card the dry run left without a reason (owner:: you / me leaves are
+    the owner's to do and are never sent from here)."""
+    out: list[dict] = []
+    for c in cards or []:
+        why = c.get("skip")
+        if not why and c.get("node") in (owned or ()):
+            why = "is owner-held: the owner does this one, not a worker"
+        if not why:
+            msgs = [str(p.get("msg")) for p in c.get("accept_problems") or [] if p.get("msg")]
+            if msgs:
+                why = "; ".join(dict.fromkeys(msgs))
+        if why:
+            out.append({"node": c.get("node"), "why": why, "blocked_by": [str(p) for p in c.get("parents") or []]})
+    return out
+
+
+def _idle_reason_text(first: dict) -> str:
+    """The status line's sentence for one idle reason: which node and why, times when it repeated."""
+    text = f"{first['node']}: {first['why']}" if first.get("node") else first["why"]
+    return text + (f" (x{first['count']})" if first.get("count", 1) > 1 else "")
+
+
+def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set,
+                              why: list[dict] | None = None) -> list[str]:
+    """The first ready leaf, in plan order, that the dispatch preview would actually send ([] if none).
+    When `why` is a list, the dry run's skip reasons for every leaf it looked at and rejected are
+    appended to it, so an idle report can say what stopped each one."""
     from . import dispatch
     ready = [x["id"] for x in svc.view(rel, overlays=False)["nodes"]
              if x.get("ready") and not x.get("children") and x.get("eff") not in ("done", "dropped", "active", "review")
@@ -2345,9 +2435,83 @@ def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set)
         except (KeyError, ValueError):
             continue
         ok = [c["node"] for c in p.get("cards") or [] if not c.get("skip") and not c.get("refused") and c["node"] not in exclude]
+        if why is not None:
+            why.extend(_idle_skip_reasons(p.get("cards") or []))
         if ok and not p.get("errors"):
             return ok[:1]
     return []
+
+
+def _idle_reasons(rel: str, prev: dict, owned: set, too_big: set, extra: list[dict] | None = None) -> list[dict]:
+    """Why the factory sent nothing: the dry run's own skip verdicts -- one {node, why, blocked_by} per node it
+    could not take (the reason dispatch gave, or why the factory held it back), plus what each waits on.
+    `extra` carries {node, why} the ready-leaf search's own dry runs recorded (later-wave leaves the wave-1
+    preview never listed); identical {node, why} repeats -- the same node both views examined -- collapse
+    into the first."""
+    waiting = {x["id"]: x.get("waiting_on") or [] for x in svc.view(rel, overlays=False)["nodes"]}
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for c in prev.get("cards") or []:
+        nid = c["node"]
+        why = c.get("skip") or ""
+        if not why and nid in owned:
+            why = f"is owner:: held: the owner does this one, not a worker"
+        elif not why and nid in too_big:
+            why = "was refused: too big for one builder, the owner is asked to split it"
+        if why and (nid, why) not in seen:
+            seen.add((nid, why))
+            out.append({"node": nid, "why": why, "blocked_by": waiting.get(nid, [])})
+    for r in extra or []:
+        nid, why = r.get("node"), r.get("why") or ""
+        if why and (nid, why) not in seen:
+            seen.add((nid, why))
+            out.append({"node": nid, "why": why, "blocked_by": waiting.get(nid, [])})
+    return out
+
+
+def _emit_idle(rel: str, prev: dict, owned: set, too_big: set, leaf_why: list[dict] | None = None) -> None:
+    """Journal why the factory sent nothing. The journal stays append-only: a `factory.idle` entry is
+    appended only when the reasons differ from the last idle emission, and identical repeats collapse
+    into it by raising `count` in the factory's own idle state (autopilot.json beside the journal,
+    written under the tick's flock) -- a plan idling for hours journals one entry, not thousands (Comet
+    Drift logged 8,574 identical repeats in 16 hours), and no concurrent journal append can be lost to
+    the collapse (the old read-modify-write rewrite silently deleted them: 61 of 67 in a probe).
+    `last_ts` keeps the newest occurrence in that state; `ts` stays the first. With no factory state yet
+    the count seeds from the plan's last idle entry, so repeats keep collapsing across an upgrade; a plan
+    whose idle state was cleared (work went out, `_clear_idle`) is not legacy -- it starts a fresh entry.
+    `leaf_why` carries what the ready-leaf search's dry runs recorded (later-wave leaves the wave-1
+    preview never listed); identical {node, why} across the two views collapse into the first. Every
+    appended entry carries `reason`, the first reason for the status line, and `autopilot()["idle"]`
+    reports it with the repeat count. Best effort, like every journal write."""
+    reasons = _idle_reasons(rel, prev, owned, too_big, leaf_why)
+    try:
+        st = _read_state()
+        cur = st.get(rel, {}).get("idle")
+        cleared = isinstance(cur, dict) and "cleared" in cur and not cur.get("reasons")
+        if not (isinstance(cur, dict) and isinstance(cur.get("reasons"), list)):
+            cur = None
+        if cur is None and not cleared:
+            # a cleared plan is not legacy: it sent since the last idle, so it starts a fresh entry
+            # instead of reviving the stale journal one (see `_clear_idle`).
+            entries = journal.read_entries(rel, ["factory.idle"])
+            if entries and (entries[-1].get("reasons") or []) == reasons:
+                ts = float(entries[-1].get("ts") or time.time())
+                cur = {"reasons": reasons, "count": _idle_count(entries[-1].get("count")), "ts": ts, "last_ts": ts}
+        now = time.time()
+        st.setdefault(rel, {})
+        if cur is not None and cur.get("reasons") == reasons:
+            cur["count"] = _idle_count(cur.get("count")) + 1     # collapse: state only, the journal is untouched
+            cur["last_ts"] = now
+            st[rel]["idle"] = cur
+            _write_state(st)
+            return
+        first = (_idle_reason_text(reasons[0]) if reasons
+                 else "nothing a builder can take: wave 1 is owner, decision or review work")
+        journal.append(journal.envelope("factory.idle", rel, "factory", count=1, reason=first, reasons=reasons))
+        st[rel]["idle"] = {"reasons": reasons, "count": 1, "ts": now, "last_ts": now}
+        _write_state(st)
+    except Exception:  # noqa: BLE001 - the journal must never fail a tick
+        pass
 
 
 def _send_next(rel: str, plan, kan: dict) -> list[dict]:
@@ -2365,6 +2529,7 @@ def _send_next(rel: str, plan, kan: dict) -> list[dict]:
     if open_nodes:
         # something is in flight or waiting on the owner. `parallel: N` lets up to N cards run at once, each
         # owning files no open card owns (so two landings never touch the same file); default 1, as before.
+        _clear_idle(rel)   # work in flight: the last idle reason no longer describes the plan
         return _send_beside(rel, plan, open_nodes, board, assignee, kan)
     prev = dispatch.dispatch(rel, board, assignee, dry_run=True, auto=True)
     # owner:: you / me leaves are the owner's to do (plan_cards skips them); never send them from here
@@ -2378,14 +2543,16 @@ def _send_next(rel: str, plan, kan: dict) -> list[dict]:
         # wave 1 can be all owner-held, decision or review work while ready builder work waits behind the
         # parallel limit or in later waves: send the first ready leaf a builder can take, one at a time,
         # instead of sitting idle.
-        todo = _first_ready_builder_leaf(rel, board, assignee, owned | too_big)
+        leaf_why: list[dict] = []
+        todo = _first_ready_builder_leaf(rel, board, assignee, owned | too_big, leaf_why)
         if not todo:
-            journal.emit("factory.idle", rel, "factory", None,
-                         reason="nothing a builder can take: wave 1 is owner, decision or review work")
+            _emit_idle(rel, prev, owned, too_big, leaf_why)
             return []
     r = dispatch.dispatch(rel, board, assignee, nodes=todo, dry_run=False, hold=False, auto=True)
     journal.emit("factory.sent", rel, "factory", None, nodes=[c["node"] for c in r.get("created") or []],
                  errors=r.get("errors") or [])
+    if r.get("created"):
+        _clear_idle(rel)   # work went out: the last idle reason no longer describes the plan
     return [{"node": c["node"], "did": "sent", "card": c["card"]} for c in r.get("created") or []] + \
            [{"node": e.get("node"), "did": "send failed", "errors": [e.get("error")]} for e in r.get("errors") or []]
 
