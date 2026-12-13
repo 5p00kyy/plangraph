@@ -8,7 +8,7 @@ description: "Use when turning a one-paragraph goal into a plangraph plan: surve
 Given one paragraph of intent, write a plan file the tool and the workers can
 act on: frontmatter, then `##` sections holding `###` task nodes with plain
 `key:: value` lines (`id::`, `needs::`, `size::`, `code::`, `new::`,
-`accept::`, `kind::`, `status::`). Put exact function names, signatures and
+`accept::`, `kind::`, `role::`, `status::`). Put exact function names, signatures and
 contracts in the node body: the body is the worker's only spec.
 
 Five steps, in order. Skipping the first is how plans end up well formed and
@@ -51,6 +51,8 @@ wrong.
   code in more than two components of the system map.
 - Anchor every task: `code::` names real files (or `new::` ones); `needs::`
   names the decision or task it depends on.
+- Set `role::` only when another role fits the task better than the builder, and
+  only to a name the live roles list has; leave it out for builder work.
 - Don't anchor a task on a whole directory: it clashes with every task beneath it and serialises the queue.
 - Split a task when it fails a readiness check or a build attempt, not up front; the children cover the parent and nothing more.
 - Give every task one adversarial case the builder is likely to miss, because
