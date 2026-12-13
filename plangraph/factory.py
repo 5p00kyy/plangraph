@@ -65,6 +65,11 @@ raises what needs the owner. Its journal events (all carry `card`):
   decision.made      {card, event, fingerprint, ...}      policy.decide on the verified approved state
   factory.round_cap  {rounds, cap, blocked, error?, reason}  the reviewer asked for changes more than `max_rounds:`
                                                           times (default 2); `blocked` says whether the card was stopped
+  factory.dollar_hold {role, profile, spent, limit, reason, blocked, ended, left, error?}   a running card spent its
+                                                          role's dollar limit: its workers were stopped (`ended` is the
+                                                          count, `left` names what could not be stopped safely) and the
+                                                          card was held for the owner with `reason`. Once per card: a
+                                                          held card is no longer running, so a later tick skips it
   factory.land_failed {error}                             the merge or the plan write failed; never retried, and
                                                           raised for the owner (see factory.raised) once per failed
                                                           worktree state
@@ -139,7 +144,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
-from . import journal, overlays as ov
+from . import billing, journal, overlays as ov
 from . import roles
 from .model import slugify
 from . import service as svc
@@ -1802,6 +1807,154 @@ def _stall_block(rel: str, n, card: str, board: str, minutes: float, state: str,
             "blocked": ok, **({} if ok else {"errors": [err]})}
 
 
+# ------------------------------------------------------------- dollar limit --
+# A role may carry a `dollar_limit` for work billed per call. The card's spend is read from its own sessions
+# (`overlays.card_runs` -> the run's session -> `overlays.session_usage`): the session id Hermes stamped on a
+# run when its worker handed off, or - for the run still going, and one that ended by blocking, crashing or
+# timing out, which Hermes never stamps - the profile's `source='kanban'` session whose cwd is the card's
+# worktree and which started inside the run's window (`_kanban_sessions`). Only the sessions that really
+# billed per call count (`billing.session_kind_for`): a subscription role that fell back to a paid provider is
+# limited, but the subscription sessions it ran are not dollars. The gate is `billing.may_bill` of the role's
+# carrier profile, so a role whose profile cannot spend money - local, unknown, or subscription with no paid
+# fallback - is never held for cost, whatever `dollar_limit` is stored against it.
+
+
+def card_spend(board: str, card: str, profile: str = "", workspace: str = "") -> float:
+    """What one card's own sessions cost, in dollars: `overlays.session_usage` cost_usd summed over the
+    sessions whose `billing.session_kind` is per_call, rounded to 6 decimals like each session's own cost.
+
+    A session belongs to the profile that ran it (`task_runs.profile`; `profile` is the fallback for a run row
+    that names none) and is read from that profile's state.db. Hermes stamps `worker_session_id` on a run only
+    when the worker hands off (`kanban_complete` / `kanban_request_review`), so a run still going - and one
+    that ended by blocking, crashing or timing out - carries no stamp at all: for those the run's sessions are
+    the `source='kanban'` sessions of `workspace` (the card's worktree) that started inside the run's own
+    window (`_run_sessions`). That is what lets the limit reach a worker that is spending right now, instead
+    of only the money a hand-off already recorded.
+
+    A run whose session cannot be found, an unreadable profile or state.db, and a session that billed as
+    anything but per_call all add nothing: the limit never fires on usage it cannot read. Each session is
+    counted once, however many of the card's runs point at it.
+    """
+    total = 0.0
+    seen: set[tuple[str, str]] = set()
+    for run in (ov.card_runs(board, card) if board else []):
+        who = str(run.get("profile") or "").strip() or profile
+        for sid in _run_sessions(who, run, workspace):
+            if (who, sid) in seen:
+                continue
+            seen.add((who, sid))
+            if billing.session_kind_for(who, sid) != billing.PER_CALL:
+                continue
+            total += float((ov.session_usage(who, sid) or {}).get("cost_usd") or 0.0)
+    return round(total, 6)
+
+
+def _run_sessions(profile: str, run: dict, workspace: str) -> list[str]:
+    """The session ids one run of a card ran under: the one Hermes stamped on the run when the worker handed
+    off, else the run's own `source='kanban'` sessions in `profile`'s state.db, found by the card's worktree
+    and the run's window. Read by `card_spend`."""
+    meta = run.get("metadata")
+    sid = str((meta.get("worker_session_id") if isinstance(meta, dict) else "") or "").strip()
+    if sid:
+        return [sid]
+    return _kanban_sessions(profile, workspace, run.get("started_at"), run.get("ended_at"))
+
+
+def _kanban_sessions(profile: str, workspace: str, started_at, ended_at) -> list[str]:
+    """The sessions a run of `profile` may have billed under when Hermes stamped none on the run: the
+    profile's `source='kanban'` sessions whose `cwd` is the card's worktree (`workspace`) and whose own
+    `started_at` falls inside the run's window (the run's start, and its end when it has one).
+
+    The cwd is what ties a session to one card: two cards of one plan run in different worktrees, so their
+    sessions never mix, and the window keeps a worktree's earlier, landed card out of a later one's total.
+    [] when the workspace is unknown, the profile has no state.db, or the db predates the `source`/`cwd`
+    columns - the limit never fires on what it cannot read. Read by `_run_sessions`.
+    """
+    ws = str(workspace or "").strip()
+    db = ov._profile_db(profile)
+    if not ws or db is None or not db.is_file():
+        return []
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = con.execute("select id, started_at from sessions where source='kanban' and cwd=?",
+                               (ws,)).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+    lo = float(started_at or 0)
+    hi = float(ended_at) if ended_at else None
+    out: list[str] = []
+    for sid, s0 in rows:
+        t = float(s0 or 0)
+        if t < lo or (hi is not None and t >= hi):
+            continue
+        out.append(str(sid))
+    return out
+
+
+def _dollar_hold(rel: str, plan) -> list[dict]:
+    """Hold every running card that has spent its role's dollar limit, on this tick's pass.
+
+    Per open card the board says is `running`: the role its send froze (`card_role`) must carry a
+    `dollar_limit`, and `billing.may_bill` of that role's carrier profile must be true (a subscription profile
+    with a paid fallback may bill too). The card's per-call spend (`card_spend` over the card's own sessions -
+    the run Hermes has not stamped included, found by the card's worktree) at or over the limit stops its
+    workers and holds the card for the owner. A role with no limit, and one whose profile cannot spend money,
+    is left alone; so is a card that is not running (a card waiting for a worker has spent nothing yet).
+
+    The hold is journalled `factory.dollar_hold`, and the card it blocks is no longer `running`, so the check
+    cannot fire on the same card twice.
+    """
+    board = (plan.meta.get("board") or "").strip()
+    nodes = [n for n in plan.nodes.values() if not n.children and n.id != plan.root
+             and n.kind not in HUMAN_KINDS and n.f("card") and n.status not in ("done", "dropped")]
+    if not nodes:
+        return []
+    kan = ov.kanban_lookup([n.f("card") for n in nodes])
+    out: list[dict] = []
+    for n in nodes:
+        card = n.f("card")
+        k = kan.get(card)
+        if not isinstance(k, dict) or k.get("status") != "running":
+            continue
+        role = card_role(rel, card)
+        limit = role.dollar_limit
+        if limit is None:
+            continue
+        profile = role_carrier(role)
+        if not profile or not billing.may_bill(profile):
+            continue
+        spent = card_spend(board, card, profile, n.f("worktree").strip())
+        if spent < float(limit):
+            continue
+        out.append(_dollar_hold_card(rel, n, card, board, role, profile, spent, float(limit)))
+    return out
+
+
+def _dollar_hold_card(rel: str, n, card: str, board: str, role, profile: str, spent: float,
+                      limit: float) -> dict:
+    """Stop one card's workers, then hold it for the owner with the reason the owner reads.
+
+    The stop comes first on purpose: `block` on a card a worker is still running would orphan that worker (the
+    reason the reroute hold refuses a running card), and a spent limit has to stop the spend before it holds
+    the card. Read by `_dollar_hold`.
+    """
+    workers = _stop_workers(_card_workers(board, card) if board else [])
+    ended = [w for w in workers if w.get("result") in ("terminated", "killed")]
+    left = [dict(w) for w in workers if _is_left(w)]
+    reason = f"spent ${spent:.2f} of ${limit:.2f} limit on role {role.name}"
+    ok, err = (_kanban(board, "block", "--kind", "needs_input", card, reason) if board
+               else (False, "the plan names no board"))
+    journal.emit("factory.dollar_hold", rel, "factory", n.id, card=card, role=role.name, profile=profile,
+                 spent=spent, limit=limit, reason=reason, blocked=bool(ok), ended=len(ended), left=left,
+                 **({} if ok or not err else {"error": err}))
+    return {"node": n.id, "card": card, "did": "held" if ok else "dollar hold failed", "role": role.name,
+            "spent": spent, "limit": limit, "reason": reason, "blocked": bool(ok),
+            **({} if ok or not err else {"errors": [err]})}
+
+
 def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
     """The reconciler's pass for a `flow: lane` plan. Idempotent: every step journals what it did and checks
     that journal (and the card's own events) before doing it again.
@@ -3153,14 +3306,18 @@ def _tick(path: str) -> dict:
         return {"mode": mode, "paused": True, "actions": []}
     if flow_of(plan.meta) == "lane":   # opt-in per plan; the old flow below is untouched
         out = _tick_lane(rel, plan, mode)
+        # the dollar limit is housekeeping, not autonomy: a running card that has spent its role's limit is
+        # stopped and held in every mode, the way the lane pass blocks for the owner in every mode
+        out["actions"] = out["actions"] + _dollar_hold(rel, plan)
         if mode != "off":              # parking a card is an action; with autonomy off the owner is driving
             out["actions"] = out["actions"] + _stall_check(rel, plan)
         return out
+    held = _dollar_hold(rel, plan)   # housekeeping, not autonomy: a card past its role's limit is held in every mode
     if mode == "off":
-        return {"mode": mode, "paused": False, "actions": [], "note": "autonomy is off for this plan"}
+        return {"mode": mode, "paused": False, "actions": held, "note": "autonomy is off for this plan"}
     board = (plan.meta.get("board") or "").strip()
     reviewer = (plan.meta.get("reviewer") or _plan_default("roles.reviewer", "reviewer") or "reviewer").strip()
-    actions: list[dict] = []
+    actions: list[dict] = list(held)
     ix = Index(rel)
     leaves = [n for n in plan.nodes.values() if not n.children and n.id != plan.root
               and n.kind not in HUMAN_KINDS and n.status not in ("done", "dropped")
