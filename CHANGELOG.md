@@ -6,6 +6,27 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`plangraph update`** installs the newest release the way this copy was installed. A pipx install is reinstalled from the release's wheel, the agent profiles are set up again with the choices made the first time, the service is restarted when there is one, and it ends by saying which version is answering. A clone or a plain pip install gets the exact commands printed instead.
+- **`plangraph update --check`** says in one line whether a newer release is out. It asks GitHub at most once a day and says nothing alarming when offline.
+- **A notice in the app** when a newer release exists. It can be dismissed and comes back for the next release.
+- **`plangraph hermes setup` remembers** the preset and profile names it was run with, so an update can repeat them.
+- **A warning when Hermes is older** than this plangraph expects. It never refuses to start.
+- **An idle factory says why**: waiting on you, on a dependency, on a limit, or finished.
+- **`scripts/run_main.sh`** for a maintainer who runs `main`: it installs the newest commit, checks it, and puts the previous build back if the check fails (docs/RELEASING.md).
+
+### Changed
+- **One message per stuck task.** A task that is stuck or failed reaches you once through Hermes' home channel, not on every pass.
+- **Landing by pull request runs less locally.** Under `land: pr` the factory runs the task's own checks and the tests that touch the changed files; the pull request's checks run the whole suite.
+- **A paused factory still reviews and lands finished work.** Pausing stops new work from being sent, nothing else.
+- **A release cannot be tagged unless it is ready**: `scripts/release.sh --tag` refuses when it is not.
+
+### Fixed
+- The stall check counts a builder's activity, not only its file writes, so a builder that is reading or running tests is no longer reported as stuck.
+- The command line no longer breaks when `PYTHONPATH` leaks in from another program's environment.
+- Finished work is counted from the journal, so a task that landed is not counted twice or missed after its card is archived.
+- Private names and paths in a change are caught before review, not at landing.
+
 ## [0.2.1] - 2026-12-09
 
 ### Added
