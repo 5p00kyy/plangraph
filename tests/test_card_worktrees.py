@@ -121,7 +121,8 @@ def test_dispatch_creates_one_worktree_per_card_off_current_tip(env):
         call = _call_for(env, nid.title())
         i = call["args"].index("--workspace")
         assert call["args"][i + 1] == "dir:" + wt                 # the real kanban CLI rejects bare paths
-    assert len(branches) == 2 and all(b.startswith("plangraph/") for b in branches)
+    # branches are named the way a person names them: <type>/<task id> (neither task asks for docs/test)
+    assert len(branches) == 2 and branches == {"feat/mine", "feat/theirs"}
 
 
 def test_brief_names_the_worktree_as_the_only_editing_root(env):
