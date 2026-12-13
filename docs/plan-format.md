@@ -19,6 +19,7 @@ accept:: endpoints return 200     (repeatable; a worker's definition of done)
 accept:: you: restart feels right (only the owner can check this: it sends the task to the owner as a "your check")
 size:: S|M|L|XL
 kind:: task|decision|milestone|gate|risk|research
+type:: feat|fix|docs|test|chore|refactor   (names the task's branch: <type>/<task id>, e.g. fix/landing-lock)
 status:: idea|next|active|review|blocked|done|dropped
 owner:: you                       (you, me or owner = you; anything else is someone else's)
 card:: t_1234abcd                 (Kanban card: live status overlay)
@@ -28,6 +29,28 @@ id:: stable-id                    (pinned automatically on rename/link)
 ```
 
 Every field is optional, but a plan whose tasks change code should have `test:` (next section). A plain outline of headings is already a valid plan — the example in `~/plangraph/first-plan.md` is a complete one to adapt.
+
+## The task's type: `type::`
+
+`type::` says what kind of change a task is. It names the task's branch, `<type>/<task id>`, the way a person names one: `fix/landing-lock`, `feat/role-registry`, `docs/roles`. These are the six types the factory knows:
+
+| Value | For |
+|---|---|
+| `feat` | new behaviour |
+| `fix` | a bug fix |
+| `docs` | documentation only |
+| `test` | tests only |
+| `chore` | housekeeping with no behaviour change |
+| `refactor` | the same behaviour, reshaped |
+
+Without the line the type is guessed from the task, in this order:
+
+1. all its `code::` files are under `docs/` or end in `.md` — `docs`;
+2. all its `code::` files are under `tests/` — `test`;
+3. a title that opens with Fix, Stop, Never, No or "Do not" — `fix` (the way a person would read it);
+4. anything else — `feat`.
+
+A `type::` naming none of the six is ignored and the guess stands, so a typo never stops a send (`plangraph check` is where a wrong one belongs). The name is cut once, when the task is first sent, and written to the journal, so a rework of the same task reuses it and an open pull request keeps its name. A name the repository already holds gets `-2`, `-3`, ... appended, so two plans may share a task id.
 
 ## Messages when a task needs you: `notify:`
 

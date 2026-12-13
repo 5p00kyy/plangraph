@@ -6,6 +6,9 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Task branches are named `<type>/<task>` (`fix/landing-lock`, `feat/role-registry`) from the task's `type::` line, or guessed from its files and title when it has none, instead of the older `plangraph/<hash>/<task>` name.
+
 ## [0.3.0] - 2026-12-13
 
 Plan format: unchanged
