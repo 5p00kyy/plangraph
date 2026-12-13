@@ -35,8 +35,10 @@ to read the lead, so the note goes straight to a builder.
                                                           tick lock), and `autopilot()["idle"]` reports first reason
                                                           plus that count
 Pause ("Stop the line") lives in <journal dir>/autopilot.json: `paused` is false, true / "sending" (Stop sending: no new
-cards, running work finishes) or "now" (Stop now, lane plans: open cards parked with `schedule`, their recorded workers
-terminated once the spawn fingerprint matches, never `block`; resume unblocks what it parked, listed under `parked`).
+cards, running work finishes; a lane plan's finished cards are still reviewed and landed through
+`_tick_lane(finished_only=True)`) or "now" (Stop now, lane plans: open cards parked with `schedule`, their recorded
+workers terminated once the spawn fingerprint matches, never `block`; resume unblocks what it parked, listed under
+`parked`).
   factory.paused {level}    factory.resumed {unblocked, failed}    factory.stopped_now {cards, failed, left}
 
 Lane flow (`flow: lane`, see `_tick_lane`) is the reconciler: one pass per tick over a plan whose tasks each have ONE
@@ -1197,7 +1199,7 @@ def _stall_block(rel: str, n, card: str, board: str, minutes: float, state: str,
             "blocked": ok, **({} if ok else {"errors": [err]})}
 
 
-def _tick_lane(rel: str, plan, mode: str) -> dict:
+def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
     """The reconciler's pass for a `flow: lane` plan. Idempotent: every step journals what it did and checks
     that journal (and the card's own events) before doing it again.
 
@@ -1214,7 +1216,10 @@ def _tick_lane(rel: str, plan, mode: str) -> dict:
     ready tasks are sent. Autonomy `off` keeps to the housekeeping (reassign,
     raise, round cap); `shadow` also verifies and decides but never lands or sends.
     The reviewer a card was handed to is frozen in the journal at dispatch (see `Index.lane_reviewer`): editing
-    `reviewer:` or `reviewer_light:` mid-flight does not re-route cards already in flight."""
+    `reviewer:` or `reviewer_light:` mid-flight does not re-route cards already in flight.
+    ``finished_only=True`` - the Stop sending pause - processes only the ``done`` cards through their finishing
+    step (the same ``_lane_done``) and sends nothing: the reassign, the stop raises, the round cap, the pre-switch
+    listing, the harvest and the send all wait for the resume."""
     from . import policy
     board = (plan.meta.get("board") or "").strip()
     reviewer = (plan.meta.get("reviewer") or "").strip()
@@ -1239,6 +1244,8 @@ def _tick_lane(rel: str, plan, mode: str) -> dict:
         if not isinstance(k, dict) or k.get("missing"):
             continue
         st, evs = k.get("status"), events.get(card, [])
+        if finished_only and st != "done":
+            continue                        # Stop sending: only finished lanes move; open cards wait
         # the reviewer this card was handed to at dispatch (its card.dispatched), else the plan's
         want = ix.lane_reviewer.get(card) or reviewer
         _lane_answered_changes(rel, n, card, evs, ix, board, reviewer)   # journal which reviewer asked for changes (once per event)
@@ -1250,10 +1257,11 @@ def _tick_lane(rel: str, plan, mode: str) -> dict:
             actions += _lane_round_cap(rel, n, card, board, evs, ix, cap)
         elif st == "done":
             actions += _lane_done(rel, plan, n, k, evs, ix, mode, board, reviewer)
-    actions += _lane_pre_switch(rel, pre_nodes, ix)
-    actions += _lane_harvest(rel, plan)
-    if mode == "auto":
-        actions += _lane_send(rel)
+    if not finished_only:
+        actions += _lane_pre_switch(rel, pre_nodes, ix)
+        actions += _lane_harvest(rel, plan)
+        if mode == "auto":
+            actions += _lane_send(rel)
     return {"mode": mode, "paused": False, "actions": actions}
 
 
@@ -1658,7 +1666,9 @@ def _lane_send(rel: str) -> list[dict]:
 
 
 # ------------------------------------------------------------------ pause --
-# Stop sending: `_tick` returns before the reconciler runs, so no card is created and running work finishes.
+# Stop sending: a lane plan's tick runs the reconciler's finished-lane step only (`_tick_lane(finished_only=True)`:
+# a `done` card is reviewed, decided and landed), so no card is created and running work finishes; an old-flow plan's
+# `_tick` returns before the reconciler runs.
 # Stop now (lane plans): every open card is parked with `schedule` (never `block`: a second block of the same kind
 # routes to triage), THEN its recorded workers are terminated, in this order:
 #   1. the submitter (tasks/task_runs.worker_pid, spawn fingerprint in worker_started_at): TERM, 5 s, KILL;
@@ -2124,6 +2134,13 @@ def _tick(path: str) -> dict:
     if st["paused"]:
         if st.get("pause") == "now":
             return _tick_stop_now(rel, plan, mode)
+        if flow_of(plan.meta) == "lane":
+            # Stop sending still finishes finished work: a `done` card goes through the reconciler's
+            # finishing step (_lane_done - the review answer recorded, the landing checks, the policy
+            # decision, the merge). Nothing new is sent: the send step, the harvest and the housekeeping
+            # on open cards all wait for the resume.
+            out = _tick_lane(rel, plan, mode, finished_only=True)
+            return {"mode": mode, "paused": True, "actions": out["actions"]}
         return {"mode": mode, "paused": True, "actions": []}
     if flow_of(plan.meta) == "lane":   # opt-in per plan; the old flow below is untouched
         out = _tick_lane(rel, plan, mode)
