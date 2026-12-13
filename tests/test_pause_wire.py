@@ -2,7 +2,12 @@
 (true means "sending"), a refusal from it is a 400 / one ERROR line, and the old CLI flags still work.
 
 factory.set_paused and factory.autopilot are replaced by fakes, so nothing here parks a card or signals a process.
-The last test uses the real set_paused on an old-flow plan (it refuses Stop now before touching anything)."""
+The last test uses the real set_paused on an old-flow plan (it refuses Stop now before touching anything).
+
+The CLI tests also isolate themselves from PLANGRAPH_VAULT (see `plain_vault`): a gate run's environment
+points the variable at a scratch vault, whose .plangraph-scratch marker would make cli._scratch_live_refusal
+refuse `autopilot` and `factory run` before they reach the fakes, even though nothing here is live.
+"""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,6 +17,33 @@ from plangraph import api, cli, factory
 @pytest.fixture()
 def local():
     return TestClient(api.app, client=("127.0.0.1", 50000))
+
+
+def isolate_vault(monkeypatch, plain_dir):
+    """Point the engine at a plain, unmarked directory: PLANGRAPH_VAULT and service.VAULT — the vault
+    cli._scratch_live_refusal reads — both. tests/test_scratch_env_isolation.py calls this too, so a
+    weakened isolation here fails there as well."""
+    from plangraph import service
+    plain_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("PLANGRAPH_VAULT", str(plain_dir))
+    monkeypatch.setattr(service, "VAULT", plain_dir)
+    return plain_dir
+
+
+@pytest.fixture()
+def plain_vault(tmp_path, monkeypatch):
+    """The vault the CLI tests run against: a plain directory with no .plangraph-scratch marker.
+
+    `autopilot` and `factory run` are live actions, so cli._scratch_live_refusal refuses them when
+    service.VAULT — the vault the engine actually operates on — carries that marker, which is what a
+    gate run's environment points PLANGRAPH_VAULT at. Nothing these tests exercise is live, so the
+    vault is pointed at a plain directory: the commands reach their fakes whether the environment sets
+    PLANGRAPH_VAULT to a scratch vault or leaves it unset. (Deleting the variable instead would fall
+    back to Settings > Plans folder or ~/plangraph, a live path a test must not depend on.) The three
+    CLI tests below take this fixture; tests/test_scratch_env_isolation.py runs the same three commands
+    under the gate's environment and checks the guard itself still refuses them there.
+    """
+    return isolate_vault(monkeypatch, tmp_path)
 
 
 class Fake:
@@ -106,7 +138,7 @@ def test_cli_pause_resume_and_now(monkeypatch, capsys):
     assert fake.calls == [("P/x.md", "sending"), ("P/x.md", "now"), ("P/x.md", False)]
 
 
-def test_cli_old_autopilot_flags_still_work(monkeypatch, capsys):
+def test_cli_old_autopilot_flags_still_work(plain_vault, monkeypatch, capsys):
     fake = Fake(monkeypatch)
     assert run(capsys, "autopilot", "P/x.md", "--pause")[0] == 0
     assert run(capsys, "autopilot", "P/x.md", "--resume")[0] == 0
@@ -117,7 +149,7 @@ def test_cli_old_autopilot_flags_still_work(monkeypatch, capsys):
     assert fake.calls == [("P/x.md", True), ("P/x.md", False), ("P/x.md", "now")]
 
 
-def test_cli_now_without_pause_is_an_error_line(monkeypatch, capsys):
+def test_cli_now_without_pause_is_an_error_line(plain_vault, monkeypatch, capsys):
     fake = Fake(monkeypatch)
     code, out = run(capsys, "autopilot", "P/x.md", "--now")
     assert code == 1 and out.startswith("ERROR: ") and "--pause" in out and fake.calls == []
@@ -129,7 +161,7 @@ def test_cli_stop_now_on_an_old_flow_plan_is_one_error_line(monkeypatch, capsys)
     assert code == 1 and out.startswith("ERROR: ") and "lane" in out and "\n" not in out
 
 
-def test_cli_factory_run_is_still_the_runner(monkeypatch):
+def test_cli_factory_run_is_still_the_runner(plain_vault, monkeypatch):
     from plangraph import runner
     seen = []
     monkeypatch.setattr(runner, "run", lambda plans, every, once: seen.append((plans, every, once)) or 0)
