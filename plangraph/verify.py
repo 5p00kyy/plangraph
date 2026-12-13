@@ -58,7 +58,7 @@ from pathlib import PurePosixPath, Path
 from . import findings as fnd
 
 CRITERION_KINDS = ("run", "test", "file", "screen", "look", "you", "manual")
-MACHINE_KINDS = ("run", "test", "file", "screen")
+MACHINE_KINDS = ("run", "test", "file", "screen", "look")
 
 # A `look:` line names screenshots and a pass mark: `look: <glob> [min N]`. A role with
 # vision=True scores them out of LOOK_SCORE_MAX against a fixed rubric (plangraph.look), so
