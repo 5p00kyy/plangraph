@@ -349,12 +349,37 @@ def base_head(repo: str, base: str | None) -> str:
     return _git(repo, "rev-parse", "--verify", "-q", (base or "HEAD") + "^{commit}").stdout.strip()[:12]
 
 
+def _drop_copy(repo: str, path: str, rel: str = "") -> list[int]:
+    """Remove the throwaway CI copy at `path` and its git admin entry, unless a process is still working in it.
+
+    Returns the pids that kept it ([] when it was removed). `factory.procs_in` is the same /proc check the factory
+    uses for a card copy, imported lazily (`factory` imports this module): the copy is where the plan's `setup:`
+    and CI steps ran, so a process still inside it must not lose its working directory under it. The keep is
+    journaled as `factory.kept_copy` and nothing retries the removal here - these copies are short-lived, and
+    `check_merged` clears a stale one at the start of the next landing."""
+    from .factory import journal_kept_copy, procs_in
+    pids = procs_in(Path(path))
+    if pids:
+        journal_kept_copy(rel, None, path, pids, "ci")
+        return pids
+    _git(repo, "worktree", "remove", "--force", path)
+    shutil.rmtree(path, ignore_errors=True)
+    _git(repo, "worktree", "prune")
+    try:
+        os.rmdir(os.path.dirname(path))
+    except OSError:
+        pass
+    return []
+
+
 def check_merged(plan, repo: str, base: str | None, branch: str, tag: str) -> dict | None:
     """Landing: the CI check on what the integration branch would hold after the merge. A throwaway detached
     worktree of `base` (the repo's HEAD when None) gets `branch` merged in, the plan's `setup:` (dependency
     install) runs there, then the steps. None when the plan declares no check; {"skipped": why} when the merge
     does not apply cleanly (the real merge reports that conflict itself); else the `run_ci` result plus `base`
-    and `head` (the shas tested). Nothing outside the throwaway folder is touched and it is always removed."""
+    and `head` (the shas tested). Nothing outside the throwaway folder is touched, and the folder is removed
+    again when the check is done - left in place, journaled as `factory.kept_copy`, while a process is still
+    working inside it (`_drop_copy`)."""
     from . import dispatch
     cmd, skipped = plan_command(plan.meta, repo, base or "HEAD")
     if not cmd:
@@ -396,10 +421,4 @@ def check_merged(plan, repo: str, base: str | None, branch: str, tag: str) -> di
             res["auto_skipped"] = skipped
         return res
     finally:
-        _git(repo, "worktree", "remove", "--force", path)
-        shutil.rmtree(path, ignore_errors=True)
-        _git(repo, "worktree", "prune")
-        try:
-            os.rmdir(os.path.dirname(path))
-        except OSError:
-            pass
+        _drop_copy(repo, path, str(getattr(plan, "path", "") or ""))
