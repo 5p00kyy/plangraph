@@ -58,6 +58,14 @@ raises what needs the owner. Its journal events (all carry `card`):
   factory.round_cap  {rounds, cap, blocked, error?, reason}  the reviewer asked for changes more than `max_rounds:`
                                                           times (default 2); `blocked` says whether the card was stopped
   factory.land_failed {error}                             the merge or the plan write failed; never retried
+  factory.leftover_ended {card, worktree, ended, workers, in_tree, left, event}   a card reached done (or landed, or
+                                                          was held for the owner): the workers Kanban recorded for
+                                                          it, and any process still working inside its copy, were
+                                                          ended (SIGTERM, then SIGKILL after 5 s). `ended` is the
+                                                          count, `left` names what could not be stopped safely.
+                                                          `event` is the finish hand-off event id: the cleanup runs
+                                                          once per card per finish, and a later tick skips a card
+                                                          already recorded here
   factory.pr_opened  {pr, url, branch, commit}            `land: pr`: the card's pull request is open; it lands once merged
   factory.sent_back   {note, from_status, rounds, did}    the owner's Send back on the card (`_lane_send_back`): the note went onto the
                                                           card as a comment and the card went back to its builder, no new card.
@@ -320,6 +328,7 @@ class Index:
         # stay with the profile their card body named, and an answer by another profile raises (wrong_reviewer)
         self.lane_reviewer: dict[str, str] = {}  # lane: builder card -> the reviewer its card.dispatched named (the light profile for T0 work, else the plan's)
         self.review_answered: dict[str, set] = {}  # lane: card -> the hand-off event ids its review.answered covered (approve and changes answers)
+        self.leftover: dict[str, set] = {}     # lane: card -> the finish event ids its factory.leftover_ended cleanup ran for (once per card per finish)
         self.lead_approved: dict[str, dict] = {}  # owner lead card -> factory.lead_approved (nothing to fix)
         self.pre_switch: dict | None = None   # lane: latest factory.pre_switch (the set of pre-switch cards listed so far)
         self.progress: dict[str, dict] = {}   # card -> latest card.progress (the worktree state its stall clock runs from)
@@ -394,6 +403,8 @@ class Index:
                 self.sent_back[card] = int(e.get("rounds") or 0)
             elif k == "review.answered" and card:
                 self.review_answered.setdefault(card, set()).add(int(e.get("event") or 0))
+            elif k == "factory.leftover_ended" and card:
+                self.leftover.setdefault(card, set()).add(int(e.get("event") or 0))
             elif k == "factory.pre_switch":
                 self.pre_switch = e            # the latest listing wins: it carries the set listed so far
             elif k == "card.progress" and card:
@@ -1368,6 +1379,17 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
     life = [e for e in evs if e["kind"] in LANE_HANDOFFS]
     last = life[-1] if life else None
     eid = last["id"] if last else 0
+    # the card has reached done: its run is over, but the worker (or a shell it started) can still be sitting
+    # in its copy. Stop them here, whatever the factory decides about the work next - landed, held for the
+    # owner, or left for a later tick. Once per finish, keyed on the hand-off event `eid`: `_lane_done` runs on
+    # every tick the card stays in done (autonomy off, or a tier that holds it for the owner), so an unkeyed
+    # cleanup would SIGKILL whatever the owner opened in the held copy to look at it, and journal again each
+    # time. The marker is the journal event itself (`Index.leftover`), so it survives across ticks. `_lane_land`
+    # keeps its own pre-merge sweep: the landing checks take seconds and the merge must not race a writer.
+    if eid not in ix.leftover.get(card, ()):
+        out = _end_leftover(rel, n.id, card, n.f("worktree").strip(), board)
+        _journal_leftover(rel, n.id, card, eid, out)
+        ix.leftover.setdefault(card, set()).add(eid)
     approved = bool(last and last["kind"] == "completed" and len(life) > 1 and life[-2]["kind"] == "review_requested")
     if eid in ix.raised.get(card, {}):
         return []
@@ -1467,6 +1489,12 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str) ->
         return {"node": n.id, "did": "land failed", "card": card, "errors": [msg[:300]], **more}
     from . import prland
     plan = svc.load_plan(svc.VAULT, rel)
+    # the merge is the last thing this card does: nothing may still be running in the copy being committed.
+    # Not deduped like the `_lane_done` cleanup - the landing checks take seconds and a writer can appear in
+    # that window - so it is journaled only when it actually ends (or cannot end) something.
+    out = _end_leftover(rel, n.id, card, wt, (plan.meta.get("board") or "").strip())
+    if out["ended"] or out["left"]:
+        _journal_leftover(rel, n.id, card, eid, out)
     if prland.land_mode(plan.meta) == "pr":
         return _lane_open_pr(rel, plan, n, card, d, rep, eid, wt, fail)
     # the runner's own dirty generated output in the landing checkout is committed, then the landing tried once more
@@ -1680,6 +1708,7 @@ def _lane_send(rel: str) -> list[dict]:
 # autopilot.json under `parked`.
 _STOP_LOCK_WAIT = 15.0        # seconds set_paused("now") waits for a running tick to finish
 _TERM_WAIT, _TERM_STEP, _AGENT_WAIT = 5.0, 0.5, 2.0
+_KILL_WAIT = 1.0              # after SIGKILL, the kernel needs a moment to tear a process down before it reads as gone
 _PARK_STATES = ("todo", "ready", "running")   # review/blocked/triage have no worker to stop and keep their meaning
 _AGENT_CMD = "agent.managed_worker"
 
@@ -1720,6 +1749,28 @@ class _Proc:
             return Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
             return ""
+
+    def cwd(self, pid: int) -> str | None:
+        """The pid's resolved working directory, None when /proc will not say (a dead pid, another uid's).
+        A copy the process was working in has been deleted reads as `<path> (deleted)`, which matches no path."""
+        try:
+            return str(Path(os.readlink(f"/proc/{int(pid)}/cwd")).resolve())
+        except (OSError, ValueError):
+            return None
+
+    def uid(self, pid: int) -> int | None:
+        """The uid that owns the pid, None when /proc will not say."""
+        try:
+            return os.stat(f"/proc/{int(pid)}").st_uid
+        except OSError:
+            return None
+
+    def pids(self) -> list[int]:
+        """Every pid /proc lists, lowest first. Read-only; unreadable entries are skipped."""
+        try:
+            return sorted(int(e.name) for e in Path("/proc").iterdir() if e.name.isdigit())
+        except OSError:
+            return []
 
     def signal(self, pid: int, sig) -> None:
         if int(pid) <= 1:
@@ -1823,6 +1874,96 @@ def _stop_workers(workers: list[dict]) -> list[dict]:
                 _PROC.sleep(_TERM_STEP)
         out.append(_stop_worker(w))
     return out
+
+
+def _procs_in(path: str) -> list[int]:
+    """The pids whose working directory is `path` or a directory inside it. Read-only: it signals nothing.
+
+    Both sides are resolved and compared with `Path.is_relative_to`, never a string prefix, so a process in
+    `wt-10` is not mistaken for one in `wt-1`. Never pid 1, this process or its parent, and never another uid's
+    process: a finished card must not take the factory (or anyone else) down with its leftovers. Unreadable
+    /proc entries are skipped. An empty path matches nothing."""
+    if not str(path or "").strip():
+        return []
+    try:
+        root = Path(str(path)).resolve()
+    except OSError:
+        return []
+    skip = {1, os.getpid(), os.getppid()}
+    me = os.getuid()
+    out: list[int] = []
+    for pid in _PROC.pids():
+        if pid in skip or _PROC.uid(pid) != me:
+            continue
+        cwd = _PROC.cwd(pid)
+        if not cwd:
+            continue
+        try:
+            if Path(cwd).is_relative_to(root):
+                out.append(pid)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def _end_in_tree(wt: str) -> dict:
+    """End every process still working inside a finished card's copy: SIGTERM, then SIGKILL after `_TERM_WAIT`.
+
+    `{"pids": every pid found, "ended": the ones now gone, "left": the ones that survived SIGKILL}` - a
+    survivor is named for the owner rather than retried. One /proc pass, so a pid started after it is not
+    touched (the next tick, or the worktree guard, deals with that). A killed process reads as alive for a
+    few ms while the kernel tears it down, so the KILL is given `_KILL_WAIT` before a survivor is reported."""
+    try:
+        pids = _procs_in(wt)
+    except Exception:  # noqa: BLE001 - reading /proc must never fail a tick
+        return {"pids": [], "ended": [], "left": []}
+    if not pids:
+        return {"pids": [], "ended": [], "left": []}
+    for pid in pids:
+        try:
+            _PROC.signal(pid, signal.SIGTERM)
+        except (ProcessLookupError, OSError, ValueError):
+            pass
+    for _ in range(int(_TERM_WAIT / _TERM_STEP)):
+        if not any(_PROC.alive(p) for p in pids):
+            break
+        _PROC.sleep(_TERM_STEP)
+    for pid in [p for p in pids if _PROC.alive(p)]:
+        try:
+            _PROC.signal(pid, signal.SIGKILL)
+        except (ProcessLookupError, OSError, ValueError):
+            pass
+    for _ in range(int(_KILL_WAIT / _TERM_STEP)):
+        if not any(_PROC.alive(p) for p in pids):
+            break
+        _PROC.sleep(_TERM_STEP)
+    return {"pids": pids, "ended": [p for p in pids if not _PROC.alive(p)],
+            "left": [p for p in pids if _PROC.alive(p)]}
+
+
+def _end_leftover(rel: str, node: str, card: str, wt: str, board: str) -> dict:
+    """A card has finished (done, landed or abandoned): stop the workers Kanban recorded for it
+    (`_card_workers`), then every process still working inside its copy (`_end_in_tree`).
+
+    One /proc pass, so a process started after it is not touched. Read-only on the journal: the caller decides
+    whether to record the count (`_journal_leftover`), because the two callers key it differently - the tick
+    loop once per finish event, the pre-merge sweep on every landing attempt."""
+    workers = _stop_workers(_card_workers(board, card) if board else [])
+    ended = [w for w in workers if w["result"] in ("terminated", "killed")]
+    left = [{**w, "where": "recorded worker"} for w in workers if _is_left(w)]
+    tree = _end_in_tree(wt)
+    left += [{"role": "worktree", "pid": p, "result": "survived", "where": wt,
+              "reason": "still alive after SIGKILL in the card's copy"} for p in tree["left"]]
+    return {"card": card, "node": node, "worktree": wt, "ended": len(ended) + len(tree["ended"]),
+            "workers": [{k: v for k, v in w.items()} for w in workers], "in_tree": tree["ended"], "left": left}
+
+
+def _journal_leftover(rel: str, node: str, card: str, event: int, out: dict) -> None:
+    """Record the count ended, keyed on the finish event `event`: `Index.leftover` reads it back, so a card
+    already cleaned is skipped on later ticks (once per card per finish). `ended` is the count; `left` names
+    what could not be stopped safely."""
+    journal.emit("factory.leftover_ended", rel, "factory", node or None, event=event,
+                 **{k: v for k, v in out.items() if k != "node"})
 
 
 def _is_left(r: dict) -> bool:
