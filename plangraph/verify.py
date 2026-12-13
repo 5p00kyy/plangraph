@@ -6,6 +6,7 @@ Syntax (prose stays legal)::
     accept:: test: tests/test_retro.py::test_calibration
     accept:: file: web/dist/index.html exists
     accept:: screen: fills-viewport @phone     # screenshot the plan's preview: file and judge measured facts (see.py)
+    accept:: look: shots/*.png min 8           # a role with vision=True scores the screenshots (default min 7)
     accept:: you: the ship feels right to steer                          # only the owner can check this
     accept:: ship moves at 240 units/s and never leaves the play area   # prose: a note, no machine runs it
 
@@ -50,15 +51,26 @@ from pathlib import PurePosixPath, Path
 
 from . import findings as fnd
 
-CRITERION_KINDS = ("run", "test", "file", "screen", "you", "manual")
+CRITERION_KINDS = ("run", "test", "file", "screen", "look", "you", "manual")
 MACHINE_KINDS = ("run", "test", "file", "screen")
+
+# A `look:` line names screenshots and a pass mark: `look: <glob> [min N]`. A role with
+# vision=True scores them out of LOOK_SCORE_MAX against a fixed rubric (plangraph.look), so
+# `min N` is the score that passes; d-look-pass fixes the default at LOOK_MIN_DEFAULT.
+LOOK_MIN_DEFAULT = 7
+LOOK_SCORE_MAX = 10
 
 # A whole accept line whose value is still plain prose, but which carries a
 # command: ends in pass/passes/passed, and either quotes the command in
 # backticks or opens with a recognised executable.
 _PASS_TAIL_RE = re.compile(r"(?i)\b(?:passes|passed|pass)\b[ \t]*[.!]*[ \t]*$")
 _BACKTICK_RE = re.compile(r"`([^`\n]+)`")
-_TYPED_RE = re.compile(r"^(run|test|file|screen):[ \t]*(.*?)[ \t]*$", re.IGNORECASE)
+_TYPED_RE = re.compile(r"^(run|test|file|screen|look):[ \t]*(.*?)[ \t]*$", re.IGNORECASE)
+_LOOK_RE = re.compile(r"^look:[ \t]*(.*?)[ \t]*$", re.IGNORECASE)
+_LOOK_MIN_RE = re.compile(r"^(?P<glob>.*?)[ \t]+min\b[ \t]*(?P<min>\S*)[ \t]*$", re.IGNORECASE)
+# A value that is *only* a min clause: `look: min 8` names a pass mark but no glob. `min` must be
+# followed by whitespace, so a glob that merely starts with those letters (`min*.png`) stays a glob.
+_LOOK_ONLY_MIN_RE = re.compile(r"^min[ \t]+(?P<min>\S*)[ \t]*$", re.IGNORECASE)
 _YOU_RE = re.compile(r"^you:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE)
 _ACCEPT_PREFIX_RE = re.compile(r"(?i)^accept::[ \t]*(.*)$")
 
@@ -78,11 +90,13 @@ _SHELL_COMMANDS = frozenset({
 class Criterion:
     """One accept:: line resolved to an executable or manual check.
 
-    kind      run | test | file | screen | you | manual
-              (`you:` = only the owner can check it; `manual` = untyped prose, a note no machine runs, which
-              only blocks the owner-free path when the plan sets `legacy_manual: true`)
+    kind      run | test | file | screen | look | you | manual
+              (`you:` = only the owner can check it; `look:` = screenshots a vision role scores
+              against the pass mark (plangraph.look); `manual` = untyped prose, a note no machine
+              runs, which only blocks the owner-free path when the plan sets `legacy_manual: true`)
     cmd       the exact command verify will run (run/test kinds)
-    target    test id/path (test kind), file path (file kind) or the check (screen kind, e.g. "no-bars @phone")
+    target    test id/path (test kind), file path (file kind), the check (screen kind, e.g. "no-bars
+              @phone") or the glob the look kind scores (the raw value when the line is malformed)
     source_line the original accept:: value, exactly as it appeared in the plan
     lifted    True when a legacy prose line was rewritten to a run: criterion
     """
@@ -91,6 +105,27 @@ class Criterion:
     target: str | None
     source_line: str
     lifted: bool = False
+
+
+@dataclass(frozen=True)
+class LookSpec:
+    """One `look:` accept line: the glob naming the screenshots, and the pass mark (0-LOOK_SCORE_MAX).
+
+    `min_score` is the score a vision role's judgement must reach for the look check to pass;
+    it defaults to LOOK_MIN_DEFAULT (d-look-pass) and a line may raise or lower it with `min N`.
+    """
+    glob: str
+    min_score: int = LOOK_MIN_DEFAULT
+
+
+class LookError(ValueError):
+    """A `look:` line that cannot be used, carrying the plan-check code the line is reported
+    under (`look-bad-glob` for a glob that is missing, absolute or climbs out, `look-bad-min`
+    for a pass mark outside the rubric's scale). checks.validate_accept reads `code`."""
+
+    def __init__(self, code: str, msg: str):
+        super().__init__(msg)
+        self.code = code
 
 
 def _clean(line: str) -> str:
@@ -137,6 +172,51 @@ def _lift_legacy(line: str) -> str | None:
     return None
 
 
+def _look_parts(value: str) -> tuple[str, str | None]:
+    """`(glob, min token)` of a `look:` value: a trailing `min N` is split off, so
+    `look: shots/*.png min 8` is `("shots/*.png", "8")` and `look: shots/*.png` is
+    `("shots/*.png", None)`. A value that is only a min clause (`look: min 8`) names no glob, so it
+    is `("", "8")` and parse_look refuses it (`look-bad-glob`). The token is returned as written
+    (never judged here)."""
+    v = _clean(value)
+    m = _LOOK_RE.match(v)
+    if m:
+        v = m.group(1).strip()
+    mb = _LOOK_ONLY_MIN_RE.match(v)
+    if mb:
+        return "", (mb.group("min") or "")
+    mm = _LOOK_MIN_RE.match(v)
+    if mm:
+        return mm.group("glob").strip(), (mm.group("min") or "")
+    return v, None
+
+
+def parse_look(line: str) -> LookSpec:
+    """`look: <glob> [min N]` -> LookSpec(glob, min_score).
+
+    The pass mark defaults to LOOK_MIN_DEFAULT (d-look-pass: 7) and `min N` sets it, so a line
+    may hold a screen to a higher or lower bar. N must be a whole number from 0 to
+    LOOK_SCORE_MAX, the rubric's scale: `look: shots/*.png min 11` is rejected with LookError
+    because the score is out of 10. A line with no glob is rejected the same way.
+
+    The glob's shape (absolute, `..`) is not judged here: that is a plan-check warning
+    (`checks.look-bad-glob`), never a crash inside the verifier.
+    """
+    glob, mintok = _look_parts(line)
+    min_score = LOOK_MIN_DEFAULT
+    if mintok is not None:
+        if not mintok.isdigit():
+            raise LookError("look-bad-min", f"min must be a whole number from 0 to {LOOK_SCORE_MAX}, "
+                                            f"got {mintok!r}")
+        if int(mintok) > LOOK_SCORE_MAX:
+            raise LookError("look-bad-min", f"min {mintok} is out of range: the score is out of "
+                                            f"{LOOK_SCORE_MAX}")
+        min_score = int(mintok)
+    if not glob:
+        raise LookError("look-bad-glob", "needs a glob naming the screenshots to score")
+    return LookSpec(glob=glob, min_score=min_score)
+
+
 def _parse_one(line: str, source: str) -> Criterion:
     y = _YOU_RE.match(line)
     if y:
@@ -156,6 +236,14 @@ def _parse_one(line: str, source: str) -> Criterion:
                 return Criterion("file", None, target, source)
         if kind == "screen" and val:
             return Criterion("screen", None, val, source)
+        if kind == "look":
+            # always typed, even when the glob or the pass mark is wrong (checks.validate_accept
+            # reports that): a look: line is never untyped prose, so never a prose-accept note
+            try:
+                target = parse_look(val).glob
+            except ValueError:
+                target = val
+            return Criterion("look", None, target, source)
     cmd = _lift_legacy(line)
     if cmd:
         return Criterion("run", cmd, None, source, lifted=True)
@@ -1517,6 +1605,11 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
                         out_tail=f"{c.target} {'exists' if exists else 'is missing'}")
         elif c.kind == "screen":
             screens.append((item, c.target or ""))
+        elif c.kind == "look":
+            # the glob's screenshots are scored by the look step (plangraph.look) when the card is
+            # finished, not here: the item keeps its look kind and no verdict, so verify neither
+            # runs nor waives it (and it is never relabelled prose)
+            pass
         elif c.kind == "you" or legacy:
             manual.append(c.source_line)
         else:

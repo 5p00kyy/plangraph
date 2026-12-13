@@ -13,11 +13,18 @@ Each problem names the offending line in plain words:
   page is in no open task's ``code::`` nothing may edit it, so the check can't pass;
 - a ``run:`` line whose ``-m unittest`` target unittest can't import: a path without ``.py``
   (``tests/test_x``) or a dotted name with ``.py`` (``tests.test_x.py``);
-- a ``you:`` line with no words after the prefix.
+- a ``you:`` line with no words after the prefix;
+- a ``look:`` line whose glob is absolute or climbs out with ``..`` (``look-bad-glob``): a look
+  check only scores screenshots inside the task's worktree;
+- a ``look:`` line whose ``min N`` is not a whole number from 0 to 10, the rubric's scale, or that
+  names no glob at all (``look-bad-min`` / ``look-bad-glob``);
+- a ``look:`` line on a machine where no role can see (``look-no-vision``, the live roles read
+  through role-settings): nothing would score the screenshots.
 
 The known screen-check names are imported from ``see`` (``CHECKS``) rather than duplicated
 here; ``see`` is imported lazily because ``see`` -> ``service`` -> ``analysis`` -> this module
-would otherwise form an import cycle.
+would otherwise form an import cycle. ``verify`` is imported the same lazy way (it parses the
+``look:`` line, so its rule for the pass mark is written once).
 """
 from __future__ import annotations
 
@@ -30,6 +37,7 @@ from .model import Node, Plan, effective_repo, resolve_need
 _ACCEPT_PREFIX_RE = re.compile(r"(?i)^accept::[ \t]*(.*)$")
 _SCREEN_RE = re.compile(r"^screen:[ \t]*(.*)$", re.IGNORECASE)
 _RUN_RE = re.compile(r"^run:[ \t]*(.*)$", re.IGNORECASE)
+_LOOK_RE = re.compile(r"^look:[ \t]*(.*)$", re.IGNORECASE)
 _YOU_RE = re.compile(r"^you:[ \t]*(.*)$", re.IGNORECASE)
 _FINISHED = ("done", "dropped")
 
@@ -117,18 +125,85 @@ def _shared_entry_problem(accept_lines, entry: str, open_owned) -> dict | None:
                    f"may edit that page"}
 
 
+def _bad_look_glob(glob: str) -> str:
+    """Why a ``look:`` glob is refused, in plain words (``""`` when it is fine).
+
+    A look check scores screenshots the task itself wrote inside its worktree, so an absolute glob
+    (``/tmp/x/*.png``, ``~/shots/*.png``) or one that climbs out with ``..`` would read files from
+    outside it.
+    """
+    g = (glob or "").strip().replace("\\", "/")
+    if not g:
+        return "names no glob"
+    if g.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", g):
+        return f"the glob '{glob}' is absolute"
+    if ".." in g:
+        return f"the glob '{glob}' contains '..'"
+    return ""
+
+
+def _look_vision() -> bool:
+    """Whether any role can see: some role row has ``vision=True`` (the live roles, read through
+    role-settings on every call).
+
+    A look check is scored by a vision-capable model, so a ``look:`` line on a machine with no
+    vision role could never pass. A settings file that cannot be read answers False: the warning
+    is about what is there now, and a plan check must never crash on a broken file.
+    """
+    try:
+        from . import settings
+        return any(r.vision for r in settings.all_roles())
+    except Exception:
+        return False
+
+
+def _look_problems(line: str, target: str, src: str) -> list[dict]:
+    """The problems one ``look:`` line has, one problem each:
+
+    - ``look-bad-min`` / ``look-bad-glob`` for a line verify.parse_look cannot use (a pass mark
+      outside 0-10, or no glob at all);
+    - ``look-bad-glob`` for a glob that is absolute or climbs out with ``..``;
+    - ``look-no-vision`` when no role has ``vision=True``, so nothing could score the shots.
+    """
+    from .verify import LookError, parse_look      # lazy: see the module docstring
+    out: list[dict] = []
+    glob = target
+    glob_reported = False
+    try:
+        glob = parse_look(line).glob
+    except LookError as e:
+        out.append({"code": e.code, "kind": "look", "line": src, "msg": f"look: {e}"})
+        if e.code == "look-bad-glob":
+            glob_reported = True                   # already said: there is no glob to judge
+    if not glob_reported:
+        why = _bad_look_glob(glob)
+        if why:
+            out.append({"code": "look-bad-glob", "kind": "look", "line": src,
+                        "msg": f"look: {why}. A look check only scores screenshots inside the task's "
+                               f"worktree: use a relative glob like shots/*.png."})
+    if not _look_vision():
+        out.append({"code": "look-no-vision", "kind": "look", "line": src,
+                    "msg": "look: no role has vision=True, so nothing can score the screenshots. "
+                           "Turn vision on for a role in Settings > Roles, or drop the look: line."})
+    return out
+
+
 def validate_accept(accept_lines: list[str], *, entry: str = "", open_owned=None) -> list[dict]:
     """One problem per bad accept line: ``{"code", "kind", "line", "msg"}``.
 
     ``code`` is the health-check code (``screen-unknown-check``, ``shared-entry``,
-    ``unittest-path``, ``you-empty``); ``line`` is the accept line as written (so the owner can
-    find it); ``msg`` is the plain-words problem. Clean lines produce no problems.
+    ``unittest-path``, ``you-empty``, ``look-bad-glob``, ``look-bad-min``, ``look-no-vision``);
+    ``line`` is the accept line as written (so the owner can find it); ``msg`` is the plain-words
+    problem. Clean lines produce no problems.
 
     ``shared-entry`` needs the plan's context and fires only when it is given: ``entry`` is the
     plan's preview page in repo-relative form, ``open_owned`` the ``code::`` anchors of every open
     leaf (``shared_entry_context`` builds both). ``open_owned=[]`` — nobody owns anything — is the
     case the warning exists for; ``open_owned=None`` (no context, today's dispatch preflight call)
     skips the check and the line rules still apply.
+
+    ``look-no-vision`` reads the live roles itself (``settings.all_roles``), so a plan check sees
+    the roles the owner has right now without being handed any context.
     """
     problems: list[dict] = []
     for raw in accept_lines or []:
@@ -146,6 +221,11 @@ def validate_accept(accept_lines: list[str], *, entry: str = "", open_owned=None
                 problems.append({"code": "screen-unknown-check", "kind": "screen", "line": src,
                                  "msg": f"screen: '{target}' names {what}, which see doesn't know "
                                         f"(it knows: {', '.join(_screen_checks())})"})
+            continue
+
+        m = _LOOK_RE.match(line)
+        if m:
+            problems.extend(_look_problems(line, m.group(1).strip(), src))
             continue
 
         m = _RUN_RE.match(line)
