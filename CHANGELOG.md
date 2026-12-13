@@ -14,6 +14,7 @@ All notable changes to plangraph are recorded here. The format follows
 - **A warning when Hermes is older** than this plangraph expects. It never refuses to start.
 - **An idle factory says why**: waiting on you, on a dependency, on a limit, or finished.
 - **`scripts/run_main.sh`** for a maintainer who runs `main`: it installs the newest commit, checks it, and puts the previous build back if the check fails (docs/RELEASING.md).
+- **The factory's messages can be turned off**, per plan with a `notify: off` line or for every plan with the `notify.target` setting (Settings > factory); the skip is written to the journal either way.
 
 ### Changed
 - **One message per stuck task.** A task that is stuck or failed reaches you once through Hermes' home channel, not on every pass.
