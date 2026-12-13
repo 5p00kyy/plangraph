@@ -25,10 +25,11 @@ fixes it on its own card before review, instead of a trace surfacing at landing.
 A missing command is a plain failure (the shell's 127), not a crash.
 
 ``run`` also reads the card's own ADDED lines itself and reports any that cite the plan — another
-task of the plan in brackets, the task's own id, or one of the ``TRACE_PHRASES`` about which task
-owns a file — the same way: the file, the line, and what to write instead, and verify fails on the
-builder's own card before review. A Markdown file is never read, and an id too short or with no
-hyphen in it is left alone (``trace_ids``).
+task of the plan in brackets, the task's own id, a decision of the plan named by id as a whole word
+(the id of a node whose ``kind`` is decision, ``decision_ids``), or one of the ``TRACE_PHRASES``
+about which task owns a file — the same way: the file, the line, and what to write instead, and
+verify fails on the builder's own card before review. A Markdown file is never read, and an id too
+short or with no hyphen in it is left alone (``trace_ids``).
 
 ``parse_accept`` / ``lift_suggestions`` are pure. ``run`` (bottom of the file) executes the
 criteria for one node and checks scope, test tampering and regression against a baseline;
@@ -304,10 +305,12 @@ PRECHECK_REASON_LINES = 20     # a failing `precheck:` command's last N lines ar
 
 # A card's own added lines must stand on their own for a reader who has never seen the plan, so
 # `run` reads them itself (see the module docstring) and reports every one that cites the plan: a
-# comment naming another task of the same plan in brackets, the task's own id, or a phrase about
-# which task owns a file. The phrases are held as tuples of their words so this file carries none of
-# them itself and is therefore never a trace of its own. An id shorter than TRACE_MIN_ID characters,
-# or with no hyphen in it, is left alone: `ship` or `comets` would hit ordinary words.
+# comment naming another task of the same plan in brackets, the task's own id, a phrase about which
+# task owns a file, or a decision of the plan named by its id (a node whose kind is decision). A
+# decision is cited by name, never in brackets, so its id counts as a whole word anywhere in the
+# line. The phrases are held as tuples of their words so this file carries none of them itself and
+# is therefore never a trace of its own. An id shorter than TRACE_MIN_ID characters, or with no
+# hyphen in it, is left alone: `ship` or `comets` would hit ordinary words.
 TRACE_PHRASES = (("this", "node", "owns"), ("this", "task", "owns"),
                  ("whoever", "next", "owns"), ("another", "task", "owns"))
 TRACE_MESSAGE = "say what the code does, not which task wrote it"
@@ -399,21 +402,45 @@ def _file_text(ws: str, rel: str, host: str = "", checkout: str = "") -> str:
 
 
 # ---- plan traces: a card's own added lines that cite the plan -------------------
+def _looks_like_id(i: str) -> bool:
+    """Does `i` look like a plan id the trace check may look for? An id shorter than TRACE_MIN_ID
+    characters, or with no hyphen in it, is left alone: `ship` or `comets` would hit ordinary words."""
+    return bool(i) and len(i) >= TRACE_MIN_ID and "-" in i
+
+
 def trace_ids(plan, nid: str) -> set[str]:
     """The ids the trace check looks for: this task's own id and every other node of the same plan.
     An id shorter than TRACE_MIN_ID characters, or with no hyphen in it, is left out."""
-    return {i for i in {nid, *plan.nodes} if i and len(i) >= TRACE_MIN_ID and "-" in i}
+    return {i for i in {nid, *plan.nodes} if _looks_like_id(i)}
 
 
-def trace_hit(line: str, own: str, ids: set[str]) -> bool:
+def decision_ids(plan) -> set[str]:
+    """The ids of the plan's decision nodes (`kind:: decision`), read from the plan the task belongs to
+    — never from a fixed prefix — under the same rule as trace_ids: an id that does not look like an
+    id is left out, so a decision named after an ordinary word is never looked for. A decision is
+    cited by name in a comment or a docstring, never in brackets, so its id counts as a whole word
+    anywhere in an added line (trace_hit)."""
+    return {i for i, n in plan.nodes.items() if n.kind == "decision" and _looks_like_id(i)}
+
+
+def _whole_word(i: str) -> re.Pattern:
+    """`i` as a whole word: a longer word that merely starts or ends with it (`mid-review`,
+    `d-reviewer`) is not a hit, and neither is the id inside a longer hyphenated token."""
+    return re.compile(rf"(?<![-\w]){re.escape(i)}(?![-\w])")
+
+
+def trace_hit(line: str, own: str, ids: set[str], decisions: set[str] | None = None) -> bool:
     """True when one added line cites the plan: another task's id in brackets, this task's own id
-    anywhere in the line, or one of the TRACE_PHRASES about which task owns a file."""
+    anywhere in the line, one of the TRACE_PHRASES about which task owns a file, or a decision of
+    the plan named by id as a whole word. One line is one hit, however many of these it matches."""
     low = line.lower()
     if any(" ".join(p) in low for p in TRACE_PHRASES):
         return True
     if own and own in line:
         return True
-    return any(f"({i})" in line or f"[{i}]" in line for i in ids)
+    if any(f"({i})" in line or f"[{i}]" in line for i in ids):
+        return True
+    return any(_whole_word(d).search(line) for d in decisions or ())
 
 
 def _is_markdown(path: str) -> bool:
@@ -459,8 +486,9 @@ def plan_traces(ws: str, entries: list[dict], ref: str, plan, nid: str,
     """This card's own ADDED lines that cite the plan, as [{file, line, text}] in file order.
 
     Only added lines count (a line that was already there is not this card's doing), only files that
-    are not Markdown, and only ids that look like a task id (trace_ids). A rename or a copy is
-    skipped: its target reads as one whole new file, whose older lines are not this card's. `ref` is
+    are not Markdown, and only ids that look like a plan id (trace_ids for the tasks, decision_ids
+    for the plan's decisions). A rename or a copy is skipped: its target reads as one whole new file,
+    whose older lines are not this card's. `ref` is
     the card's base; with no base to diff against the caller passes HEAD, so the uncommitted work is
     what gets read. The phrases stand on their own: they are looked for even when neither this task's
     id nor any other node's id qualifies. A `generated:` path is skipped the way scope and tamper
@@ -468,7 +496,8 @@ def plan_traces(ws: str, entries: list[dict], ref: str, plan, nid: str,
     builder cannot fix it inside its own files.
     """
     ids = trace_ids(plan, nid)
-    own = nid if (nid and len(nid) >= TRACE_MIN_ID and "-" in nid) else ""
+    decisions = decision_ids(plan)
+    own = nid if _looks_like_id(nid) else ""
     hits: list[dict] = []
     seen: set[str] = set()
     for e in entries:
@@ -478,7 +507,7 @@ def plan_traces(ws: str, entries: list[dict], ref: str, plan, nid: str,
             continue
         seen.add(rel)
         for ln, text in _entry_added_lines(ws, ref, e, host=host, checkout=checkout):
-            if trace_hit(text, own, ids):
+            if trace_hit(text, own, ids, decisions):
                 hits.append({"file": rel, "line": ln, "text": text.strip()})
     return hits
 
