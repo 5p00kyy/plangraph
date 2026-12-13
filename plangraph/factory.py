@@ -72,6 +72,11 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           once per card per finish, and a later tick skips a card
                                                           already recorded here
   factory.pr_opened  {pr, url, branch, commit}            `land: pr`: the card's pull request is open; it lands once merged
+  factory.pr_commented {pr, url, event}                   the one comment posted on it: the landing check summary and
+                                                          one plain sentence saying why it may land (never the pull
+                                                          request body: a squash merge copies the body into the commit)
+  factory.pr_comment_failed {pr, error, event}            that comment could not be posted. The landing carries on:
+                                                          the pull request is open, and only the comment is missing
   factory.kept_copy  {worktree, where, pids, processes, message, event?}   a working copy was NOT removed because
                                                           processes are still working in it (`procs_in`): `where` is
                                                           send (dispatch) or landing (factory), `processes` the count.
@@ -1614,7 +1619,26 @@ def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt
     journal.emit("factory.pr_opened", rel, "factory", n.id, card=card, event=eid, pr=r["pr"], url=r["url"],
                  branch=r["branch"], commit=commit if isinstance(commit, str) else None, tier=d.get("tier"),
                  why=safe_word(d), summary=rep.get("summary"))
+    _pr_comment(repo, rel, n, card, d, rep, r, eid)
     return {"node": n.id, "did": "pr opened", "card": card, "pr": r["pr"], "url": r["url"]}
+
+
+def _pr_comment(repo: str, rel: str, n, card: str, d: dict, rep: dict, pr: dict, eid: int) -> None:
+    """Post the pull request's one comment right after `_lane_open_pr` opened it: the landing check summary, then one
+    plain sentence saying why the work may land. It is a comment and not the pull request body because a squash merge
+    copies the body into the commit, and the commit reads like a person wrote it. A comment that cannot be posted is
+    journaled (`factory.pr_comment_failed`) and never stops the landing: the pull request is open either way."""
+    from . import prland
+    try:
+        r = prland.comment(repo, int(pr.get("pr") or 0), pr_comment_text(rep, d))
+    except (OSError, subprocess.SubprocessError) as e:
+        r = {"error": f"{type(e).__name__}: {e}"}
+    if r.get("error"):
+        journal.emit("factory.pr_comment_failed", rel, "factory", n.id, card=card, event=eid, pr=pr.get("pr"),
+                     error=str(r["error"])[:300])
+        return
+    journal.emit("factory.pr_commented", rel, "factory", n.id, card=card, event=eid, pr=pr.get("pr"),
+                 url=r.get("url") or "")
 
 
 def _lane_pr(rel: str, plan, n, card: str, pr: dict, eid: int, ix: Index, wt: str) -> dict | None:
@@ -1725,6 +1749,11 @@ def _ci_refused(rel: str, n, card: str, commit: dict, fail) -> dict:
 
 
 SAFE_WORDS = {"T0": "checked", "T1": "watched"}
+# the same three choices as the digest's one word, as plain sentences for the pull request comment: they say why the
+# work may land, in words a reader outside the factory understands - no tier code, no product name.
+SAFE_SENTENCES = {"checked": "Low risk: checks passed and the reviewer approved.",
+                  "sampled": "Picked for a spot check.",
+                  "watched": "Middle risk: listed in the owner's summary."}
 
 
 def safe_word(d: dict) -> str:
@@ -1738,6 +1767,19 @@ def safe_word(d: dict) -> str:
     if any("audit sample" in str(r) for r in d.get("reasons") or []):
         return "sampled"
     return SAFE_WORDS.get(str(d.get("tier")), "watched")
+
+
+def safe_sentence(d: dict) -> str:
+    """`safe_word`'s choice for this decision as one plain sentence: the comment's answer to "why may this land?"."""
+    return SAFE_SENTENCES.get(safe_word(d), SAFE_SENTENCES["watched"])
+
+
+def pr_comment_text(rep: dict, d: dict) -> str:
+    """The one comment a `land: pr` pull request gets: the landing check summary ("1 check passed · 3 files changed ·
+    tests 691 pass"), then one plain sentence saying why it may land. The summary belongs here rather than in the
+    commit or the pull request body, which a squash merge copies into the commit."""
+    summary = str((rep or {}).get("summary") or "").strip()
+    return f"{summary}\n\n{safe_sentence(d)}" if summary else safe_sentence(d)
 
 
 def _lane_send(rel: str) -> list[dict]:
