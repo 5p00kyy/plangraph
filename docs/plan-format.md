@@ -7,6 +7,7 @@ A plan is a plain markdown file. Headings are tasks, `key:: value` lines are fie
 type: plan
 repo: ~/projects/example         # turns on git + code-graph overlays
 test: python3 -m pytest -q       # your suite: lets verify measure it (see "Tests and the gate")
+notify: telegram                 # where the factory messages you when a task needs you (see "Messages when a task needs you")
 ---
 # Plan title
 Goal paragraph.
@@ -27,6 +28,18 @@ id:: stable-id                    (pinned automatically on rename/link)
 ```
 
 Every field is optional, but a plan whose tasks change code should have `test:` (next section). A plain outline of headings is already a valid plan — the example in `~/plangraph/first-plan.md` is a complete one to adapt.
+
+## Messages when a task needs you: `notify:`
+
+When a task stops for you — held, a failed landing check, a pull request closed or red — the factory sends one message through Hermes, once per stuck task. `notify:` in the plan frontmatter picks where it goes: a platform (`telegram`) or one of its channels (`discord:#ops`, `telegram:123`, ...). A plan whose `notify:` line is absent or blank uses the `notify.target` setting instead; with neither set, the message goes to the Hermes home channel. A plan's own `notify:` line wins over the setting.
+
+| Value | What the factory does |
+|---|---|
+| a channel: `telegram`, `discord:#ops`, `telegram:123`, ... | Sends the message there instead of the home channel. |
+| absent, or blank | Uses the `notify.target` setting; if that is blank too, the home channel. |
+| `notify: off` (also `none` or `false`, any case, or a real YAML `false`) | Sends nothing. The skip is written to the journal once per stuck task (`factory.notify_skipped`), so two checks over the same stuck task leave one line. |
+
+`notify.target` (Settings > factory) is the default for every plan: a channel like `telegram` or `discord:#ops`, or `off` to turn the factory's messages off for every plan at once. An empty setting means the home channel. Turning the messages off changes nothing else: the task is still held for you and the journal still records it — only the message is not sent.
 
 ## Sending on its own: `autosend:`
 
