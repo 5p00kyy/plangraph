@@ -170,6 +170,20 @@ def _repo_notes(repo: str | None) -> str:
     return ""
 
 
+def roles_block() -> str:
+    """The roles a task can be built by, one line each: `name: purpose (max size S|M|L[, vision])`.
+
+    Read live from Settings > Roles on every call (`settings.all_roles` is never cached), so a role the
+    owner adds while the app runs is in the next prompt, with no restart. Both the planner (build_prompt
+    below) and the spec writer (intake.build_prompt) carry this block, so a task's `role` is drawn only
+    from names the model was actually shown."""
+    lines = []
+    for r in _settings.all_roles():
+        cap = f"max size {r.max_size}" + (", vision" if r.vision else "")
+        lines.append(f"{r.name}: {r.purpose} ({cap})")
+    return "ROLES (the roles a task can be built by):\n" + "\n".join(lines)
+
+
 def build_prompt(plan, request: str, node: str | None = None, hint: str = "") -> str:
     repo = svc._repo(plan)
     files = _repo_files(repo)
@@ -186,6 +200,7 @@ def build_prompt(plan, request: str, node: str | None = None, hint: str = "") ->
         parts.append("FILES IN THE REPO: none known (the plan names no readable repo); use the paths the plan already uses.")
     if notes:
         parts.append("WHAT THESE FILES ALREADY DO (files the draft is likely to touch; do not rebuild this):\n" + "\n".join(notes))
+    parts.append(roles_block())
     if system.load(plan) is not None:
         parts.append("SURVEY PACK (what the request touches: files, churn, open tasks, decisions, proving commands; do not rebuild this):\n"
                      + survey.pack(plan, request, SURVEY_BUDGET))

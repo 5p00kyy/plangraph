@@ -417,7 +417,8 @@ _INSTRUCTION_TAIL = {
         "files from the context above (at most 3; a file the task creates goes in `new` too; a task that adds tests "
         "to an existing test file lists that test file in `code` too), at least one "
         "typed `accept` line (run:/file:/screen:/you:), and `needs` naming every node whose output the task "
-        "builds on, so it cannot start early.\n"
+        "builds on, so it cannot start early. Give a task `role` in fields when another role fits it better "
+        "than the builder; leave it out for builder work; use only the role names listed.\n"
         "Put the exact function names, signatures and behaviour in each task's `desc`: the body is the "
         "worker's only spec. Never make an environment check (is Python installed, which version, is a tool "
         "available) a task, and never the root of the build chain: a chat assistant cannot look at the owner's "
@@ -879,6 +880,7 @@ def build_prompt(plan, goal: str, intake: dict | None = None) -> str:
     if intake.get("survey_notes"):
         parts.append("SURVEY NOTES (a read-only look at the real repo, done for you; trust them over guessing, and treat each "
                      "UNKNOWN line as a question for a `decision` node or a `research` task):\n" + intake["survey_notes"])
+    parts.append(suggest.roles_block())
     parts.append(instruction(intake.get("kind", "")))
     parts.append(suggest.NO_TOOLS_LINE)
     return "\n\n".join(parts)
