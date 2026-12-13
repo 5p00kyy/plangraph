@@ -254,7 +254,10 @@ def _pause_line(st: dict) -> str:
 
 
 def _status_line(st: dict) -> str:
-    """One plain line from factory.autopilot: the plan's autonomy mode, flow (lane or old) and pause level."""
+    """The plan's autonomy mode, flow (lane or old) and pause level, read from factory.autopilot -- then,
+    on the next line, why nothing is moving when the factory has nothing it can send (`st["idle"]`: the
+    task waiting on the owner and the reason it waits). The mode line is unchanged, on its own, when
+    there is nothing idle to report."""
     flow = "lane" if st.get("flow") == "lane" else "old"
     if not st["paused"]:
         pause = "running"
@@ -262,7 +265,12 @@ def _status_line(st: dict) -> str:
         pause = "stopped now"
     else:
         pause = "stopped sending"
-    return f"mode {st['mode']}, flow {flow}, {pause}"
+    line = f"mode {st['mode']}, flow {flow}, {pause}"
+    idle = st.get("idle")
+    if not idle:
+        return line
+    from . import factory
+    return line + "\n" + factory.idle_text(idle)
 
 
 def _config_cmd(action: str, key: str, value: str | None) -> str:
@@ -484,6 +492,12 @@ def _main(argv: list[str] | None = None) -> int:
         out = m.plan_show(a.path, a.focus, a.depth)
     elif a.cmd == "next":
         out = m.plan_next(a.path)
+        # why nothing is moving, the sentence `factory status` shows: an approved card waiting on the owner
+        # is not ready work, it is the owner's turn
+        from . import factory
+        idle = factory.autopilot(a.path).get("idle")
+        if idle:
+            out += "\n\nWaiting on you: " + factory.idle_text(idle)
     elif a.cmd == "check":
         out = m.plan_check(a.path)
     elif a.cmd == "critique":

@@ -33,7 +33,13 @@ to read the lead, so the note goes straight to a builder.
                                                           change, identical repeats collapse into a `count` the factory
                                                           keeps in its idle state (autopilot.json, written under the
                                                           tick lock), and `autopilot()["idle"]` reports first reason
-                                                          plus that count
+                                                          plus that count. A plan with no idle reason recorded -- one
+                                                          that has never idled, and every `flow: lane` plan, whose
+                                                          reconciler never idles as a whole -- reports the first task
+                                                          waiting on the owner instead (`_owner_waits`: a card the
+                                                          factory raised, or a reviewer-approved T2 hold), so the status
+                                                          line says why nothing is moving rather than that the factory
+                                                          is running
 Pause ("Stop the line") lives in <journal dir>/autopilot.json: `paused` is false, true / "sending" (Stop sending: no new
 cards, running work finishes; a lane plan's finished cards are still reviewed and landed through
 `_tick_lane(finished_only=True)`) or "now" (Stop now, lane plans: open cards parked with `schedule`, their recorded
@@ -236,7 +242,7 @@ def autopilot(path: str) -> dict:
         out["flow"] = "lane"     # additive: only lane plans carry it (the runner ticks them whatever their mode)
     if pause_level(rel) == "now":
         out["pause"] = "now"     # additive: absent for Stop sending and for the old boolean pause
-    idle = _first_idle_reason(rel)
+    idle = _first_idle_reason(rel) or _live_idle_reason(rel, plan)
     if idle:
         out["idle"] = idle       # additive: why nothing is being sent; the status line shows the first reason
     return out
@@ -273,6 +279,25 @@ def _first_idle_reason(rel: str) -> dict | None:
     first = dict(reasons[0])
     first["count"] = _idle_count(entries[-1].get("count"))
     return first
+
+
+def _live_idle_reason(rel: str, plan=None) -> dict | None:
+    """Why nothing is moving right now, for a plan with no idle reason recorded: the first task waiting on
+    the owner (`_owner_waits`), in the shape `_first_idle_reason` returns, or None when nothing waits.
+
+    An idle reason is journalled when the auto send finds nothing it can send, so a plan that has never
+    idled has none to show -- and a `flow: lane` plan never journals one at all (its reconciler sends and
+    lands task by task; it never idles as a whole). A card the owner has to accept is why nothing is moving
+    on either, and `factory status` has to say so instead of reporting a running factory. Cheap to skip: a
+    plan with no open card has nothing waiting on the owner."""
+    plan = plan if plan is not None else svc.load_plan(svc.VAULT, rel)
+    if not any(n.f("card") and n.status not in ("done", "dropped") for n in plan.nodes.values()):
+        return None
+    waits = _owner_waits(rel)
+    if not waits:
+        return None
+    first = waits[0]
+    return {"node": first["node"], "why": first["why"], "blocked_by": first.get("blocked_by") or [], "count": 1}
 
 
 def _clear_idle(rel: str) -> None:
@@ -3880,24 +3905,61 @@ def _send_beside(rel: str, plan, open_nodes: list, board: str, assignee: str, ka
            [{"node": e.get("node"), "did": "send failed", "errors": [e.get("error")]} for e in r.get("errors") or []]
 
 
-def _held_for_owner(rel: str) -> dict[str, str]:
-    """node -> why, for every open task whose card the factory raised for the owner (`factory.raised`): a landing
-    that failed after approval, a card that stopped, a review that was not the plan's. The idle report names the
-    task and the reason it waits, instead of the dry run's generic `already has card <id>`, so a factory with
-    nothing to send says which task is held and why. Best effort: an unreadable journal or view is no reasons."""
+def _waiting_reason(dec: dict | None, title: str) -> str:
+    """Why a reviewer-approved card waits for the owner, or '' when it does not: its newest decision is a
+    T2 hold `policy.decide` gave to the owner (`action` you -- a middle risk score, an accept line only a
+    person can check, an existing test the build changed), so the factory will not land it until they
+    accept. Named by the task's title, with the reasons the decision recorded."""
+    if not isinstance(dec, dict) or dec.get("tier") != "T2" or dec.get("action") != "you":
+        return ""
+    if dec.get("verdict") != "approve":
+        return ""       # a red verify (or a rework) also decides `you` in shadow: neither is an approval
+    why = "; ".join(str(r).strip() for r in dec.get("reasons") or [] if str(r).strip())[:240]
+    return f"“{title}” is approved, waiting for you" + (f": {why}" if why else "")
+
+
+def _owner_waits(rel: str) -> list[dict]:
+    """Every open task waiting on the owner right now, in plan order: {node, title, why, blocked_by}.
+
+    Two kinds wait. A card the factory raised for the owner (`factory.raised`: a landing that failed after
+    approval, a card that stopped, a review that was not the plan's) carries the reason it was raised with.
+    A card a reviewer approved whose newest decision is a T2 hold (`_waiting_reason`) waits for the owner's
+    Accept before it can land: the factory will not land it, and nothing of this plan moves behind it. Both
+    are why nothing is being sent, and the idle reason has to say so. Best effort: an unreadable journal or
+    view is no waits."""
     raised: dict[str, str] = {}
     for e in journal.read_entries(rel, ["factory.raised"]):
         card, why = e.get("card"), str(e.get("reason") or "")
         if card and why:
             raised[card] = why                  # the latest raise for a card wins (journal order)
-    if not raised:
-        return {}
+    dec: dict[str, dict] = {}
+    for e in journal.read_entries(rel, ["decision.made"]):
+        if e.get("card"):
+            dec[e["card"]] = e                  # the newest decision for a card wins (journal order)
+    if not raised and not dec:
+        return []
     try:
         nodes = svc.view(rel, overlays=False)["nodes"]
     except Exception:  # noqa: BLE001 - an idle report must never fail a tick
-        return {}
-    return {x["id"]: raised[x["card"]] for x in nodes
-            if x.get("card") in raised and x.get("eff") not in ("done", "dropped") and x.get("id")}
+        return []
+    out: list[dict] = []
+    for x in nodes:
+        card, nid = x.get("card"), x.get("id")
+        if not card or not nid or x.get("eff") in ("done", "dropped"):
+            continue
+        title = str(x.get("title") or "")
+        why = raised.get(card) or _waiting_reason(dec.get(card), title)
+        if why:
+            out.append({"node": nid, "title": title, "why": why,
+                        "blocked_by": [str(p) for p in x.get("waiting_on") or []]})
+    return out
+
+
+def _held_for_owner(rel: str) -> dict[str, str]:
+    """node -> why, for every open task waiting on the owner (`_owner_waits`). The idle report names the task
+    and the reason it waits, instead of the dry run's generic `already has card <id>`, so a factory with
+    nothing to send says which task is held and why. Best effort, like `_owner_waits`."""
+    return {w["node"]: w["why"] for w in _owner_waits(rel)}
 
 
 def _idle_skip_reasons(cards: list[dict], owned: set | None = None, held: dict | None = None) -> list[dict]:
@@ -3928,6 +3990,12 @@ def _idle_reason_text(first: dict) -> str:
     """The status line's sentence for one idle reason: which node and why, times when it repeated."""
     text = f"{first['node']}: {first['why']}" if first.get("node") else first["why"]
     return text + (f" (x{first['count']})" if first.get("count", 1) > 1 else "")
+
+
+def idle_text(idle: dict | None) -> str:
+    """The status line's sentence for an `autopilot()["idle"]` value ('' when there is none), so the CLI
+    surfaces that read the status dict render the idle reason the same way `factory status` does."""
+    return _idle_reason_text(idle) if idle else ""
 
 
 def _first_ready_builder_leaf(rel: str, board: str, assignee: str, exclude: set,
