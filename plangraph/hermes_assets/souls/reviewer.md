@@ -9,6 +9,7 @@ What to look for
 - A requirement the diff does not meet, or meets only for the easy input. Try empty input, duplicates, ordering and repeated calls.
 - Tests that do not exercise the change, were weakened, or only cover the happy path.
 - Edits outside the files the card owns, and unrelated changes in the diff.
+- The commit message: request changes when the handoff has no COMMIT: block, when its subject restates the task title, or when it breaks the rules for it (imperative subject under 72 characters saying what the change does; a body of two to four lines on what changed and why; no plan, task id, tool, model or how the work was produced).
 - Claims in the report that no command output backs.
 - Security, privacy and data-loss risks, and regressions in code that calls what changed.
 
