@@ -222,31 +222,6 @@ def _run(fn, *a, **kw):
         raise _err(e) from e
 
 
-# ------------------------------------------------------------------------------------------------ updates --
-# `updates.check` (Settings > General): may the app ask GitHub for a newer release? Off by default -
-# nothing leaves the machine unless asked, and setup asks once so the user chooses.
-# The schema entry is registered here, at import, because this node
-# owns api.py: settings.py's SCHEMA grows by one bool, so the Settings screen, POST /api/settings
-# and settings.get learn the key the same way they learn every other one. A bare `plangraph config`
-# process does not import api, so it does not list the key; wiring it into the CLI is left to
-# whoever next owns cli.py (up-run).
-def _register_updates_check() -> None:
-    from . import settings
-    if "updates.check" in settings.BY_KEY:
-        return
-    s = settings.Setting(
-        key="updates.check", section="general", label="Check for updates",
-        help="On: the app asks GitHub once a day whether a newer plangraph is out, and the home "
-             "screen says so, quietly, when one is. Off: nothing leaves the machine unless you run "
-             "`plangraph update --check` yourself.",
-        type="bool", default=False, order=5)
-    settings.SCHEMA = settings.SCHEMA + (s,)
-    settings.BY_KEY[s.key] = s
-
-
-_register_updates_check()
-
-
 @app.get("/api/version")
 def api_version():
     """The plangraph release this server runs (pyproject.toml is the one source) and the UI build id.
@@ -1597,7 +1572,7 @@ def try_it(plan_path: str, req: Request):
     return FileResponse(f, headers={"Cache-Control": "no-store"})
 
 
-# ------------------------------------------------------------------------------------- task runs (who-build) --
+# ------------------------------------------------------------------------------------- task runs --
 # "Ask your agent / a researcher to do this": POST /api/task/run starts agent_tasks.run_task in a background thread
 # ({job}); GET /api/task/run/{job} is polled for {state: running|ready|failed, finding_path?, error?, seconds}.
 # Kept ahead of the SPA catch-all below, which would otherwise answer the GET. The run is read-only: the runner

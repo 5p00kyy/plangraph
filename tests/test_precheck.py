@@ -2,12 +2,15 @@
 a non-zero exit fails verify with the command's last 20 lines as the reason (passed through
 unchanged, never with the diff), so a trace is caught on the builder's own card before review.
 A plan that does not set `precheck:` is untouched; a missing command is a plain failure.
+
+`verify.run` also reads the card's own added lines itself and reports every one that cites the plan
+under `traces`: the file, the line, and what to write instead.
 """
 import json
 
 import pytest
 
-from plangraph import journal, verify
+from plangraph import journal, service, verify
 from tests.test_verify_run import Env, commit  # noqa: F401  (the tmp git repo harness)
 
 TRACE_LINES = [f"src/ship.py:{i}: private term 'Marlowe' (rule: no-names)" for i in range(1, 26)]
@@ -138,3 +141,145 @@ def test_reason_tail_is_the_last_n_lines_unchanged():
     assert f("", 20) == "" and f(None, 20) == ""
     assert f("only two\nlines", 20) == "only two\nlines"
     assert f("trailing spaces kept \n", 5) == "trailing spaces kept "
+
+
+# ---- plan traces: the card's own added lines must stand on their own ---------------------------------
+OTHER = "old-worker"      # a node of the fixture plan: long enough, and hyphenated, to count
+
+
+def _phrase(*words):
+    """The words of a phrase the trace check looks for, joined at run time: written this way the test
+    file carries none of them itself and is never a trace of its own."""
+    return " ".join(words)
+
+
+def _write_plan(env, code="src/ship.py", meta=""):
+    """The Env plan plus one more node (`OTHER`), so an id in a comment can name another task."""
+    (env.vault / env.plan).write_text(
+        f"---\ntype: plan\nworkspace: dir:{env.repo}\n{meta}---\n# Game\n\n"
+        f"## Ship\nid:: ship\ncode:: {code}\naccept:: run: true\n\n"
+        f"## Old worker\nid:: {OTHER}\ncode:: src/old.py\naccept:: run: true\n")
+
+
+def test_a_comment_citing_another_task_is_a_finding(env):
+    _write_plan(env)
+    (env.repo / "src" / "ship.py").write_text(
+        f"X = 1\n\n# left to the next task ({OTHER})\n# see also [{OTHER}]\n")
+    r = env.verify()
+    assert r["ok"] is False
+    tr = r["traces"]
+    assert tr["ok"] is False and tr["files"] == ["src/ship.py"] and tr["count"] == 2
+    assert tr["reason"] == (f"src/ship.py:3: {verify.TRACE_MESSAGE}\n"
+                            f"src/ship.py:4: {verify.TRACE_MESSAGE}")
+    assert "plan traces found" in r["summary"]
+    text = verify.format_report(r)
+    assert "src/ship.py:3" in text and verify.TRACE_MESSAGE in text
+
+
+def test_a_comment_saying_who_owns_a_file_is_a_finding(env):
+    env.write_plan()
+    (env.repo / "src" / "ship.py").write_text(
+        f"X = 1\n\n# {_phrase('whoever', 'next', 'owns')} cli.py wires this in\n")
+    r = env.verify()
+    assert r["ok"] is False
+    assert r["traces"]["reason"] == f"src/ship.py:3: {verify.TRACE_MESSAGE}"
+
+
+def test_a_comment_with_the_tasks_own_id_is_a_finding(env):
+    (env.vault / env.plan).write_text(
+        f"---\ntype: plan\nworkspace: dir:{env.repo}\n---\n# Game\n\n"
+        f"## Old worker\nid:: {OTHER}\ncode:: src/ship.py\naccept:: run: true\n")
+    (env.repo / "src" / "ship.py").write_text(f"X = 1\n\n# {OTHER} leaves this to the next one\n")
+    r = verify.run(env.plan, OTHER, journal_result=False)
+    assert r["ok"] is False
+    assert r["traces"]["reason"] == f"src/ship.py:3: {verify.TRACE_MESSAGE}"
+
+
+def test_a_new_file_with_a_trace_is_a_finding(env):
+    _write_plan(env, code="src/")
+    (env.repo / "src" / "new.py").write_text(f"# {_phrase('another', 'task', 'owns')} this\n")
+    r = env.verify()
+    assert r["ok"] is False
+    assert r["traces"]["reason"] == f"src/new.py:1: {verify.TRACE_MESSAGE}"
+
+
+def test_a_card_with_no_plan_traces_is_untouched(env):
+    _write_plan(env)
+    (env.repo / "src" / "ship.py").write_text("X = 2\n")
+    r = env.verify()
+    assert r["ok"] is True
+    assert "traces" not in r
+    assert "traces" not in verify.format_report(r) and "traces" not in r["summary"]
+
+
+def test_the_plans_own_words_without_an_id_are_not_a_finding(env):
+    _write_plan(env)
+    (env.repo / "src" / "ship.py").write_text(
+        "X = 1\n\n# the node, the task and the plan all name this file\n")
+    r = env.verify()
+    assert "traces" not in r and r["ok"] is True
+
+
+def test_a_markdown_file_citing_a_task_is_not_a_finding(env):
+    _write_plan(env, code="src/")
+    (env.repo / "src" / "notes.md").write_text(f"# Notes\n\nsee ({OTHER}) for how this works\n")
+    r = env.verify()
+    assert "traces" not in r and r["ok"] is True
+
+
+def test_a_traced_line_in_a_generated_path_is_not_a_finding(env):
+    # a rebuilt bundle (`generated:`) carries text the card never wrote and cannot fix in its Owns
+    _write_plan(env, code="src/", meta="generated: dist\n")
+    (env.repo / "dist" / "assets").mkdir(parents=True)
+    (env.repo / "dist" / "assets" / "index-abc.js").write_text(
+        f"// {_phrase('this', 'task', 'owns')} the bundle\n")
+    r = env.verify()
+    assert r["ok"] is True
+    assert "traces" not in r and "traces" not in verify.format_report(r)
+    assert r["scope"]["generated"] == ["dist/assets/index-abc.js"]   # skipped as generated, not traced
+
+
+def test_a_trace_beside_a_generated_one_still_fails(env):
+    _write_plan(env, code="src/", meta="generated: dist\n")
+    (env.repo / "dist" / "assets").mkdir(parents=True)
+    (env.repo / "dist" / "assets" / "index-abc.js").write_text(
+        f"// {_phrase('this', 'task', 'owns')} the bundle\n")
+    (env.repo / "src" / "ship.py").write_text(f"X = 1\n\n# see ({OTHER}) for how this works\n")
+    r = env.verify()
+    assert r["ok"] is False
+    tr = r["traces"]
+    assert tr["files"] == ["src/ship.py"] and tr["count"] == 1   # only the card's own file
+    assert tr["reason"] == f"src/ship.py:3: {verify.TRACE_MESSAGE}"
+    assert "dist/assets/index-abc.js" not in tr["reason"]
+
+
+def test_an_old_line_citing_a_task_is_not_a_finding(env):
+    _write_plan(env)
+    (env.repo / "src" / "ship.py").write_text(f"X = 1  # ({OTHER}) was here first\n")
+    commit(env.repo, "the id was already there")
+    (env.repo / "src" / "ship.py").write_text(f"X = 1  # ({OTHER}) was here first\nY = 2\n")
+    r = env.verify()
+    assert "traces" not in r and r["ok"] is True
+
+
+def test_ids_too_short_or_without_a_hyphen_are_ignored(env):
+    env.write_plan()                       # ship, comets and hits: none of them looks like a task id
+    (env.repo / "src" / "ship.py").write_text("X = 1\n\n# see (comets), (ship) and (hits)\n")
+    r = env.verify()
+    assert "traces" not in r and r["ok"] is True
+
+
+def test_trace_hit_reads_brackets_the_own_id_and_the_phrases():
+    hit = verify.trace_hit
+    assert hit("x = 1  # (old-worker)", "", {"old-worker"}) is True
+    assert hit("x = 1  # [old-worker]", "", {"old-worker"}) is True
+    assert hit("x = 1  # old-worker", "", {"old-worker"}) is False            # another task needs brackets
+    assert hit("x = 1  # old-worker", "old-worker", {"old-worker"}) is True   # the task's own id does not
+    assert hit("# " + _phrase("this", "node", "owns") + " x", "", set()) is True
+    assert hit("# the node, the task and the plan", "", set()) is False
+
+
+def test_trace_ids_skips_short_and_hyphenless_ids(env):
+    _write_plan(env)
+    plan = service.load_plan(service.VAULT, env.plan)
+    assert verify.trace_ids(plan, "ship") == {OTHER}
