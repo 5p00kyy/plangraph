@@ -230,9 +230,11 @@ def _own_limit() -> float:
         return DEFAULT_TIMEOUT
 
 
-def _run_gate(plan: str, node: str, workspace: str) -> dict:
-    """Run `plangraph verify --gate`; {"lane":..,"ok":..,"text":..,"hash":..,"report":..} or {"error": why}."""
-    cmd = _gate_cmd() + ["--gate", plan, node] + (["--workspace", workspace] if workspace else [])
+def _run_gate(plan: str, node: str, workspace: str, summary: str | None = None) -> dict:
+    """Run `plangraph verify --gate`; {"lane":..,"ok":..,"text":..,"hash":..,"report":..} or {"error": why}.
+    `summary` (the hand-off text) goes on stdin so verify can check the commit message the builder wrote."""
+    cmd = _gate_cmd() + ["--gate", plan, node] + (["--workspace", workspace] if workspace else []) \
+        + (["--summary-stdin"] if summary is not None else [])
     env = {k: v for k, v in os.environ.items() if not k.startswith(_SCRUB_PREFIXES)}
     home = os.path.expanduser((os.environ.get("PLANGRAPH_HOME") or "").strip())     # empty: plangraph is installed, not a checkout
     if home:
@@ -240,13 +242,14 @@ def _run_gate(plan: str, node: str, workspace: str) -> dict:
     limit = _timeout()
     env["PLANGRAPH_GATE_BUDGET"] = f"{limit:g}"    # verify's project CI check (plan `ci_check:`) must end inside this
     try:
-        p = subprocess.Popen(cmd, cwd=home if home and os.path.isdir(home) else None, env=env, stdin=subprocess.DEVNULL,
+        p = subprocess.Popen(cmd, cwd=home if home and os.path.isdir(home) else None, env=env,
+                             stdin=subprocess.PIPE if summary is not None else subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                              start_new_session=True)
     except OSError as e:
         return {"error": f"could not start {cmd[0]}: {e}"}
     try:
-        out, err = p.communicate(timeout=limit)
+        out, err = p.communicate(input=summary, timeout=limit)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(p.pid, signal.SIGKILL)
@@ -296,7 +299,8 @@ def _pre_tool_call(tool_name: str = "", args: dict | None = None, **_kw) -> dict
             f"failing output back and can fix it in this session.")
 
     workspace = card["workspace"] if card["kind"] in ("dir", "worktree") else ""
-    res = _run_gate(plan, node, workspace)
+    summary = args.get("summary") if isinstance(args.get("summary"), str) else ""
+    res = _run_gate(plan, node, workspace, summary)
     if "error" in res or "lane" not in res:
         return _block(
             f"GATE: could not run plangraph verify for {node} ({res.get('error', 'bad result')}). Nothing was "
@@ -306,8 +310,9 @@ def _pre_tool_call(tool_name: str = "", args: dict | None = None, **_kw) -> dict
         return None            # plangraph does not know this node as a lane card
     if not res.get("ok"):
         return _block(
-            f"GATE: plangraph verify is red for {node}. Fix this in your workspace, then call {tool_name} again "
-            f"(do not edit the plan or existing tests to get past it).\n\n{res.get('text', '')}")
+            f"GATE: plangraph verify is red for {node}. Fix this in your workspace (or your summary's COMMIT: and "
+            f"TESTING: blocks), then call {tool_name} again (do not edit the plan or existing tests to get past "
+            f"it).\n\n{res.get('text', '')}")
 
     metadata = args.get("metadata")
     if metadata is not None and not isinstance(metadata, dict):

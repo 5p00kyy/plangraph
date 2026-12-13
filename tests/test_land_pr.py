@@ -28,8 +28,9 @@ class FakeGitHub:
                             "head": _git(wt, "log", "-1", "--format=%s")})
         return {"pr": 7, "url": "https://github.com/o/r/pull/7", "branch": _git(wt, "rev-parse", "--abbrev-ref", "HEAD")}
 
-    def merge(self, repo, num):
+    def merge(self, repo, num, subject=None, body=None):
         self.merged.append(num)
+        self.squash = (subject, body)
         self.view.update(state="MERGED", merge_commit="abcdef1234567")
         return ""
 
@@ -64,9 +65,11 @@ def test_approved_work_opens_a_pull_request_and_is_not_done_yet(env, gh):
     wt = env.wt()
     r = env.tick()
     assert dids(r)[:3] == ["verified", "decided", "pr opened"], r
-    assert gh.opened[0]["base"] == "master" and gh.opened[0]["title"] == "Alpha"
-    assert gh.opened[0]["head"] == "Alpha"                       # the work was committed in the card worktree
-    assert gh.opened[0]["body"] == ""                            # the builder wrote no message: no body, no plan reference
+    subject = "Keep the counter in step with the file"         # the builder's own message (test_reconciler.HANDOFF)
+    assert gh.opened[0]["base"] == "master" and gh.opened[0]["title"] == subject
+    assert gh.opened[0]["head"] == subject                       # the work was committed in the card worktree
+    body = gh.opened[0]["body"]
+    assert body.startswith("The counter was read once") and body.endswith("checks the value after a second write.")
     assert _git(env.repo, "rev-parse", "master") == master       # nothing merged locally
     assert env.status() != "done" and wt.is_dir() and not env.kinds("factory.landed")
     assert env.kinds("factory.pr_opened")[-1]["pr"] == 7
