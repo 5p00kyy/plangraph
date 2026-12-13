@@ -10,6 +10,9 @@ ValueError naming the first bad row, so the owner can find it. carrier_profile()
 anywhere that reads role.carrier: today every carrier is a Hermes profile, and any other kind of
 agent raises instead of being guessed at -- plangraph builds nothing for other kinds yet.
 
+role_for() is the one reader of the settings store here: it looks a plan's `role::` up among the rows.
+It imports settings inside the function, so settings can keep importing this module at the top.
+
 A role also carries a `billing` override (auto | per_call | subscription | local, default auto). It is
 only a field here: plangraph.billing resolves it (a role whose billing is auto takes
 billing_for_profile of its carrier profile), and this module never reads a Hermes config.
@@ -18,7 +21,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 # The who:: words other than builder (model.WHOS): they name who does a task, not a role the owner adds.
@@ -145,6 +148,46 @@ def carrier_profile(role: Role) -> str:
     if not isinstance(profile, str) or not profile.strip():
         raise ValueError(f"role {role.name!r}: carrier has no profile")
     return profile
+
+
+def _builder_role(plan_meta: dict | None) -> Role:
+    """The builder: the builder row of Settings > Roles, wearing the plan's own `builder:` frontmatter.
+
+    A plan that sets `builder:` in its frontmatter builds its builder tasks on that profile, whatever the
+    settings rows say -- the precedence settings.role('builder', plan_meta) has today. Only the carrier
+    profile changes: the row's purpose, size, parallelism and billing stay as they are.
+    """
+    from . import settings      # imported here, not at the top: settings imports this module
+    role = settings.get_role(BUILDER)
+    if role is None:            # validate() refuses a list without the builder, so this guards a broken store only
+        role = Role(name=BUILDER, purpose=settings.BUILDER_PURPOSE,
+                    carrier={"kind": "hermes", "profile": settings.role(BUILDER)})
+    profile = str((plan_meta or {}).get(BUILDER) or "").strip()
+    if not profile:
+        return role
+    return replace(role, carrier={**role.carrier, "profile": profile})
+
+
+def role_for(plan_meta: dict, node) -> tuple[Role, str | None]:
+    """The role that builds this task, and a plain-words warning when the plan names a role nobody has.
+
+    `node.f('role')` is read stripped and lower-cased, so `role:: Designer ` finds the 'designer' row. An
+    empty role, the builder's own name, and a name no row carries all give the builder -- so a plan that
+    names a role the owner has since removed, or one that is not a build role at all (reviewer, planner),
+    is built by the builder rather than refused, and the warning names the role as it was resolved. A name
+    that is a row gives that row, unchanged.
+
+    The builder keeps the plan's own `builder:` frontmatter over its settings profile (see _builder_role);
+    a role the owner added has no such override.
+    """
+    from . import settings      # imported here, not at the top: settings imports this module
+    name = str(node.f("role") or "").strip().lower()
+    if not name or name == BUILDER:
+        return _builder_role(plan_meta), None
+    role = settings.get_role(name)
+    if role is not None:
+        return role, None
+    return _builder_role(plan_meta), f"unknown role '{name}', built by the builder"
 
 
 def to_dict(role: Role) -> dict:
