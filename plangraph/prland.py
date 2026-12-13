@@ -5,7 +5,9 @@ checks), the factory's landing becomes:
 
 1. commit the task's files in its card worktree (`service.commit_owned(land=False)`), as before;
 2. push the card branch to `origin` and open a pull request against the base branch (`open_pr`), journaled as
-   `factory.pr_opened`; the task is not done yet;
+   `factory.pr_opened`, and post the check summary and why the work may land as one comment on it (`comment`) -
+   a comment, not the pull request body, because a squash merge copies the body into the commit; the task is not
+   done yet;
 3. on later ticks, read the pull request (`status`): checks still running means wait; a red check, a conflict or a
    pull request closed by hand stops the task for the owner (`factory.land_failed`); a branch that fell behind the
    base is brought up to date once (`update_branch`); green and mergeable is squash-merged (`merge`);
@@ -79,6 +81,22 @@ def open_pr(repo: str, wt: str, base: str, title: str, body: str) -> dict:
     if not m:
         return {"error": f"gh did not return a pull request link: {url[:200]}"}
     return {"pr": int(m.group(1)), "url": url, "branch": b}
+
+
+def comment(repo: str, number: int, text: str) -> dict:
+    """Post `text` as one comment on pull request `number`: one `gh pr comment`. -> {url} (gh's link to the comment,
+    '' when it printed none) or {error}, the same shape and error handling `open_pr` has - and it never raises: a
+    comment that could not be posted is the caller's to journal, and the pull request is open either way."""
+    s = slug(repo)
+    if not s:
+        return {"error": "commenting on a pull request needs the repo to have a GitHub origin remote"}
+    try:
+        r = _gh("pr", "comment", str(number), "--repo", s, "--body", text)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+    if r.returncode != 0:
+        return {"error": f"commenting on pull request #{number} failed: {_tail(r)}"}
+    return {"url": (r.stdout or "").strip().splitlines()[-1] if (r.stdout or "").strip() else ""}
 
 
 def summarize(view: dict) -> dict:
