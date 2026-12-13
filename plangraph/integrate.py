@@ -21,7 +21,8 @@ module is the wave's integration command:
   beyond the red wave's node set until the owner re-runs this command clean; the red wave's own
   rework (and `force`) goes through (`dispatch.integration_hold`).
 
-The throwaway worktree is removed when the run finishes (kept with `keep=True`). Run as a
+The throwaway worktree is removed when the run finishes (kept with `keep=True`, and left in place - journaled as
+`factory.kept_copy` - while a process is still working inside it). Run as a
 command: `python -m plangraph.integrate <plan> [--wave N] [--node X]... [--base REF]`.
 """
 from __future__ import annotations
@@ -163,11 +164,34 @@ def _new_worktree(repo: str, base_sha: str, parent: Path) -> str:
     return wt
 
 
-def _drop_worktree(repo: str, wt: str, keep: bool) -> None:
+def _busy_in(wt: str, rel: str, where: str) -> list[int]:
+    """The pids still working inside `wt` (`factory.procs_in`, imported lazily: `factory` imports this module).
+
+    Non-empty means the throwaway worktree is not ours to delete: the run's own commands (the plan's `setup:`
+    line, the accept commands and the hidden checks) execute inside it, so a process still there - a check that
+    outlived its command, a shell someone left open - must not lose its working directory under it. The keep is
+    journaled as `factory.kept_copy`, the same line the factory writes for a card copy, `where` naming the site."""
+    from .factory import journal_kept_copy, procs_in
+    pids = procs_in(Path(wt))
+    if pids:
+        journal_kept_copy(rel, None, wt, pids, where)
+    return pids
+
+
+def _drop_worktree(repo: str, wt: str, keep: bool, rel: str = "", where: str = "integration") -> list[int]:
+    """Remove the throwaway worktree at `wt`, unless it is kept or a process is still working in it.
+
+    `keep` returns immediately, touching nothing (the caller wants the tree to look at). A process inside the
+    tree (`_busy_in`) skips the removal, journaled: the tree is short-lived, so nothing retries the removal -
+    the next run cuts its own. Returns the pids that kept the tree ([] when it was removed)."""
     if keep:
-        return
+        return []
+    pids = _busy_in(wt, rel, where)
+    if pids:
+        return pids
     _git(repo, "worktree", "remove", "--force", wt)
     shutil.rmtree(wt, ignore_errors=True)
+    return []
 
 
 def _merge_branch(repo: str, wt: str, branch: str) -> subprocess.CompletedProcess:
@@ -215,7 +239,7 @@ def _bisect(plan_rel: str, repo: str, base_sha: str, parent: Path,
                 _merge_branch(repo, t, br)
             fails = fails_in(t)
         finally:
-            _drop_worktree(repo, t, False)
+            _drop_worktree(repo, t, False, plan_rel)
         if fails:
             culprits.add(nid)
             detail.append({"node": nid, "command": cmd, "blamed": [nid],
@@ -232,7 +256,7 @@ def _bisect(plan_rel: str, repo: str, base_sha: str, parent: Path,
                 if fails_in(t):
                     blamed.append(y)
             finally:
-                _drop_worktree(repo, t, False)
+                _drop_worktree(repo, t, False, plan_rel)
         if blamed:
             culprits |= set(blamed)
             for y in blamed:
@@ -359,7 +383,7 @@ def run(plan_rel: str, wave: int | None = None, nodes: list[str] | None = None, 
     except Exception as e:  # noqa: BLE001 - a git/check failure is a report, not a crash
         return {"error": f"{type(e).__name__}: {e}", "plan": plan_rel, "wave": wave, "worktree": wt, "kept": keep}
     finally:
-        _drop_worktree(repo, wt, keep)
+        _drop_worktree(repo, wt, keep, plan_rel)
 
 
 def main(argv: list[str] | None = None) -> int:
