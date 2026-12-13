@@ -49,6 +49,10 @@ GET  /api/envelope?path=...             the safety envelope for one plan, in one
 GET /api/events?path=...               SSE: 'changed' when the plan's files change, a card moves, or the
                                         plan's code map starts/finishes a rebuild (events carry the map's
                                         rev and a rebuilding flag in `data.map`)
+GET  /api/roles                         the roles a task can be built by (Settings > Who does what), each with its
+                                        carrier profile and what that profile bills
+PUT  /api/roles  {roles: [...]}          replace that list (roles.validate; the builder cannot be removed): 200 with the
+                                        GET body, or 400 {error} and nothing written
 
 Writes answer only the app's own pages (see `WriteGuard`): every POST/PUT/PATCH/DELETE must come from the
 served origin (Origin, else Referer; the request's own Host or X-Forwarded-Host, so Tailscale Serve works),
@@ -1354,6 +1358,79 @@ async def settings_gate_install(req: Request):
     from . import agent_config
     _settings_gate(req)
     return await asyncio.to_thread(_run, agent_config.install_gate)
+
+
+# -------------------------------------------------------------------------------------------------- roles --
+# Settings > Who does what's roles table over HTTP: the roles a task can be built by (the `roles.list`
+# setting), one row each, with what the row's carrier profile costs. `profile` comes from
+# roles.carrier_profile -- the one reader of role.carrier. `billing` is the role's own override; the
+# billing_kind, may_bill and fallbacks beside it describe the Hermes profile the row's work runs on
+# (plangraph.billing), and are read-only here: fallbacks live in the profile's own config.yaml, never in
+# this API. PUT replaces the whole list through settings.save_roles, which validates it first, so a list
+# that does not pass (the builder dropped, a bad row) is a 400 and writes nothing.
+def role_row(role) -> dict:
+    """One role as the roles table shows it.
+
+    A carrier plangraph builds nothing for (any kind but 'hermes') leaves `profile` empty instead of
+    failing the whole list: roles.validate accepts such a row, and a screen that reads the roles must
+    answer rather than 500. The billing fields of such a row are then the unknown profile's:
+    'unknown', False and [].
+    """
+    from . import billing, roles
+    try:
+        profile = roles.carrier_profile(role)
+    except ValueError:
+        profile = ""
+    return {
+        "name": role.name,
+        "purpose": role.purpose,
+        "profile": profile,
+        "parallel": role.parallel,
+        "max_size": role.max_size,
+        "vision": role.vision,
+        "dollar_limit": role.dollar_limit,
+        "billing": role.billing,
+        "billing_kind": billing.billing_for_profile(profile),
+        "may_bill": billing.may_bill(profile),
+        "fallbacks": billing.fallbacks_for_profile(profile),
+    }
+
+
+def roles_body() -> dict:
+    """The GET body: every role row, in the order the settings file holds them (the builder first).
+
+    Read live on every call, the way settings.all_roles() reads: a role saved while the app runs shows up
+    on the next read, with no restart and no cache.
+    """
+    from . import settings
+    return {"roles": [role_row(r) for r in settings.all_roles()]}
+
+
+@app.get("/api/roles")
+def roles_get():
+    """The roles a task can be built by, each with its carrier profile and what that profile bills."""
+    return _run(roles_body)
+
+
+@app.put("/api/roles")
+async def roles_put(req: Request):
+    """Replace the role list with the body's rows ({roles: [...]}).
+
+    settings.save_roles validates the whole list before it writes anything, so a list that does not pass
+    (the builder dropped, a bad row) answers 400 {error: its plain sentence} and leaves the settings file
+    untouched. A good list is saved and answered with the GET body. `roles` must be there and must be a
+    list: settings.save reads None (or "" on a non-str setting) as 'back to the default', so a missing key
+    or a null/"" value is a 400 here and never reaches it -- otherwise it would silently wipe the list.
+    """
+    from . import settings
+    b = await req.json()
+    if not isinstance(b, dict) or not isinstance(b.get("roles"), list):
+        return JSONResponse({"error": "the body must be a JSON object with a roles list"}, status_code=400)
+    try:
+        settings.save_roles(b["roles"])
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    return _run(roles_body)
 
 
 @app.post("/api/chat/answer")
