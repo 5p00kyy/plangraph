@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, jsonHeaders } from '../api'
 import GettingStarted from './GettingStarted'
+import { RolesSettings } from './RolesSettings'
 import { copyText } from '../getting-started'
 import { defaultHosted, hostedBlocked, hostedChoices, pickable, recheckDelay, signInOnly, usable, type GatewayState, type Provider } from '../providers'
 
@@ -63,13 +64,16 @@ export function Settings({ onClose, toast, start, onMakePlan }: {
           <span className="grow" />
           {doc && <p className="st-path" title={`${doc.path}\nEdit this file by hand if you prefer; the app reads it on every change.`}>{doc.path.split(/(?<=\/)/).map((seg, i) => <span key={i}>{seg}<wbr /></span>)}</p>}
         </nav>
-        <div className="st-main">
+        <div className="st-main" style={{ minHeight: 0 }}>
           <div className="st-head"><span className="grow" /><button className="icon-btn" onClick={onClose} aria-label="Close">×</button></div>
           <div className="st-body">
             {err && <p className="hint warn">Couldn't load settings: {err}</p>}
             {tab === 'start' && <section className="st-sec"><GettingStarted embedded onScreen={(t) => setTab(t)} onMakePlan={() => { onClose(); onMakePlan?.() }} /></section>}
             {tab === 'agent' && <AgentPage toast={toast} openAdd={openAdd} onAdded={openAdd ? () => setTab('start') : undefined} />}
-            {tab !== 'agent' && tab !== 'start' && doc && <SectionForm key={tab} doc={doc} section={tab === 'roles' ? 'roles' : tab} toast={toast} onSaved={load} />}
+            {tab !== 'agent' && tab !== 'start' && doc && <>
+              <SectionForm key={tab} doc={doc} section={tab === 'roles' ? 'roles' : tab} toast={toast} onSaved={load} />
+              {tab === 'roles' && <RolesSettings toast={toast} />}
+            </>}
           </div>
         </div>
       </div>
