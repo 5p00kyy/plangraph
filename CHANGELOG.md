@@ -20,6 +20,7 @@ All notable changes to plangraph are recorded here. The format follows
 - **Landing by pull request runs less locally.** Under `land: pr` the factory runs the task's own checks and the tests that touch the changed files; the pull request's checks run the whole suite.
 - **A paused factory still reviews and lands finished work.** Pausing stops new work from being sent, nothing else.
 - **A release cannot be tagged unless it is ready**: `scripts/release.sh --tag` refuses when it is not.
+- **A release must have run on the maintainer's machine first.** `scripts/release.sh --tag` refuses a commit that has not run there for two hours, or that was rolled back (docs/RELEASING.md).
 
 ### Fixed
 - The stall check counts a builder's activity, not only its file writes, so a builder that is reading or running tests is no longer reported as stuck.
