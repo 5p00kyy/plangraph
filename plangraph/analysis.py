@@ -50,7 +50,7 @@ _OWNER_ACTS = [
     re.compile(r"\bdone by you\b|\byou on (?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b", re.I),
     re.compile(r"(?:^|[.!?]\s+)(?:Call|Contact|Ring|Phone)\s+(?:[A-Z0-9])"),
 ]
-_TYPED_ACCEPT_RE = re.compile(r"\s*(?:run|test|file|screen|you)\s*:", re.I)
+_TYPED_ACCEPT_RE = re.compile(r"\s*(?:run|test|file|screen|look|you)\s*:", re.I)
 
 
 def owner_acts_in_text(n) -> str:
@@ -110,6 +110,44 @@ def _accept_file_refs(lines: list[str], kinds: tuple[str, ...] = ("run", "test",
     return refs
 
 
+# ---- files a task's description names that its code:: does not own ---------------
+# A description often names a file only to be read (a spec, a fixture, the module next
+# door). But it is also how a task's shape goes stale: the file was taken out of `code::`
+# and the prose still says the task changes it. Flag it as a question at plan-write time
+# (`desc-file-unowned`, warn) so the owner can add the file to `code::` or drop the
+# mention. It never stops a task from being sent: dispatch sends it either way.
+_DESC_SPLIT_RE = re.compile(r"[\s,;:()\[\]{}<>\"'`|]+")
+_DESC_TRIM = ".,;:!?*"
+
+
+def _desc_file_refs(desc: str, repo: str, cache: dict[tuple[str, str], bool] | None = None) -> list[str]:
+    """Repo files a task's description names, first mention first.
+
+    A token counts when it looks like a repo file (plain characters, a known extension; see
+    `_looks_like_repo_file`) and exists as a file under ``repo``. Globs, absolute paths,
+    commands and bare words never match, and a token that is not a file on disk is not a
+    reference at all — a task may name the file it is going to create. ``cache`` maps a
+    ``(repo, repo-relative token)`` pair to its isfile answer, so one plan's check stats each
+    token once *per repo*: leaves in different ``repo::`` lanes must not share an answer.
+    """
+    if not desc or not repo:
+        return []
+    cache = {} if cache is None else cache
+    out: list[str] = []
+    for raw in _DESC_SPLIT_RE.split(desc):
+        tok = raw.strip(_DESC_TRIM)
+        if tok.startswith("./"):
+            tok = tok[2:]
+        if not tok or tok in out or not _looks_like_repo_file(tok):
+            continue
+        key = (repo, tok)
+        if key not in cache:
+            cache[key] = os.path.isfile(os.path.join(repo, tok))
+        if cache[key]:
+            out.append(tok)
+    return out
+
+
 def _is_finished(plan: Plan, nid: str) -> bool:
     """Finished exactly as analyse() computes it: own explicit status wins, else the nearest
     ancestor's explicit status (none anywhere = open)."""
@@ -157,7 +195,7 @@ SIZE_ORDER = ("XS", "S", "M", "L", "XL")
 DEFAULT_MAX_SIZE = "M"
 DEFAULT_MAX_FILES = 3
 TOO_BIG = "Too big for one builder sitting: split it first"
-_MACHINE_KINDS = ("run", "test", "file", "screen")
+_MACHINE_KINDS = ("run", "test", "file", "screen", "look")
 
 
 def _limit(plan: Plan, node, key: str) -> str:
@@ -169,7 +207,7 @@ def send_refusals(plan: Plan, nid: str) -> list[dict]:
     """Why a builder cannot finish this leaf in one sitting, as [{code, msg}] (empty: fine to send).
 
     Size above `max_size` (default M), more owned `code::` files than `max_files` (default 3), or no accept line
-    a machine can check (`run:`, `test:`, `file:`, `screen:`; `you:` and prose only count for the owner).
+    a machine can check (`run:`, `test:`, `file:`, `screen:`, `look:`; `you:` and prose only count for the owner).
     Limits come from the node's `max_size::`/`max_files::` or the plan frontmatter; a value that does not parse
     falls back to the default. Decisions, gates, milestones and research are not builder work: never refused."""
     n = plan.nodes.get(nid)
@@ -186,8 +224,8 @@ def send_refusals(plan: Plan, nid: str) -> list[dict]:
     if owned > max_files:
         out.append({"code": "too-many-files", "msg": f"{TOO_BIG} (owns {owned} files; the limit is {max_files})"})
     if not any(c.kind in _MACHINE_KINDS for c in parse_accept(n.fl("accept"))):
-        out.append({"code": "no-machine-check", "msg": "No accept line a machine can check: add a run:, test:, file: "
-                    "or screen: line (you: and plain prose lines are only notes for a person)"})
+        out.append({"code": "no-machine-check", "msg": "No accept line a machine can check: add a run:, test:, file:, "
+                    "screen: or look: line (you: and plain prose lines are only notes for a person)"})
     return out
 
 
@@ -203,7 +241,7 @@ def owner_held(owner: str | None) -> str | None:
         return None
     return "me" if o.lower() == "me" else "you"
 # accept:: lines a machine already runs (verify.py kinds) or an owner checks (you:).
-TYPED_ACCEPT_RE = re.compile(r"^(run|test|file|screen|you):[ \t]+\S", re.IGNORECASE)
+TYPED_ACCEPT_RE = re.compile(r"^(run|test|file|screen|look|you):[ \t]+\S", re.IGNORECASE)
 _SCREEN_RE_LINE = re.compile(r"^screen:[ \t]+\S", re.IGNORECASE)
 _SCREEN_OR_YOU_RE = re.compile(r"^(screen|you):[ \t]+\S", re.IGNORECASE)
 # Files whose output is only ever known by looking at the page.
@@ -1420,6 +1458,9 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
         # A broken code map says so: the graph is unavailable, so soft clashes were not computed
         checks.append({"code": "graph-error", "severity": "info", "node": None,
                        "msg": f"The code map could not be read ({graph_error}), so clashes between tasks were not checked."})
+    # (repo, repo-relative token) -> isfile, shared by the leaves below: a `repo::` lane stats
+    # its own files, so two lanes never answer for each other
+    desc_files: dict[tuple[str, str], bool] = {}
     for l in open_leaves:
         n = nodes[l]
         if n.kind in ("task", "research") and not n.fl("accept"):
@@ -1479,6 +1520,20 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
             checks.append({"code": "too-big", "severity": "warn", "node": l,
                            "msg": f"This task touches {len(n.fl('code'))} files. A builder handles 3 at most in one go: "
                                   "split it into smaller tasks."})
+        # A description naming a repo file this task's code:: does not cover is usually a stale
+        # task shape (the file left code:: and the prose did not) — but a description may name a
+        # file only to read it, so this is a question, never a stop: warn, and dispatch sends the
+        # task either way. Repo-backed plans only, like accept-foreign-file above.
+        if plan.meta.get("repo") and n.kind not in NON_BUILDABLE:
+            repo_here = effective_repo(plan, l)
+            own = [a.rstrip("/") for a in _anchors(plan, l)]
+            unowned = [f for f in _desc_file_refs(n.desc, repo_here, desc_files)
+                       if not any(_covers(a, f) for a in own)]
+            if unowned:
+                shown = ", ".join(unowned[:3]) + (f" (+{len(unowned) - 3} more)" if len(unowned) > 3 else "")
+                checks.append({"code": "desc-file-unowned", "severity": "warn", "node": l,
+                               "msg": f"does this task change {shown}? it is not in code:: — "
+                                      "add it to code:: or drop it from the description."})
         if n.kind in ("task", "research") and n.effective_who(bool(plan.meta.get("repo"))) in ("agent", "researcher") \
                 and owner_acts_in_text(n):
             checks.append({"code": "who-text-mismatch", "severity": "warn", "node": l,
