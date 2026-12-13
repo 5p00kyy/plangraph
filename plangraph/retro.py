@@ -12,7 +12,10 @@ clashes compared against which nodes were actually running at the same time.
 they ran, review calls, rate-limit waits, send-backs and auto-retries, and the plan
 totals. The per-role block totals the journal's `run.finished` events over every run
 (builds, reviews, reworks, retries): tokens in/out, cache reads, tool calls, cost and
-worker wall time (rate-limit waits excluded). Read-only: it changes nothing.
+worker wall time (rate-limit waits excluded). Its `by_role` block regroups the build
+cards by the `task_role` their dispatch froze (see `ledger_by_role`): rounds, worker
+time, tokens, the cost of the runs whose own session was billed per call, and the share
+of that time that ran on local billing. Read-only: it changes nothing.
 """
 from __future__ import annotations
 
@@ -392,7 +395,122 @@ def collect_ledger(v: dict, entries: list[dict]) -> dict:
     costs = {role: round(v, 4) for role, v in sorted(cost_by_role.items())}
     totals["cost_usd"] = round(sum(costs.values()), 4)
     return {"plan": v["path"], "title": v["title"], "tasks": tasks, "totals": totals,
-            "roles": role_totals, "costs": costs}
+            "roles": role_totals, "costs": costs, "by_role": ledger_by_role(v, entries)}
+
+
+def _build_cards(entries: list[dict]) -> tuple[dict[str, str], dict[str, str]]:
+    """(card -> task_role, card -> board) for the build cards the journal dispatched.
+
+    `task_role` is the role frozen on the card's `card.dispatched` entry (journal.card_dispatched) -- the
+    ledger groups by it, because that entry's own `role` key keeps meaning the run kind. An entry written
+    before roles existed carries none, and its card counts as builder work (roles.BUILDER); a review card
+    (run kind 'review') is not build work and is left out. The board is whatever entry for the card names
+    one, so each run's session can be found (see `_run_session_kind`).
+    """
+    from . import roles
+    task_of: dict[str, str] = {}
+    boards: dict[str, str] = {}
+    for e in entries:
+        card = str(e.get("card") or "")
+        if not card:
+            continue
+        if e.get("board"):
+            boards.setdefault(card, str(e["board"]))
+        if journal.kind_of(e) == "card.dispatched" and e.get("role") != "review":
+            task_of[card] = str(e.get("task_role") or "").strip() or roles.BUILDER
+    return task_of, boards
+
+
+def _run_session_kind(runs: list[dict], profile: str, ended: float) -> str:
+    """The billing kind of the session behind ONE run, or 'unknown' when it cannot be read.
+
+    The run's board row (matched on its end time) names its session in `task_runs.metadata`
+    (`worker_session_id`, the field journal._run_usage reads), and that session's own row decides the
+    kind -- so a subscription profile's OpenRouter fallback run counts as the per_call work it really
+    was. A ledger must never fail on billing: a missing board, row or session is 'unknown'.
+    """
+    from . import billing
+    sid = ""
+    for r in runs:
+        try:
+            if float(r.get("ended_at") or 0) != ended:
+                continue
+        except (TypeError, ValueError):
+            continue
+        meta = r.get("metadata")
+        sid = str((meta or {}).get("worker_session_id") or "")
+        break
+    return billing.session_kind_for(profile, sid) if sid else billing.UNKNOWN
+
+
+def ledger_by_role(v: dict, entries: list[dict]) -> dict:
+    """Per-task-role ledger: rounds, worker time, tokens and (where billed) cost, plus the local share.
+
+    Build cards are grouped by the `task_role` their dispatch froze, so work sent before roles existed is
+    one 'builder' row. A role's `cost_usd` is the `cost_usd` of its runs whose OWN session was billed per
+    call (`billing.session_kind`), so a subscription role's fallback run is counted as what it really
+    was; it is None -- never 0, which would read as free work -- for a role with no per_call run.
+    `fallback_runs` counts the role's runs that fell back to a paid provider (a per_call session on a
+    profile that is not itself per_call), `tokens` is the run's tokens in plus out, and `local_share` is
+    the share of the grouped worker time (rate-limit waits excluded, the same split the per-role block
+    makes) that ran on local billing, 0.0 when no time was measured.
+    """
+    from . import billing
+    from . import overlays as ov
+    cards, boards = _build_cards(entries)
+    roles: dict[str, dict] = {name: {"name": name, "rounds": 0, "worker_seconds": 0.0, "tokens": 0,
+                                     "cost_usd": None, "fallback_runs": 0}
+                              for name in set(cards.values())}
+    for name in cards.values():
+        roles[name]["rounds"] += 1
+    card_runs: dict[str, list[dict]] = {}
+    profile_kind: dict[str, str] = {}
+    paid: set[str] = set()
+    local_s = total_s = 0.0
+    for e in entries:
+        if journal.kind_of(e) != "run.finished":
+            continue
+        card = str(e.get("card") or "")
+        name = cards.get(card)
+        if name is None:
+            continue                       # a review run, or one no build dispatch claims
+        profile = str(e.get("role") or "")
+        if card not in card_runs:
+            board = boards.get(card) or str(e.get("board") or "")
+            card_runs[card] = ov.card_runs(board, card) if board else []
+        kind = _run_session_kind(card_runs[card], profile, float(e.get("ended_at") or 0))
+        row = roles[name]
+        try:
+            s_, e_ = float(e["started_at"]), float(e["ended_at"])
+        except (KeyError, TypeError, ValueError):
+            pass                             # no times journaled: no worker time to add
+        else:
+            if e_ >= s_ and str(e.get("outcome") or "") != "rate_limited":
+                seconds = e_ - s_            # a rate-limited attempt is wait, not worker time
+                row["worker_seconds"] += seconds
+                total_s += seconds
+                if kind == billing.LOCAL:
+                    local_s += seconds
+        for f in ("tokens_in", "tokens_out"):
+            val = e.get(f)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                row["tokens"] += int(val)
+        if kind == billing.PER_CALL:
+            val = e.get("cost_usd")
+            row["cost_usd"] = (row["cost_usd"] or 0.0) + (
+                float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else 0.0)
+            paid.add(name)
+            if profile not in profile_kind:
+                profile_kind[profile] = billing.billing_for_profile(profile)
+            if profile_kind[profile] != billing.PER_CALL:
+                row["fallback_runs"] += 1   # a paid session on a profile that is not per_call: a fallback
+    out = []
+    for name in sorted(roles):
+        row = roles[name]
+        row["worker_seconds"] = round(row["worker_seconds"], 1)
+        row["cost_usd"] = round(row["cost_usd"], 4) if name in paid else None
+        out.append(row)
+    return {"roles": out, "local_share": round(local_s / total_s, 4) if total_s else 0.0}
 
 
 def render_ledger(d: dict) -> str:
@@ -434,4 +552,17 @@ def render_ledger(d: dict) -> str:
         out.append(f"TOTAL: {t['tokens_in']:,} tokens in / {t['tokens_out']:,} out, "
                    f"cache reads {t['cache_reads']:,}, worker wall {_dur(t['worker_wall_s'])}, "
                    f"cost ${t.get('cost_usd', 0.0):.4f}")
+    by_role = d.get("by_role") or {}
+    if by_role.get("roles"):
+        out.append("")
+        out.append("By task role (build cards, grouped by the role each was sent on):")
+        for r in by_role["roles"]:
+            cost = (f"cost ${r['cost_usd']:.4f}" if r["cost_usd"] is not None
+                    else "no per-call cost")
+            line = (f"- {r['name']}: {r['rounds']} round{'' if r['rounds'] == 1 else 's'}, "
+                    f"{_dur(r['worker_seconds'])} worker, {r['tokens']:,} tokens, {cost}")
+            if r["fallback_runs"]:
+                line += f", {r['fallback_runs']} fallback run{'' if r['fallback_runs'] == 1 else 's'}"
+            out.append(line)
+        out.append(f"Local share of worker time: {float(by_role.get('local_share') or 0.0) * 100:.1f}%")
     return "\n".join(out)
