@@ -80,6 +80,7 @@ def test_waits_while_the_service_runs_a_check(env, monkeypatch):
     child = subprocess.Popen(["sleep", "30"])          # the "service" is this test process; sleep is its child
     try:
         monkeypatch.setenv("FAKE_PID", str(os.getpid()))
+        monkeypatch.setenv("PLANGRAPH_GAP_WAIT", "2")
         r = env["run"]()
     finally:
         child.kill()
@@ -98,3 +99,17 @@ def test_a_build_that_fails_its_check_is_rolled_back(env, monkeypatch):
     assert r.returncode == 1
     assert (env["tmp"] / "installed").read_text().strip() == good
     assert _log(env)[-1]["result"] == "rolled_back"
+
+
+def test_a_short_lived_helper_does_not_count_as_busy(env, monkeypatch):
+    import threading
+    child = subprocess.Popen(["sleep", "3"])               # gone well inside the wait
+    threading.Thread(target=child.wait, daemon=True).start()   # reap it, or it lingers as a zombie child
+    try:
+        monkeypatch.setenv("FAKE_PID", str(os.getpid()))
+        monkeypatch.setenv("PLANGRAPH_GAP_WAIT", "20")
+        r = env["run"]()
+    finally:
+        child.wait()
+    assert r.returncode == 0, r.stderr
+    assert _log(env)[-1]["result"] == "installed"
