@@ -76,16 +76,34 @@ def test_a_second_run_on_the_same_commit_changes_nothing(env):
     assert (env["tmp"] / "restarts").read_text().count("restarted") == 1
 
 
+def _service(script):
+    """A stand-in service: a shell whose children are what run_main.sh looks at."""
+    return subprocess.Popen(["bash", "-c", script])
+
+
 def test_waits_while_the_service_runs_a_check(env, monkeypatch):
-    child = subprocess.Popen(["sleep", "30"])          # the "service" is this test process; sleep is its child
+    svc = _service("sleep 30; true")                       # a child that stays: a landing check
     try:
-        monkeypatch.setenv("FAKE_PID", str(os.getpid()))
+        monkeypatch.setenv("FAKE_PID", str(svc.pid))
+        monkeypatch.setenv("PLANGRAPH_GAP_WAIT", "2")
         r = env["run"]()
     finally:
-        child.kill()
+        subprocess.run(["pkill", "-P", str(svc.pid)]); svc.kill(); svc.wait()
     assert r.returncode == 0 and "busy" in r.stdout
     assert not (env["tmp"] / "installed").exists()
     assert _log(env)[-1]["result"] == "busy"
+
+
+def test_a_short_lived_helper_does_not_count_as_busy(env, monkeypatch):
+    svc = _service("sleep 3; exec sleep 30")               # one brief child, then none
+    try:
+        monkeypatch.setenv("FAKE_PID", str(svc.pid))
+        monkeypatch.setenv("PLANGRAPH_GAP_WAIT", "20")
+        r = env["run"]()
+    finally:
+        svc.kill(); svc.wait()
+    assert r.returncode == 0, r.stderr
+    assert _log(env)[-1]["result"] == "installed"
 
 
 def test_a_build_that_fails_its_check_is_rolled_back(env, monkeypatch):

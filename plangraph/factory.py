@@ -35,8 +35,10 @@ to read the lead, so the note goes straight to a builder.
                                                           tick lock), and `autopilot()["idle"]` reports first reason
                                                           plus that count
 Pause ("Stop the line") lives in <journal dir>/autopilot.json: `paused` is false, true / "sending" (Stop sending: no new
-cards, running work finishes) or "now" (Stop now, lane plans: open cards parked with `schedule`, their recorded workers
-terminated once the spawn fingerprint matches, never `block`; resume unblocks what it parked, listed under `parked`).
+cards, running work finishes; a lane plan's finished cards are still reviewed and landed through
+`_tick_lane(finished_only=True)`) or "now" (Stop now, lane plans: open cards parked with `schedule`, their recorded
+workers terminated once the spawn fingerprint matches, never `block`; resume unblocks what it parked, listed under
+`parked`).
   factory.paused {level}    factory.resumed {unblocked, failed}    factory.stopped_now {cards, failed, left}
 
 Lane flow (`flow: lane`, see `_tick_lane`) is the reconciler: one pass per tick over a plan whose tasks each have ONE
@@ -70,11 +72,15 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           the hand-off event id, verdict approve | changes, light = answered by a profile
                                                           other than the plan's main reviewer; once per event, both kinds
 
-Stall check (`_stall_check`, both flows): a running builder that changes nothing in its card worktree for
-`stall_minutes()` is parked and the task re-sent; `PLANGRAPH_STALL_MINUTES` or Settings `limits.stall_minutes` sets it (default 30). Its events:
+Stall check (`_stall_check`, both flows): a running builder that shows no progress for `stall_minutes()` is parked
+and the task re-sent; `PLANGRAPH_STALL_MINUTES` or Settings `limits.stall_minutes` sets it (default 30). Progress is
+the newer of a worktree change and the card's newest Kanban event that is not a `heartbeat` (a comment, a hand-off,
+a run starting): heartbeats prove a live process, not progress, so they never reset the clock on their own. A card
+in `review` status, or one assigned to the plan's `reviewer` or `reviewer_light`, is never judged - a review run
+writes no files. Its events:
   card.progress       {state}                             the card worktree state (`_tree_fingerprint` id) when it last changed;
                                                           the stall clock measures "unchanged since" from the newest one
-  card.stalled        {minutes, state, blocked}           a running builder changed nothing for the limit: parked with `schedule`
+  card.stalled        {minutes, state, blocked}           a running builder showed no progress for the limit: parked with `schedule`
                                                           and re-sent (blocked false), or - after STALL_LIMIT stalls - `block`ed
                                                           for the owner (blocked true)
 """
@@ -1041,8 +1047,10 @@ def _kanban(board: str, *args: str) -> tuple[bool, str]:
 
 # --------------------------------------------------------------- stall check --
 # A builder can loop: re-reading the same files and changing nothing for hours while its Kanban heartbeat stays
-# healthy, so nothing else in the factory notices. The worktree's exact state (`_tree_fingerprint`) is the honest progress signal: a card that wrote
-# anything has a new id, so a card whose id has not moved is making no progress however busy it looks.
+# healthy, so nothing else in the factory notices. The worktree's exact state (`_tree_fingerprint`) is the honest
+# progress signal: a card that wrote anything has a new id. But a file write is not the only progress: a worker that
+# commented, handed off or started a run is doing something, so the clock also resets on the card's newest Kanban
+# event that is not a `heartbeat` - and a reviewer, whose run writes no files, is never judged at all.
 STALL_MINUTES = 30   # default minutes of no worktree change after which a running builder is parked and re-sent
 STALL_LIMIT = 2      # a node that has stalled this many times is blocked for the owner instead of re-sent
 
@@ -1064,20 +1072,52 @@ def stall_minutes() -> float:
         return float(STALL_MINUTES)
 
 
+def _card_activity(board: str, card: str) -> float | None:
+    """The newest Kanban event time for `card` whose kind is not `heartbeat`, epoch seconds, or None.
+
+    A file write is not the only progress: a comment, a hand-off, a run starting - any of these says a worker is
+    doing something, so the stall clock resets on them. `heartbeat` is excluded on purpose: heartbeats prove a
+    live process, not progress, so a builder that only heartbeats for the limit with an unchanged worktree is
+    still parked. None when the board has no database here, the card has no such events, or the read fails: the
+    clock then falls back to the worktree alone, as before.
+    """
+    db = ov._board_db(board)
+    if db is None:
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        try:
+            row = con.execute("select max(created_at) from task_events where task_id=? and kind!='heartbeat'",
+                              (card,)).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    try:
+        return float(row[0]) if row and row[0] is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _stall_check(rel: str, plan) -> list[dict]:
-    """Park a running builder whose card worktree has changed nothing for `stall_minutes()`.
+    """Park a running builder that has shown no progress for `stall_minutes()`.
 
     The card worktree's exact state (`_tree_fingerprint`) is journaled as `card.progress` the moment it differs
     from the last state on record, so "unchanged since" survives a factory restart - the journal is the only state
     that crosses processes, and a card's healthy Kanban heartbeat says nothing about whether it is making progress.
-    A running card whose state has stood still past the limit is commented, stopped with `schedule` (the verb the
+    A file write is not the only progress, though: the clock also resets on the card's newest Kanban event that is
+    not a `heartbeat` (`_card_activity`) - a comment, a hand-off, a run starting - because a worker that is doing
+    something is making progress even when no file changed, while heartbeats alone never reset it. A card in
+    `review` status, or one assigned to the plan's reviewer or light reviewer, is never judged: a review run
+    writes no files, so the worktree alone would park a reviewer mid-run.
+    A running card whose progress has stood still past the limit is commented, stopped with `schedule` (the verb the
     pause path uses on a running card; `block` would orphan the worker), its `card::` is cleared through ops and
     `card.stalled` is journaled - the next tick's normal dispatch re-sends the task with a fresh card, which is
     what breaks the loop. Once a node has stalled `STALL_LIMIT` times it is `block`ed for the owner instead, so a
     task that keeps stalling stops burning workers and asks for a person (the round cap's move). Only cards that
-    have a worktree with a real state id are judged; a card that wrote anything resets its clock. The clock starts
-    the first time a state is seen (at or after the card's own start), so a just-dispatched card can never be
-    judged, and a card that keeps writing keeps resetting it.
+    have a worktree with a real state id are judged. The clock starts the first time a state is seen (at or after
+    the card's own start), so a just-dispatched card can never be judged, and a card that keeps working keeps
+    resetting it.
     """
     limit = stall_minutes()
     if limit <= 0:
@@ -1085,6 +1125,9 @@ def _stall_check(rel: str, plan) -> list[dict]:
     board = (plan.meta.get("board") or "").strip()
     if not board:
         return []
+    # the profiles that judge nothing: a review-phase run writes no files, so the worktree alone would park it
+    reviewers = {x for x in ((plan.meta.get("reviewer") or "").strip(),
+                             (plan.meta.get("reviewer_light") or "").strip()) if x}
     nodes = [n for n in plan.nodes.values() if not n.children and n.id != plan.root and n.kind not in HUMAN_KINDS
              and n.f("card") and n.f("worktree").strip() and n.status not in ("done", "dropped")]
     if not nodes:
@@ -1098,6 +1141,8 @@ def _stall_check(rel: str, plan) -> list[dict]:
         k = kan.get(card)
         if not isinstance(k, dict) or k.get("status") != "running":
             continue
+        if (k.get("assignee") or "").strip() in reviewers:
+            continue                                        # the reviewer's run: it writes no files by design
         fp = _tree_fingerprint(n.f("worktree").strip())["id"]
         if not fp:
             continue                                       # no worktree, or not a git tree: nothing to watch
@@ -1107,6 +1152,9 @@ def _stall_check(rel: str, plan) -> list[dict]:
         else:                                              # the state moved (or we first look): start the clock now
             since = now
             journal.emit("card.progress", rel, "factory", n.id, card=card, state=fp, ts=since)
+        act = _card_activity(board, card)                  # fresh worker activity is progress too - comments,
+        if act is not None and act > since:                # hand-offs, run starts; heartbeats alone are not
+            since = act
         minutes = max(0.0, (now - since) / 60.0)
         if minutes < limit:
             continue
@@ -1151,7 +1199,7 @@ def _stall_block(rel: str, n, card: str, board: str, minutes: float, state: str,
             "blocked": ok, **({} if ok else {"errors": [err]})}
 
 
-def _tick_lane(rel: str, plan, mode: str) -> dict:
+def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
     """The reconciler's pass for a `flow: lane` plan. Idempotent: every step journals what it did and checks
     that journal (and the card's own events) before doing it again.
 
@@ -1168,7 +1216,10 @@ def _tick_lane(rel: str, plan, mode: str) -> dict:
     ready tasks are sent. Autonomy `off` keeps to the housekeeping (reassign,
     raise, round cap); `shadow` also verifies and decides but never lands or sends.
     The reviewer a card was handed to is frozen in the journal at dispatch (see `Index.lane_reviewer`): editing
-    `reviewer:` or `reviewer_light:` mid-flight does not re-route cards already in flight."""
+    `reviewer:` or `reviewer_light:` mid-flight does not re-route cards already in flight.
+    ``finished_only=True`` - the Stop sending pause - processes only the ``done`` cards through their finishing
+    step (the same ``_lane_done``) and sends nothing: the reassign, the stop raises, the round cap, the pre-switch
+    listing, the harvest and the send all wait for the resume."""
     from . import policy
     board = (plan.meta.get("board") or "").strip()
     reviewer = (plan.meta.get("reviewer") or "").strip()
@@ -1193,6 +1244,8 @@ def _tick_lane(rel: str, plan, mode: str) -> dict:
         if not isinstance(k, dict) or k.get("missing"):
             continue
         st, evs = k.get("status"), events.get(card, [])
+        if finished_only and st != "done":
+            continue                        # Stop sending: only finished lanes move; open cards wait
         # the reviewer this card was handed to at dispatch (its card.dispatched), else the plan's
         want = ix.lane_reviewer.get(card) or reviewer
         _lane_answered_changes(rel, n, card, evs, ix, board, reviewer)   # journal which reviewer asked for changes (once per event)
@@ -1204,10 +1257,11 @@ def _tick_lane(rel: str, plan, mode: str) -> dict:
             actions += _lane_round_cap(rel, n, card, board, evs, ix, cap)
         elif st == "done":
             actions += _lane_done(rel, plan, n, k, evs, ix, mode, board, reviewer)
-    actions += _lane_pre_switch(rel, pre_nodes, ix)
-    actions += _lane_harvest(rel, plan)
-    if mode == "auto":
-        actions += _lane_send(rel)
+    if not finished_only:
+        actions += _lane_pre_switch(rel, pre_nodes, ix)
+        actions += _lane_harvest(rel, plan)
+        if mode == "auto":
+            actions += _lane_send(rel)
     return {"mode": mode, "paused": False, "actions": actions}
 
 
@@ -1612,7 +1666,9 @@ def _lane_send(rel: str) -> list[dict]:
 
 
 # ------------------------------------------------------------------ pause --
-# Stop sending: `_tick` returns before the reconciler runs, so no card is created and running work finishes.
+# Stop sending: a lane plan's tick runs the reconciler's finished-lane step only (`_tick_lane(finished_only=True)`:
+# a `done` card is reviewed, decided and landed), so no card is created and running work finishes; an old-flow plan's
+# `_tick` returns before the reconciler runs.
 # Stop now (lane plans): every open card is parked with `schedule` (never `block`: a second block of the same kind
 # routes to triage), THEN its recorded workers are terminated, in this order:
 #   1. the submitter (tasks/task_runs.worker_pid, spawn fingerprint in worker_started_at): TERM, 5 s, KILL;
@@ -2078,6 +2134,13 @@ def _tick(path: str) -> dict:
     if st["paused"]:
         if st.get("pause") == "now":
             return _tick_stop_now(rel, plan, mode)
+        if flow_of(plan.meta) == "lane":
+            # Stop sending still finishes finished work: a `done` card goes through the reconciler's
+            # finishing step (_lane_done - the review answer recorded, the landing checks, the policy
+            # decision, the merge). Nothing new is sent: the send step, the harvest and the housekeeping
+            # on open cards all wait for the resume.
+            out = _tick_lane(rel, plan, mode, finished_only=True)
+            return {"mode": mode, "paused": True, "actions": out["actions"]}
         return {"mode": mode, "paused": True, "actions": []}
     if flow_of(plan.meta) == "lane":   # opt-in per plan; the old flow below is untouched
         out = _tick_lane(rel, plan, mode)
