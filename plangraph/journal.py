@@ -17,6 +17,8 @@ Kinds written today:
                     card's full run history, with role, tokens_in/out, cache_reads, tool_calls,
                     cost_usd and model — usage copied from the run's session row)
 - `verify.result`, `review.verdict`, `wave.integrated`  typed helpers; callers come later
+- `look.scored`     a `look:` check was scored by a vision role: score, the numbered
+                    defects, the pass mark, the images and the contact sheet sent
 - `decision.made`   policy.decide outcome (tier, action, mode, would, reasons)
 - `risk.scored`     risk.score result for a node (journal-friendly dict)
 - `owner.action`    the owner accepted / asked for changes / rejected (service.accept)
@@ -278,6 +280,18 @@ def verify_result(plan: str, node: str, ok: bool, *, criteria: Iterable[dict] = 
     return emit("verify.result", plan, actor, node, ok=bool(ok), criteria=list(criteria),
                 scope_violations=list(scope_violations), tamper=bool(tamper), regression=bool(regression),
                 holdout_ok=holdout_ok, **extra)
+
+
+def look_scored(plan: str, node: str | None, *, score: int, defects: Iterable[str] = (), passed: bool,
+                glob: str = "", min_score: int = 0, images: Iterable[str] = (), sheet: str = "",
+                profile: str = "", note: str = "", fallback: str = "", actor: str = "look",
+                **extra) -> dict | None:
+    """A `look:` check was scored by a vision role: the score, the numbered defects (also in `note`), the
+    pass mark it was judged against, the images scored, the contact sheet that was sent (empty when each
+    image was scored in its own call, `fallback` saying why) and the profile that judged it."""
+    return emit("look.scored", plan, actor, node, score=int(score), defects=[str(d) for d in defects],
+                passed=bool(passed), glob=glob, min_score=int(min_score), images=[str(i) for i in images],
+                sheet=sheet, profile=profile, note=note[:2000], fallback=fallback, **extra)
 
 
 REVIEW_VERDICTS = ("approve", "changes", "block", "reject")  # "block" is the reviewer-card spelling; "reject" kept for older callers
