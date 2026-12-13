@@ -66,7 +66,7 @@ def test_approved_work_opens_a_pull_request_and_is_not_done_yet(env, gh):
     assert dids(r)[:3] == ["verified", "decided", "pr opened"], r
     assert gh.opened[0]["base"] == "master" and gh.opened[0]["title"] == "Alpha"
     assert gh.opened[0]["head"] == "Alpha"                       # the work was committed in the card worktree
-    assert "plangraph: Plan node alpha" in gh.opened[0]["body"]
+    assert gh.opened[0]["body"] == ""                            # the builder wrote no message: no body, no plan reference
     assert _git(env.repo, "rev-parse", "master") == master       # nothing merged locally
     assert env.status() != "done" and wt.is_dir() and not env.kinds("factory.landed")
     assert env.kinds("factory.pr_opened")[-1]["pr"] == 7
