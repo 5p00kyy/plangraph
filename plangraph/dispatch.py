@@ -16,6 +16,9 @@
 - Idempotency key per (plan, node), so re-running never duplicates a card.
 - Each created card is written back into the plan as `card::` (and `worktree::`) the moment it exists —
   a run cut short between cards never leaves a running card the plan doesn't know about.
+- A card's branch is named the way a person names one — `<type>/<task id>`, e.g. `fix/landing-lock` (see
+  `branch_for`) — cut once and recorded on its `card.dispatched` event (`branch`), so a rework reuses it
+  (`branch_of`) and a pull request keeps its branch name for good.
 - Default is a dry run. `hold=True` creates cards as blocked, so no worker starts until a human unblocks.
 """
 from __future__ import annotations
@@ -151,18 +154,106 @@ def _in_use(rel: str, nid: str, path: str) -> list[int]:
     return pids
 
 
-def _card_worktree(repo: str, base: str, rel: str, nid: str, setup: str = "") -> dict:
+# ------------------------------------------------------------- branch names --
+# A card's branch is named the way a person names one: `<type>/<task id>`, e.g. `fix/landing-lock`,
+# `feat/role-registry`, `docs/roles`. The type is the task's own `type::` when it names one of
+# BRANCH_TYPES, else guessed from the task (see `branch_type`); a name another task or plan already
+# holds in the repo gets a `-2`, `-3`, ... suffix, so two plans may share a task id. The name is cut
+# once and recorded on the `card.dispatched` journal event (`branch`), so a rework reuses it and a
+# pull request keeps its branch name for good (`branch_of` reads it back).
+BRANCH_TYPES = ("feat", "fix", "docs", "test", "chore", "refactor")
+
+# A title that opens with one of these words is a fix, the way a person would read it ("Fix the lock",
+# "Do not send twice"). The trailing word boundary keeps "Notes" / "Nothing" out.
+_FIX_TITLE_RE = re.compile(r"^(?:fix|stop|never|no|do not)\b", re.I)
+_BRANCH_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def branch_type(node) -> str:
+    """The kind of change a task is, for its branch name.
+
+    The task's own `type::` when it names one of BRANCH_TYPES (feat, fix, docs, test, chore,
+    refactor); otherwise a guess, in this order: every `code::` file under docs/ or ending in .md is
+    `docs`; every one under tests/ is `test`; a title that opens with Fix, Stop, Never, No or
+    "Do not" is `fix`; anything else is `feat`. A `type::` naming none of the six is ignored here and
+    still guessed, so a typo never stops a dispatch (`plangraph check` is where it belongs)."""
+    t = str(node.f("type") or "").strip().lower()
+    if t in BRANCH_TYPES:
+        return t
+    code = [str(c).strip() for c in node.fl("code") if str(c).strip()]
+    if code and all(c.startswith("docs/") or c.endswith(".md") for c in code):
+        return "docs"
+    if code and all(c.startswith("tests/") for c in code):
+        return "test"
+    if _FIX_TITLE_RE.match(str(node.title or "").strip()):
+        return "fix"
+    return "feat"
+
+
+def _branch_id(nid: str) -> str:
+    """A node id made safe for a git ref (the same scrub the legacy worktree name used)."""
+    return _BRANCH_SAFE_RE.sub("-", str(nid or "")).strip("-") or "node"
+
+
+def _repo_branches(repo: str) -> set[str]:
+    """Every local branch name in `repo` (refs/heads); empty when there is no repo or git cannot be read."""
+    if not repo:
+        return set()
+    try:
+        r = subprocess.run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if r.returncode != 0:
+        return set()
+    return {line.strip() for line in r.stdout.splitlines() if line.strip()}
+
+
+def branch_for(node, repo: str = "", taken: set[str] | None = None) -> str:
+    """The branch to cut for `node`'s card: `<type>/<task id>`, e.g. `fix/landing-lock` (see `branch_type`).
+
+    `repo` is the checkout the branch lives in and `taken` any names already handed out in this run:
+    a name another task or plan already holds gets `-2`, `-3`, ... appended, so two plans with a task
+    of the same id in one repo still get a branch each. A rework of the same task reuses the name
+    `branch_of` recorded, so it is not a caller of this function."""
+    base = f"{branch_type(node)}/{_branch_id(node.id)}"
+    used = set(taken or ()) | _repo_branches(repo)
+    if base not in used:
+        return base
+    n = 2
+    while f"{base}-{n}" in used:
+        n += 1
+    return f"{base}-{n}"
+
+
+def branch_of(plan: str, task_id: str) -> str | None:
+    """The branch recorded for a task's newest dispatch, or None when no dispatch of it recorded one
+    (a card sent before branches were named this way).
+
+    Reads the plan's journal: the newest `card.dispatched` for `task_id` that carries a `branch`.
+    That skips a later review-card dispatch of the same task, which names no branch of its own, so a
+    task's build branch is still found after it has been reviewed."""
+    for e in reversed(journal.read_entries(plan, kinds=["card.dispatched"])):
+        if e.get("node") == task_id and e.get("branch"):
+            return str(e["branch"])
+    return None
+
+
+def _card_worktree(repo: str, base: str, rel: str, nid: str, setup: str = "", branch: str = "") -> dict:
     """Create (or recreate) this card's own git worktree off the CURRENT tip of `base` in `repo`,
     so a card can never build on a stale branch. Returns {path, branch, base_branch, base_sha}; raises RuntimeError with
     git's message when the worktree cannot be created, or with the setup command's output when the plan's `setup:`
     fails (the half-made worktree is removed so a retry starts clean).
+
+    `branch` is the name to cut, which dispatch settles with `branch_for`/`branch_of`; a caller that
+    names none (a direct call, e.g. from a test) keeps the legacy `plangraph/<plan-hash>/<node>` name.
 
     A copy a process is still working in is never removed, and the send is retried on a later tick: the leftover
     copy of an earlier round stays put and this raises (the caller reports it and the next tick tries again),
     and a half-made worktree whose `setup:` left a process behind is kept with its branch."""
     h = hashlib.sha1(rel.encode()).hexdigest()[:8]
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", nid).strip("-") or "node"
-    branch = f"plangraph/{h}/{safe}"
+    branch = (branch or "").strip() or f"plangraph/{h}/{safe}"
     path = os.path.join(os.path.dirname(os.path.abspath(repo)), WORKTREE_DIR, h, safe)
     git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, timeout=120)  # noqa: E731
     if os.path.exists(path):  # leftover from an earlier round: a fresh tip wins, the old one is dropped
@@ -811,6 +902,7 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
                 **proposal}
     base = _worktrees_base(workspace)
     wt_of: dict[str, dict] = {}  # node -> {path, branch}: one git worktree per card, off the current tip
+    used_branches: set[str] = set()  # branches handed out in this batch, so two cards never share a name
     created = []
     # nodes refused on a bad accept:: line: in errors, no card, batch continues without them
     errors = [{"node": c["node"], "error": p["msg"]}
@@ -840,8 +932,15 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
     for c in ordered:
         c_ws = workspace
         if base is not None:  # worktrees:<base>: this card gets its own worktree off the current tip
+            # The branch is named the way a person names one (`branch_for`); a rework reuses the name
+            # the task already had (`branch_of`), so a pull request keeps its branch name for good.
+            node = plan.nodes.get(c["node"])
+            br = branch_of(proposal["plan"], c["node"]) or (
+                branch_for(node, repo, used_branches) if node is not None else "")
+            if br:
+                used_branches.add(br)
             try:
-                w = _card_worktree(repo, base, proposal["plan"], c["node"], str(plan.meta.get("setup") or ""))
+                w = _card_worktree(repo, base, proposal["plan"], c["node"], str(plan.meta.get("setup") or ""), br)
             except (RuntimeError, OSError) as e:
                 errors.append({"node": c["node"], "error": f"could not create card worktree: {e}"})
                 continue
@@ -932,7 +1031,8 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
                                 **({"flow": "lane", "reviewer": c["reviewer"], "reviewer_model": rev_m,
                                     "reviewer_provider": rev_p} if lane else {}),
                                 **({"workspace": c_ws, "base_branch": wt_of[c["node"]]["base_branch"],
-                                    "base_sha": wt_of[c["node"]]["base_sha"]} if base is not None else {}))
+                                    "base_sha": wt_of[c["node"]]["base_sha"],
+                                    "branch": wt_of[c["node"]]["branch"]} if base is not None else {}))
     # The cards went out: a plan with a local repo: whose map is stale (or missing) gets a
     # background refresh — never blocks or fails this dispatch; the journal carries the outcome.
     if created and repo:
