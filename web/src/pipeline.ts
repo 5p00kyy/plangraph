@@ -205,7 +205,7 @@ export const pauseLevel = (a: Autopilot | null | undefined): 'sending' | 'now' |
 /** Stop now is offered only where the server says the plan is lane-flow. */
 export const canStopNow = (a: Autopilot | null | undefined) => a?.flow === 'lane'
 export const PAUSE_WORDS = {
-  sending: { button: 'Stop sending new work', on: 'Not sending new work', hint: 'Nothing new goes to builders. Work already running finishes its step.' },
+  sending: { button: 'Stop sending new work', on: 'Not sending new work', hint: 'Nothing new goes to builders. Work already running still finishes, gets reviewed and lands.' },
   now: { button: 'Stop now', on: 'Stopped now', hint: 'Running tasks are parked and their builders stopped.' },
 }
 export const STOP_NOW_CONFIRM = 'Parks running tasks and stops their builders'
