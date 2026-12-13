@@ -11,9 +11,11 @@
 #
 # Settings (environment): PLANGRAPH_UNIT (default plangraph.service, a systemd --user unit),
 # PLANGRAPH_PORT (8470), PLANGRAPH_REF (origin/main), PLANGRAPH_PY (python3, builds the wheel),
-# PLANGRAPH_CHANNEL_DIR (~/.local/share/plangraph/channel). Never pushes, never tags.
+# PLANGRAPH_CHANNEL_DIR (~/.local/share/plangraph/channel), PLANGRAPH_REPO (the checkout; default: the one
+# this script is in). A timer can run main's own copy: git show origin/main:scripts/run_main.sh | bash -s
+# Never pushes, never tags.
 set -euo pipefail
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="${PLANGRAPH_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 unit="${PLANGRAPH_UNIT:-plangraph.service}"
 port="${PLANGRAPH_PORT:-8470}"
 ref="${PLANGRAPH_REF:-origin/main}"
