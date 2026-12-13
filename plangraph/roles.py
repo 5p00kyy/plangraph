@@ -9,6 +9,10 @@ Rows are the plain dicts the settings store keeps. validate() turns them into Ro
 ValueError naming the first bad row, so the owner can find it. carrier_profile() is the only code
 anywhere that reads role.carrier: today every carrier is a Hermes profile, and any other kind of
 agent raises instead of being guessed at -- plangraph builds nothing for other kinds yet.
+
+A role also carries a `billing` override (auto | per_call | subscription | local, default auto). It is
+only a field here: plangraph.billing resolves it (a role whose billing is auto takes
+billing_for_profile of its carrier profile), and this module never reads a Hermes config.
 """
 from __future__ import annotations
 
@@ -21,6 +25,8 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 RESERVED_WORDS = ("you", "agent", "researcher")
 MAX_SIZES = ("S", "M", "L")
 MIN_PARALLEL, MAX_PARALLEL = 1, 32
+# The role's billing override: 'auto' takes the kind of the role's carrier profile (plangraph.billing).
+BILLING_KINDS = ("auto", "per_call", "subscription", "local")
 BUILDER = "builder"
 
 
@@ -33,6 +39,7 @@ class Role:
     max_size: str = "L"    # 'S', 'M' or 'L'
     vision: bool = False
     dollar_limit: float | None = None
+    billing: str = "auto"  # 'auto', 'per_call', 'subscription' or 'local'
 
 
 def _label(index: int, row) -> str:
@@ -50,8 +57,9 @@ def validate(rows: list[dict]) -> list[Role]:
     Raises ValueError naming the first bad row. A row is bad when its name is missing, does not fit
     the role-name pattern, is one of the who:: words, or repeats an earlier name; when its purpose or
     carrier is missing or the wrong shape; when its parallel is outside 1-32; when its max_size is
-    not 'S', 'M' or 'L'; when its vision is not true or false; or when its dollar_limit is neither
-    None nor a finite number above 0. The whole list is bad when the builder is not in it:
+    not 'S', 'M' or 'L'; when its vision is not true or false; when its dollar_limit is neither
+    None nor a finite number above 0; or when its billing is not 'auto', 'per_call', 'subscription'
+    or 'local'. The whole list is bad when the builder is not in it:
     builder is always present and cannot be removed.
     """
     seen: dict[str, int] = {}
@@ -108,8 +116,13 @@ def validate(rows: list[dict]) -> list[Role]:
             if not (math.isfinite(dollar_limit) and dollar_limit > 0):
                 raise ValueError(f"{label}: dollar_limit must be above 0 or none, got {dollar_limit!r}")
 
+        billing = row.get("billing", "auto")
+        if billing not in BILLING_KINDS:
+            allowed = ", ".join(repr(k) for k in BILLING_KINDS)
+            raise ValueError(f"{label}: billing must be one of {allowed}, got {billing!r}")
+
         roles.append(Role(name=name, purpose=purpose, carrier=dict(carrier), parallel=parallel,
-                          max_size=max_size, vision=vision, dollar_limit=dollar_limit))
+                          max_size=max_size, vision=vision, dollar_limit=dollar_limit, billing=billing))
 
     if BUILDER not in seen:
         raise ValueError("builder is missing: the builder role is always present and cannot be removed")
@@ -135,8 +148,12 @@ def carrier_profile(role: Role) -> str:
 
 
 def to_dict(role: Role) -> dict:
-    """A snapshot of the role for a card: plain data, safe to store. The carrier is copied."""
-    return {
+    """A snapshot of the role for a card: plain data, safe to store. The carrier is copied.
+
+    `billing` is written only when it is not 'auto', so the snapshot of an ordinary role is exactly the
+    dict older releases wrote (and reading one back still gives 'auto').
+    """
+    snap = {
         "name": role.name,
         "purpose": role.purpose,
         "carrier": dict(role.carrier),
@@ -145,6 +162,9 @@ def to_dict(role: Role) -> dict:
         "vision": role.vision,
         "dollar_limit": role.dollar_limit,
     }
+    if role.billing != "auto":
+        snap["billing"] = role.billing
+    return snap
 
 
 def from_dict(d: dict) -> Role:
@@ -159,4 +179,5 @@ def from_dict(d: dict) -> Role:
         max_size=d.get("max_size", "L"),
         vision=d.get("vision", False),
         dollar_limit=d.get("dollar_limit"),
+        billing=d.get("billing", "auto"),
     )
