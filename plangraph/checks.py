@@ -431,3 +431,85 @@ def island_problems(plan: Plan) -> list[dict]:
                     f"if it is a deliberate separate concern.")
         })
     return out
+
+
+# ---------------------------------------------------------------- the role checks
+# A task's `role::` names a row of Settings > Roles (plangraph/roles.py). Two warnings, both
+# reading the role through roles.role_for, so the plan check and the send agree on who builds
+# the task:
+#
+#   unknown-role  the name is no row -- the owner removed it, or it is one of the fixed settings
+#                 (reviewer, planner). The task is built by the builder instead, so the plan is
+#                 not doing what it says.
+#   role-too-big  the task's size:: is above the max size of the role it names: that role takes
+#                 nothing that big, so sending the card would refuse it.
+#
+# Only a task that WRITES a `role::` line is judged. A task with no role is built by the builder
+# under today's plan-level limits (analysis.send_refusals reads the plan's `max_size::`), so a
+# plan that uses no roles produces exactly the checks it produced before roles existed. A name
+# nobody has gets unknown-role only: its size is judged once the role exists.
+#
+# Sizes sit on the repo's one scale (model.SIZE_WEIGHT, analysis.SIZE_ORDER): XS < S < M < L < XL.
+# A role's max_size is one of S, M or L (roles.MAX_SIZES).
+_SIZE_ORDER = ("XS", "S", "M", "L", "XL")
+# Kinds the engine never sends to a builder (analysis.NON_BUILDABLE): a `role::` line on one of
+# them names nobody's work -- a decision is the owner's, a research task the researcher's.
+_NOT_BUILDER_KINDS = ("decision", "gate", "milestone", "research")
+
+
+def _size_rank(size: str) -> int | None:
+    """Where a size sits on the scale, or None when it names no size the engine knows."""
+    s = (size or "").strip().upper()
+    return _SIZE_ORDER.index(s) if s in _SIZE_ORDER else None
+
+
+def _node_role_problems(plan: Plan, n: Node) -> list[dict]:
+    """The role warnings one node has: unknown-role, or role-too-big (never both).
+
+    Quiet for a node with no `role::` line, and for a kind the engine never builds (a decision,
+    gate, milestone or research task): `role::` names a builder's work, and those have none.
+    """
+    from .roles import role_for      # lazy: roles -> settings is a read the plan check does live
+    named = str(n.f("role") or "").strip()
+    if not named or n.kind in _NOT_BUILDER_KINDS:
+        return []
+    try:
+        role, warning = role_for(plan.meta, n)
+    except ValueError:
+        # A hand-broken settings store (roles.validate refuses a bad row): say nothing rather
+        # than take the whole plan check down -- the rule the look checks follow too.
+        return []
+    if warning:
+        return [{"code": "unknown-role", "severity": "warn", "node": n.id,
+                 "msg": f"role: {warning}. Add the role in Settings > Roles, or point the task "
+                        f"at one that exists."}]
+    size, cap = _size_rank(n.size), _size_rank(role.max_size)
+    if size is not None and cap is not None and size > cap:
+        return [{"code": "role-too-big", "severity": "warn", "node": n.id,
+                 "msg": f"size {n.size} is above the {role.name} role's max size {role.max_size}: "
+                        f"that role takes nothing that big, so sending this task would refuse it. "
+                        f"Split the task, or raise the role's max size in Settings > Roles."}]
+    return []
+
+
+def role_problems(plan: Plan, nid: str | None = None) -> list[dict]:
+    """The plan's role warnings: one per open build task that names a role the plan can't honour.
+
+    Each is ``{"code", "severity", "node", "msg"}`` -- the shape every other check in this module
+    uses. ``unknown-role`` names the role the plan asked for and says the task is built by the
+    builder (roles.role_for's own words, so the check and the send agree); ``role-too-big`` names
+    the task's size and the role's max size.
+
+    Finished work (done/dropped, own or inherited), section nodes and the root are skipped, as in
+    ``shared_entry_problems``. ``nid`` judges one node and returns ``[]`` for an id the plan does
+    not have.
+    """
+    finished = _finished_set(plan)
+    ids = [nid] if nid is not None else list(plan.nodes)
+    out: list[dict] = []
+    for x in ids:
+        n = plan.nodes.get(x)
+        if n is None or n.children or x == plan.root or x in finished:
+            continue
+        out.extend(_node_role_problems(plan, n))
+    return out
