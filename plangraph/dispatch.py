@@ -133,17 +133,38 @@ def _run_setup(cmd: str, wt: str) -> None:
         raise RuntimeError(f"setup command failed ({r.returncode}): {cmd}: " + (r.stderr or r.stdout).strip()[-300:])
 
 
+def _in_use(rel: str, nid: str, path: str) -> list[int]:
+    """The processes still working in a copy (`factory.procs_in`), journaling `factory.kept_copy` when there are any.
+
+    A copy with one is never removed: it is kept and the send is retried on a later tick. `factory` imports this
+    module, so both names are imported lazily, inside the call."""
+    from .factory import journal_kept_copy, procs_in
+    pids = procs_in(Path(path))
+    if pids:
+        journal_kept_copy(rel, nid, path, pids, "send")
+    return pids
+
+
 def _card_worktree(repo: str, base: str, rel: str, nid: str, setup: str = "") -> dict:
     """Create (or recreate) this card's own git worktree off the CURRENT tip of `base` in `repo`,
     so a card can never build on a stale branch. Returns {path, branch, base_branch, base_sha}; raises RuntimeError with
     git's message when the worktree cannot be created, or with the setup command's output when the plan's `setup:`
-    fails (the half-made worktree is removed so a retry starts clean)."""
+    fails (the half-made worktree is removed so a retry starts clean).
+
+    A copy a process is still working in is never removed, and the send is retried on a later tick: the leftover
+    copy of an earlier round stays put and this raises (the caller reports it and the next tick tries again),
+    and a half-made worktree whose `setup:` left a process behind is kept with its branch."""
     h = hashlib.sha1(rel.encode()).hexdigest()[:8]
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", nid).strip("-") or "node"
     branch = f"plangraph/{h}/{safe}"
     path = os.path.join(os.path.dirname(os.path.abspath(repo)), WORKTREE_DIR, h, safe)
     git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, timeout=120)  # noqa: E731
     if os.path.exists(path):  # leftover from an earlier round: a fresh tip wins, the old one is dropped
+        busy = _in_use(rel, nid, path)
+        if busy:
+            n = len(busy)
+            raise RuntimeError(f"the copy {path} is still in use ({n} process{'es' if n != 1 else ''} working in it); "
+                               f"kept it and the send is retried on a later tick")
         git("worktree", "remove", "--force", path)
         shutil.rmtree(path, ignore_errors=True)
         git("worktree", "prune")
@@ -161,10 +182,11 @@ def _card_worktree(repo: str, base: str, rel: str, nid: str, setup: str = "") ->
         try:
             _run_setup(setup.strip(), path)
         except RuntimeError:
-            git("worktree", "remove", "--force", path)
-            shutil.rmtree(path, ignore_errors=True)
-            git("worktree", "prune")
-            git("branch", "-D", branch)
+            if not _in_use(rel, nid, path):     # a process the setup left behind keeps the copy and its branch
+                git("worktree", "remove", "--force", path)
+                shutil.rmtree(path, ignore_errors=True)
+                git("worktree", "prune")
+                git("branch", "-D", branch)
             raise
     base_branch = base or git("symbolic-ref", "--short", "-q", "HEAD").stdout.strip() or None
     return {"path": path, "branch": branch, "base_branch": base_branch, "base_sha": base_sha}
