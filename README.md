@@ -36,6 +36,8 @@ plangraph turns a one-paragraph goal into a plain Markdown plan: a dependency gr
 
 **3. Builders.** Ready tasks go to builder agents, each in its own git worktree so parallel work cannot collide. The factory board shows where every task is: planned, building, checking, reviewing, landed, or stopped and waiting for you (a plan with no code repo gets a simpler board: not started, waiting, in progress, needs your look, done). The **Floor** tab shows every live plan at once: each plan's workers by stage, when the factory last checked it, and what waits on you. A task that stalls is noticed and sent again.
 
+**Roles.** Tasks go to the builder unless they name a role. Under Settings > Who does what you add build roles — a name, a one-line purpose, the Hermes profile that carries it, how many of its tasks may run at once, the largest task it takes, and, for a role billed per call, a dollar limit per task — and a task picks one with a `role::` line. A task too big for its role is held, and one that fails two review rounds on a role is moved to another. See [docs/roles.md](docs/roles.md).
+
 <p align="center"><img src="docs/assets/screenshot-factory.png" alt="The factory board with tasks in different stages" width="900"></p>
 
 **4. Checks.** Every task carries `accept::` lines: shell commands, test runs, file checks, and `screen:` checks that load the page in headless Chromium at desktop and phone size and measure it. Work lands only after its checks pass and a reviewer agent signs off. Anything that needs your taste is marked `you:` and comes to you.
@@ -237,6 +239,7 @@ Everything has a default; change only what you need.
 ## Documentation
 
 - [The plan format and what plangraph computes](docs/plan-format.md)
+- [Roles: the roles a task can be built by, and the fixed ones](docs/roles.md)
 - [Delegation: briefs, dispatch, checks, the factory and the lane flow](docs/delegation.md)
 - [Hermes: setup and what needs it](docs/hermes.md)
 - [Surfaces, safety and environment](docs/surfaces.md)
