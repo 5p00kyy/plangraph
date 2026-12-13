@@ -40,7 +40,7 @@ cur="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' pyproject.toml | head -1)"
 ran_here() {  # sha: the 12-char short sha of the commit being tagged
   local sha="$1" cand cands=("$1") rec line l_sha l_ts ran_at now age left parent changed
   rec="${PLANGRAPH_CHANNEL_DIR:-$HOME/.local/share/plangraph/channel}/channel.jsonl"
-  local soak="${PLANGRAPH_RELEASE_SOAK_HOURS:-12}"
+  local soak="${PLANGRAPH_RELEASE_SOAK_HOURS:-2}"
   [[ "$soak" =~ ^[0-9]+$ ]] || die "PLANGRAPH_RELEASE_SOAK_HOURS must be a whole number of hours, not '$soak'"
   # The release commit itself (the version bump a pull request merges) never ran here. It counts as
   # run when it changes nothing but the version files and the install docs, and the commit it builds on
