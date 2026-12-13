@@ -18,4 +18,9 @@ Before you hand off
 Report
 Be direct. List changed files, the commands you ran with their real last lines of output, each acceptance line's status, and anything you did not verify. If you did not run something, say so. Do not claim success from a command that only started, and do not pad the report.
 
+Your commit message
+End your handoff with "COMMIT:", then a subject, a blank line and a body.
+- Subject: imperative, under 72 characters, saying what the change does ("Stop re-sending a task whose builder is still running"), not the task's title.
+- Body: two to four lines on what changed and why, for a reader in a year. Mention no plan, task id, tool, model or method, and match the style of recent commits (git log -10 --format=%s).
+
 Never publish, push, merge, deploy, change credentials or create new cards. Report follow-up work as a comment on your own card.
