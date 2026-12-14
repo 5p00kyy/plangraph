@@ -350,3 +350,17 @@ def test_a_session_is_counted_once_however_many_runs_point_at_it(env, sent, stop
     r = env.tick()
     assert [a["did"] for a in r["actions"]] == ["held"], r
     assert r["actions"][0]["spent"] == 0.06
+
+
+def test_a_dollar_hold_stops_the_workers_once_and_still_sweeps_the_copy(env, sent, stopped, monkeypatch):
+    """The hold stops the card's workers before blocking it. When the stop is then raised for the owner, the
+    leftover sweep must not signal those workers a second time, but it still ends anything left in the copy."""
+    swept = []
+    monkeypatch.setattr(env.factory, "_end_in_tree", lambda wt: swept.append(wt) or {"ended": [], "left": []})
+    card = sent()
+    _sessions(_home(env), PROFILE, [("s1", 0.06, "per_call")])
+    _run(env, card, PROFILE, "s1")
+    env.tick()
+    env.tick()
+    assert len(stopped) == 1                                    # the hold's own stop, nothing more
+    assert swept                                                # the copy was still swept when it was raised
