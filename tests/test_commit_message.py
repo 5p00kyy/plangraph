@@ -363,3 +363,10 @@ def test_the_card_shows_the_examples_to_the_builder():
 ])
 def test_only_a_dash_used_as_punctuation_is_refused(text, bad):
     assert any("dash" in p for p in service.style_problems(text)) is bad
+
+
+def test_the_builders_own_notes_are_never_published():
+    m = service.handoff_message(f"{SUMMARY}\nLESSON: rm -r is refused here.\nKEEP: a repo note.\n")
+    assert (m["body"], m["testing"]) == (BODY, TESTING)
+    m = service.handoff_message(f"COMMIT: {SUBJECT}\n\n{BODY}\nLESSON: a note.\n\nTESTING: {TESTING}")
+    assert m["body"] == BODY and "LESSON" not in m["body"]

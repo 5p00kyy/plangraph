@@ -1322,6 +1322,15 @@ def _commit_mark(line: str) -> str | None:
     return _marker(_COMMIT_MARK, line)
 
 
+# lines a builder writes for the factory, not for readers: they end the published message wherever they appear
+_PRIVATE_LINE = re.compile(r"^(LESSON|KEEP|Looked)[*_`]*\s*:", re.I)
+
+
+def _public(lines: list[str]) -> list[str]:
+    cut = next((i for i, l in enumerate(lines) if _PRIVATE_LINE.match(_COMMIT_LEAD.sub("", l).strip())), len(lines))
+    return lines[:cut]
+
+
 def _tidy(lines: list[str]) -> str:
     out: list[str] = []
     for line in lines:
@@ -1365,7 +1374,7 @@ def handoff_message(summary: str) -> dict | None:
         first = _marker(_TESTING_MARK, body_lines[t]) or ""
         testing = ([first] if first else []) + body_lines[t + 1:]
         body_lines = body_lines[:t]
-    return {"subject": subject, "body": _tidy(body_lines), "testing": _tidy(testing)}
+    return {"subject": subject, "body": _tidy(_public(body_lines)), "testing": _tidy(_public(testing))}
 
 
 def commit_message_from(summary: str) -> tuple[str, str] | None:
