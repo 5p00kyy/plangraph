@@ -40,6 +40,87 @@ def _register_commits_trailer() -> None:
 
 _register_commits_trailer()
 
+# `writing.*` (Settings > factory): the house style a published commit message is held to. The defaults are plain
+# English (no dashes standing in for punctuation, none of the words generated text leans on); a project with another
+# style changes or empties them, and an empty list checks nothing.
+WRITING_AVOID_DEFAULT = ("delve, robust, seamless, seamlessly, leverage, leverages, comprehensive, ensures, "
+                         "utilize, utilizes, streamline, streamlines, enhance, enhances, crucial, pivotal, "
+                         "elevate, empower, cutting-edge, game-changer")
+
+
+def _register_writing() -> None:
+    for s in (
+        _settings.Setting(
+            key="writing.no_dashes", section="factory", label="Refuse em and en dashes in commit messages",
+            help="On: a commit message or pull request description with an em dash or en dash is sent back to the "
+                 "builder to rewrite with commas, colons or full stops.",
+            type="bool", default=True, order=3),
+        _settings.Setting(
+            key="writing.avoid", section="factory", label="Words a commit message may not use",
+            help="Comma-separated words or phrases. A commit message or pull request description using one is sent "
+                 "back to the builder with the word named. Empty: no word list.",
+            type="str", default=WRITING_AVOID_DEFAULT, order=4),
+        _settings.Setting(
+            key="writing.examples", section="factory", label="Show the builder recent commits as examples",
+            help="How many of the repository's own recent commits (ones with a real body) go into each task as "
+                 "examples of the house style. 0: none.",
+            type="int", default=2, min=0, max=5, order=5),
+    ):
+        if s.key not in _settings.BY_KEY:
+            _settings.SCHEMA = _settings.SCHEMA + (s,)
+            _settings.BY_KEY[s.key] = s
+
+
+_register_writing()
+
+
+def _setting(key: str, fallback):
+    try:
+        return _settings.get(key)
+    except KeyError:
+        return fallback
+
+
+def writing_avoid() -> list[str]:
+    raw = str(_setting("writing.avoid", WRITING_AVOID_DEFAULT) or "")
+    return [w.strip() for w in re.split(r"[,\n]", raw) if w.strip()]
+
+
+def style_problems(text: str) -> list[str]:
+    """House-style problems in published text, from the `writing.*` settings."""
+    out: list[str] = []
+    if _setting("writing.no_dashes", True) and re.search("[\u2014\u2013]", text or ""):
+        out.append("it uses an em or en dash; use a comma, colon or full stop instead")
+    hits = [w for w in writing_avoid() if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text or "", re.I)]
+    if hits:
+        out.append("it uses " + ", ".join(f"'{w}'" for w in hits) + "; say it plainly")
+    return out
+
+
+def style_examples(repo: str, ref: str, n: int | None = None) -> list[str]:
+    """Up to `n` (setting `writing.examples`) recent commits on `ref` with a real body, newest first, as
+    `subject\n\nbody`: the repository's own voice, read live so it never goes stale. [] when git cannot say."""
+    import subprocess
+    n = int(_setting("writing.examples", 2) if n is None else n)
+    if n <= 0 or not repo or not ref:
+        return []
+    try:
+        r = subprocess.run(["git", "-C", repo, "log", "-n", "60", "--no-merges", "--format=%s%x00%b%x1e", ref],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out: list[str] = []
+    for rec in (r.stdout or "").split("\x1e"):
+        if "\x00" not in rec:
+            continue
+        subject, body = (x.strip() for x in rec.split("\x00", 1))
+        msg = {"subject": subject, "body": body, "testing": "Docs only."}
+        if 150 <= len(body) <= 900 and not message_problems(msg, testing=False):
+            out.append(f"{subject}\n\n{body}")
+        if len(out) >= n:
+            break
+    return out
+
 
 def _meta_list(value: str) -> list[str]:
     """A frontmatter list: `[a, b]` or a plain comma string -> [a, b]."""
@@ -1311,6 +1392,7 @@ def message_problems(msg: dict | None, title: str = "", nid: str = "", testing: 
         elif len(bare) < 8:
             out.append("the TESTING: paragraph is only a count; say which tests prove what")
     text = "\n".join((subject, body, test))
+    out += style_problems(text)
     for rx, what in _MESSAGE_BANNED:
         if rx.search(text):
             out.append(f"it contains {what}")
