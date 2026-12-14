@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).parent.parent
 GATE = "plangraph/hermes_assets/plugins/plangraph-gate/plugin.yaml"
-FILES = ("scripts/release.sh", "pyproject.toml", "CHANGELOG.md", "README.md", "docs/hermes.md", GATE)
+FILES = ("scripts/release.sh", "scripts/release_notes.py", "pyproject.toml", "CHANGELOG.md", "README.md", "docs/hermes.md", GATE)
 SOAK = "12"
 
 
@@ -46,7 +46,7 @@ def repo(tmp_path, monkeypatch):
     _set_version(path, "9.9.8")
     # the real Unreleased section may be empty (it is right after a release): give the copy something
     log = path / "CHANGELOG.md"
-    log.write_text(log.read_text().replace("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n- A test entry.\n", 1))
+    log.write_text(re.sub(r"(?s)## \[Unreleased\]\n.*?(?=\n## \[)", "## [Unreleased]\n\nA test release that exists to exercise the release script, with a summary long enough to pass the check.\n\n### Fixed\n- A test entry.\n\n### Upgrading\nPlans from the last release open unchanged.\n", log.read_text(), count=1))
     git = lambda *a: subprocess.run(["git", *a], cwd=path, check=True, capture_output=True, text=True).stdout
     git("init", "-q", "-b", "main")
     git("add", "-A")
@@ -61,7 +61,7 @@ def _release_commit(path, git, extra=None):
     _set_version(path, "9.9.9")
     log = path / "CHANGELOG.md"
     log.write_text(log.read_text().replace(
-        "## [Unreleased]\n", "## [Unreleased]\n\n## [9.9.9] - 2026-12-10\n\nPlan format: unchanged\n", 1))
+        "## [Unreleased]\n", "## [Unreleased]\n\n## [9.9.9] - 2026-12-10\n\nA test release that exists to exercise the release script, with a summary long enough to pass the check.\n\n### Fixed\n- A test entry.\n\n### Upgrading\nPlans from the last release open unchanged.\n", 1))
     readme = path / "README.md"
     readme.write_text(re.sub(r"--branch v\d+\.\d+\.\d+ ", "--branch v9.9.9 ", readme.read_text(), count=1))
     docs = path / "docs/hermes.md"

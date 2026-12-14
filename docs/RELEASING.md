@@ -10,7 +10,12 @@ The maintainer's own machine runs the newest `main`, so a release is a commit th
 
 ## Cut a release
 
-1. Make sure `main` is green and the `## [Unreleased]` section of `CHANGELOG.md` lists what changed, in plain words a user cares about (Added, Changed, Fixed, Removed).
+1. Make sure `main` is green and the `## [Unreleased]` section of `CHANGELOG.md` is ready to be the release notes. That section is published as they are, so write it for someone who has never seen the project:
+   - a sentence or two first, before any heading, on what this release is about;
+   - the changes under Added, Changed, Fixed or Removed, in words a user knows (no internal names), one change per bullet;
+   - `### Upgrading` last, saying what someone on the previous release does about their plans ("Plans from 0.3 open unchanged", or the steps when the format changed).
+
+   Maintainer-only changes (release scripts, CI) stay out. `python scripts/release_notes.py --check <version>` checks the shape and the house style; the bump prints every pull request merged since the last tag so nothing is missed.
 2. `main` only takes pull requests, so the bump goes through one. From a clean, up-to-date `main`:
 
        git switch -c release/v0.2.0
@@ -24,8 +29,13 @@ The maintainer's own machine runs the newest `main`, so a release is a commit th
        scripts/release.sh --tag 0.2.0
        git push origin v0.2.0
 
-   `--tag` refuses unless `pyproject.toml` already says `0.2.0` and the commit is on `origin/main`.
-5. The `release` workflow (`.github/workflows/release.yml`) takes it from there. On a `v*` tag it checks the tag matches `pyproject.toml`, rebuilds the web UI, builds the sdist and wheel (with `web_dist` and the examples inside), and creates a GitHub Release titled with the tag (`v0.2.0`), with that version's CHANGELOG section as the notes and both files attached.
+   `--tag` refuses unless `pyproject.toml` already says `0.2.0`, the commit is on `origin/main` and the notes pass the check.
+5. The `release` workflow (`.github/workflows/release.yml`) builds on the tag: it checks the tag matches `pyproject.toml` and the notes are ready, rebuilds the web UI, and builds the sdist and wheel (with `web_dist` and the examples inside). It does not publish anything.
+6. Publish the release from your own account, so it shows a person, not a bot:
+
+       scripts/release.sh --publish 0.2.0
+
+   It waits for the tag's workflow, downloads the files it built, and creates the GitHub Release titled `v0.2.0` with that version's CHANGELOG section as the notes and both files attached.
 
 ## Where releases go
 
@@ -43,7 +53,7 @@ A release is a decision, not something that follows every merge. Finished work c
 
 - **Minor (0.x.0):** one per plan. It ships when that version's plan is done or explicitly cut, normally two to four weeks apart.
 - **Patch (0.x.y):** only for a regression in the current minor, lost or corrupted plan files, or a Hermes update that breaks plangraph. A small improvement waits for the next minor.
-- Before tagging: CI is green on the exact commit, the version's CHANGELOG section says what an upgrading user gets, and it carries a `Plan format:` line (`unchanged`, or `changed` with what to do). A check that cannot run blocks the release.
+- Before tagging: CI is green on the exact commit and the version's CHANGELOG section passes `scripts/release_notes.py --check`, including an Upgrading section that says what to do about plans. A check that cannot run blocks the release.
 
 ## What 1.0 will mean
 

@@ -5,6 +5,8 @@
 #                                    point the install docs at vX.Y.Z, commit. Then PR and merge it.
 #   scripts/release.sh --tag X.Y.Z   on main after the merge: tag the merged commit, which must have
 #                                    already run on this machine (scripts/run_main.sh).
+#   scripts/release.sh --publish X.Y.Z  after pushing the tag: wait for its workflow to build the files and
+#                                    create the GitHub Release from this account, notes from CHANGELOG.md.
 # Never pushes.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,6 +20,7 @@ positional=()
 for arg in "$@"; do
   case "$arg" in
     --tag) mode=tag ;;
+    --publish) mode=publish ;;
     --no-ci-check) ci_check=0 ;;
     --no-run-check) run_check=0 ;;
     *) positional+=("$arg") ;;
@@ -25,9 +28,35 @@ for arg in "$@"; do
 done
 new="${positional[0]:-}"
 if [[ ! "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "usage: scripts/release.sh X.Y.Z | --tag X.Y.Z [--no-ci-check] [--no-run-check]   (semantic version, no leading v)" >&2; exit 2
+  echo "usage: scripts/release.sh X.Y.Z | --tag X.Y.Z [--no-ci-check] [--no-run-check] | --publish X.Y.Z   (semantic version, no leading v)" >&2; exit 2
 fi
 tag="v$new"
+
+if [[ "$mode" == publish ]]; then
+  # The tag's workflow builds the files; the Release is created here, under the maintainer's own account,
+  # with the CHANGELOG section as its notes.
+  command -v gh >/dev/null 2>&1 || die "gh is needed to publish the release"
+  git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null || die "$tag is not on origin; push it first"
+  gh release view "$tag" >/dev/null 2>&1 && die "a release for $tag already exists"
+  py="python3"; [[ -x .venv/bin/python ]] && py=".venv/bin/python"
+  "$py" scripts/release_notes.py --check "$new" || die "the release notes for $new are not ready (see above)"
+  run=""
+  for _ in $(seq 1 60); do
+    run="$(gh run list --workflow release.yml --branch "$tag" --json databaseId,status,conclusion \
+           --jq '.[0] | select(.status == "completed") | "\(.databaseId) \(.conclusion)"' 2>/dev/null || true)"
+    [[ -n "$run" ]] && break
+    sleep 20
+  done
+  [[ -n "$run" ]] || die "the release workflow for $tag has not finished; run this again once it has"
+  [[ "${run#* }" == success ]] || die "the release workflow for $tag did not succeed (${run#* }); see gh run view ${run%% *}"
+  dist="$(mktemp -d)"; trap 'rm -rf "$dist"' EXIT
+  gh run download "${run%% *}" -n dist -D "$dist" || die "could not download the built files from run ${run%% *}"
+  "$py" scripts/release_notes.py "$new" > "$dist/notes.md"
+  gh release create "$tag" "$dist"/*.whl "$dist"/*.tar.gz --verify-tag --title "$tag" --notes-file "$dist/notes.md" \
+    || die "gh could not create the release"
+  echo "Published $tag: $(gh release view "$tag" --json url --jq .url)"
+  exit 0
+fi
 
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "the working tree has uncommitted changes"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "tag $tag already exists"
@@ -89,13 +118,9 @@ ran_here() {  # sha: the 12-char short sha of the commit being tagged
 if [[ "$mode" == tag ]]; then
   [[ "$cur" == "$new" ]] || die "pyproject.toml is at $cur, not $new: merge the release pull request first, then run this on main"
   grep -q "^## \[$new\]" CHANGELOG.md || die "CHANGELOG.md has no '## [$new]' section"
-  # Every release must state, in its own section, whether the plan file format changed.
-  section="$(awk -v ver="$new" '
-    /^## \[/ { h=$0; sub(/^## \[/, "", h); sub(/\].*$/, "", h); inf=(h==ver) }
-    inf
-  ' CHANGELOG.md)"
-  grep -qE '^Plan format:[[:space:]]*(unchanged|changed)' <<<"$section" \
-    || die "the CHANGELOG.md section for $new has no 'Plan format:' line; add 'Plan format: unchanged', or 'Plan format: changed' with what to do"
+  # The section is the release notes: a summary, the changes, and an Upgrading section (scripts/release_notes.py).
+  py="python3"; [[ -x .venv/bin/python ]] && py=".venv/bin/python"
+  "$py" scripts/release_notes.py --check "$new" || die "the release notes for $new are not ready (see above)"
   if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
     git merge-base --is-ancestor HEAD origin/main \
       || die "HEAD is not on origin/main: tag the merged release commit on main, not the release branch"
@@ -161,8 +186,7 @@ edit("README.md", r"git clone --branch v\d+\.\d+\.\d+ ", f"git clone --branch v{
 edit("docs/hermes.md", r"git checkout v\d+\.\d+\.\d+ ", f"git checkout v{new} ")
 
 c = open("CHANGELOG.md", encoding="utf-8").read()
-# The new section opens with a Plan format line the owner edits if the format changed.
-c = c.replace("## [Unreleased]", f"## [Unreleased]\n\n## [{new}] - {today}\n\nPlan format: unchanged", 1)
+c = c.replace("## [Unreleased]", f"## [Unreleased]\n\n## [{new}] - {today}", 1)
 repo = "https://github.com/5p00kyy/plangraph"
 c = re.sub(r"(?m)^\[Unreleased\]:.*$", f"[Unreleased]: {repo}/compare/v{new}...HEAD\n[{new}]: {repo}/compare/v{old}...v{new}", c, count=1)
 open("CHANGELOG.md", "w", encoding="utf-8").write(c)
@@ -171,6 +195,10 @@ PY
 git add pyproject.toml CHANGELOG.md README.md docs/hermes.md plangraph/hermes_assets/plugins/plangraph-gate/plugin.yaml
 git commit -q -m "Release $tag"
 
+echo "Merged since v$cur, for the release notes (each change a user would notice belongs in them):"
+git log --format='  %s' "v$cur..HEAD^" 2>/dev/null || true
+py="python3"; [[ -x .venv/bin/python ]] && py=".venv/bin/python"
+"$py" scripts/release_notes.py --check "$new" || echo "Edit the $new section of CHANGELOG.md until the check above passes, and amend the commit."
 echo "Committed the $new release on $(git rev-parse --abbrev-ref HEAD). Nothing was pushed or tagged. Next:"
 echo "  push this branch, open a pull request and merge it once the checks pass, then on the updated main:"
-echo "  scripts/release.sh --tag $new && git push origin $tag"
+echo "  scripts/release.sh --tag $new && git push origin $tag && scripts/release.sh --publish $new"
