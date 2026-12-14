@@ -6,6 +6,8 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 Roles let you choose which agent takes which kind of work: a cheap model for routine code, a stronger one for design, a local one for anything private, each with its own limits. This release also makes everything plangraph publishes on GitHub read like a person wrote it, and lets a repository keep its agent instructions current.
 
 ### Added
@@ -143,7 +145,8 @@ The first public release. Plangraph turns a goal into a Markdown plan of tasks w
 ### Upgrading
 This is the first release. Plangraph is installed from GitHub only: the name `plangraph` on PyPI belongs to an unrelated project, so do not `pip install plangraph`.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...v0.2.0
