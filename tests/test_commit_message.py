@@ -351,3 +351,15 @@ def test_the_card_shows_the_examples_to_the_builder():
     body = dispatch.lane_body("## Goal\nDo it.\n", "reviewer", ["Keep the counter in step\n\nWhy it changed."])
     assert "Recent commits in this repository" in body and "Keep the counter in step" in body
     assert "Recent commits" not in dispatch.lane_body("## Goal\nDo it.\n", "reviewer")
+
+
+@pytest.mark.parametrize("text, bad", [
+    ("It stops \u2014 then waits.", True),
+    ("It stops \u2013 then waits.", True),
+    ("It stops - then waits.", True),
+    ("Pages 3\u20135 are read.", False),
+    ("- first item\n- second item", False),
+    ("A per-role, old-flow change with `--squash` and `a - b` in code.", False),
+])
+def test_only_a_dash_used_as_punctuation_is_refused(text, bad):
+    assert any("dash" in p for p in service.style_problems(text)) is bad

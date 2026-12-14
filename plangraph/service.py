@@ -51,8 +51,8 @@ WRITING_AVOID_DEFAULT = ("delve, robust, seamless, seamlessly, leverage, leverag
 def _register_writing() -> None:
     for s in (
         _settings.Setting(
-            key="writing.no_dashes", section="factory", label="Refuse em and en dashes in commit messages",
-            help="On: a commit message or pull request description with an em dash or en dash is sent back to the "
+            key="writing.no_dashes", section="factory", label="Refuse dashes used as punctuation in commit messages",
+            help="On: a commit message or pull request description that uses a dash as punctuation (an em dash, an en dash outside a number range, a spaced hyphen mid-sentence) is sent back to the "
                  "builder to rewrite with commas, colons or full stops.",
             type="bool", default=True, order=3),
         _settings.Setting(
@@ -86,11 +86,21 @@ def writing_avoid() -> list[str]:
     return [w.strip() for w in re.split(r"[,\n]", raw) if w.strip()]
 
 
+# A dash standing in for a comma: any em dash, an en dash that is not a range between numbers ("3\u20135" is
+# fine), or a hyphen with a space either side mid-line. A "- " that starts a line is a list bullet, and hyphens
+# inside words or flags are untouched.
+_DASH_PUNCT = re.compile(r"\u2014|(?<!\d)\u2013|\u2013(?!\d)|(?<=\S) - (?=\S)")
+
+
+def _dash_as_punctuation(text: str) -> bool:
+    return any(_DASH_PUNCT.search(re.sub(r"`[^`]*`", "", line)) for line in text.splitlines())
+
+
 def style_problems(text: str) -> list[str]:
     """House-style problems in published text, from the `writing.*` settings."""
     out: list[str] = []
-    if _setting("writing.no_dashes", True) and re.search("[\u2014\u2013]", text or ""):
-        out.append("it uses an em or en dash; use a comma, colon or full stop instead")
+    if _setting("writing.no_dashes", True) and _dash_as_punctuation(text or ""):
+        out.append("it uses a dash as punctuation; use a comma, colon or full stop instead")
     hits = [w for w in writing_avoid() if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text or "", re.I)]
     if hits:
         out.append("it uses " + ", ".join(f"'{w}'" for w in hits) + "; say it plainly")
