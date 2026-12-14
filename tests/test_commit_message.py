@@ -299,3 +299,55 @@ def test_the_gate_refuses_a_thin_message_at_hand_off_with_the_format(env):
 def test_a_merge_plan_with_no_published_commits_is_not_checked(env):
     env.edit("commit_on_accept: true\n", "commit_on_accept: false\n")
     assert verify._message_gate(P, "alpha", "built it") == []
+
+
+# ------------------------------------------------------------------------------- the house style --
+GOOD = f"COMMIT: {SUBJECT}\n\n{BODY}\n\nTESTING: {TESTING}"
+
+
+def test_a_dash_is_refused_by_default_and_allowed_when_turned_off(tmp_path, monkeypatch):
+    m = service.handoff_message(GOOD.replace("finished, so", "finished \u2014 so"))
+    assert any("dash" in p for p in service.message_problems(m, "Alpha", "alpha"))
+    monkeypatch.setenv("PLANGRAPH_CONFIG", str(tmp_path / "config.yaml"))
+    (tmp_path / "config.yaml").write_text("writing:\n  no_dashes: false\n")
+    assert service.message_problems(m, "Alpha", "alpha") == []
+
+
+def test_a_word_from_the_avoid_list_is_named(tmp_path, monkeypatch):
+    m = service.handoff_message(GOOD.replace("now\ncounts", "now\nrobustly counts").replace("A running", "A seamless running"))
+    problems = service.message_problems(m, "Alpha", "alpha")
+    assert any("'seamless'" in p for p in problems), problems
+    assert not any("robust'" in p for p in problems)                  # whole words only: robustly is not robust
+    monkeypatch.setenv("PLANGRAPH_CONFIG", str(tmp_path / "config.yaml"))
+    (tmp_path / "config.yaml").write_text("writing:\n  avoid: ''\n")
+    assert service.message_problems(m, "Alpha", "alpha") == []        # an empty list checks nothing
+
+
+def test_the_style_settings_are_in_the_factory_section():
+    for key in ("writing.no_dashes", "writing.avoid", "writing.examples"):
+        assert settings.BY_KEY[key].section == "factory"
+    assert settings.BY_KEY["writing.no_dashes"].default is True
+    assert settings.BY_KEY["writing.examples"].default == 2
+
+
+def test_style_examples_are_the_repos_own_commits_with_a_real_body(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    good = ("The counter was read once at start-up, so a later write left it stale. It is now read again "
+            "after each write, which keeps the two in step and stops the second tick from double counting.")
+    for i, (subj, body) in enumerate([("Keep the counter in step", good), ("wip", ""),
+                                      ("Make it seamless", good + " Seamless."), ("Tidy", "short.")]):
+        (repo / f"f{i}").write_text(str(i))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", subj + ("\n\n" + body if body else ""))
+    assert service.style_examples(str(repo), "main", 5) == [f"Keep the counter in step\n\n{good}"]
+    assert service.style_examples(str(repo), "main", 0) == []
+    assert service.style_examples(str(tmp_path / "missing"), "main", 2) == []
+
+
+def test_the_card_shows_the_examples_to_the_builder():
+    from plangraph import dispatch
+    body = dispatch.lane_body("## Goal\nDo it.\n", "reviewer", ["Keep the counter in step\n\nWhy it changed."])
+    assert "Recent commits in this repository" in body and "Keep the counter in step" in body
+    assert "Recent commits" not in dispatch.lane_body("## Goal\nDo it.\n", "reviewer")

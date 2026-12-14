@@ -346,7 +346,7 @@ def lane_settings(meta: dict, max_runtime: str = "") -> tuple[dict, list[str]]:
     return {"reviewer": reviewer, "reviewer_light": light, "max_retries": retries, "max_runtime": runtime}, problems
 
 
-def lane_body(brief: str, reviewer: str) -> str:
+def lane_body(brief: str, reviewer: str, examples: list[str] | None = None) -> str:
     """The card body for a lane-flow task: the worker brief plus the hand-off section naming the reviewer. A builder
     that is not told who reviews will not say (3 of 3 left it blank in a trial) and the dispatcher
     then lets the builder review its own work. The old "complete the card, don't request review" rule is dropped:
@@ -365,9 +365,14 @@ def lane_body(brief: str, reviewer: str) -> str:
         "COMMIT: <imperative subject under 72 characters saying what the change does, not the task title>\n\n"
         "<two to four sentences: what was wrong or missing, what the change does, and why this way>\n\n"
         "TESTING: <which tests you added or changed and what they prove; \"Docs only.\" for a docs change>\n\n"
-        "No task or card ids, risk tiers, model names, review process or local paths. The hand-off is refused "
-        "until the message passes."
+        "Write plainly, the way a careful maintainer would: short sentences, no marketing words, no dashes "
+        "standing in for commas. No task or card ids, risk tiers, model names, review process or local paths. "
+        "The hand-off is refused until the message passes. The reviewer also sends back a message that says "
+        "something the diff does not do, or that reads like generated or marketing text."
     )
+    if examples:
+        section += ("\n\nRecent commits in this repository, for the voice to match:\n\n"
+                    + "\n\n".join("```\n" + e + "\n```" for e in examples))
     marker = "\n## Stop and report if"
     if marker in brief:
         i = brief.index(marker)
@@ -909,6 +914,7 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
                            for c in proposal["cards"] for p in c.get("accept_problems", [])],
                 **proposal}
     base = _worktrees_base(workspace)
+    examples: list[str] | None = None  # the repo's own recent commits, read once per dispatch (writing.examples)
     wt_of: dict[str, dict] = {}  # node -> {path, branch}: one git worktree per card, off the current tip
     used_branches: set[str] = set()  # branches handed out in this batch, so two cards never share a name
     created = []
@@ -969,7 +975,9 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
         if lane:
             # T0 work at hand-off goes to the light reviewer, everything else to the main one; settled with the
             # guard in the preflight (see `light_reviewer`), so the body names the profile the guard checked.
-            c["brief"] = lane_body(c["brief"], c["reviewer"])
+            if examples is None:
+                examples = svc.style_examples(repo, svc._plan_base(plan) or "HEAD") if repo else []
+            c["brief"] = lane_body(c["brief"], c["reviewer"], examples)
         c["parents"] = sorted(set(c["parents"]) | {batch[u] for u in c["upstream"] if u in batch})
         args = ["--board", board, "create", f"{c['title']}", "--body-file", "-", "--assignee", c["profile"],
                 "--idempotency-key", f"plangraph:{proposal['plan']}:{c['node']}", "--created-by", "plangraph", "--json"]
