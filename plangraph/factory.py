@@ -91,13 +91,18 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           raised for the owner (see factory.raised) once per failed
                                                           worktree state
   factory.leftover_ended {card, worktree, ended, workers, in_tree, left, event}   a card reached done (or landed, or
-                                                          was held for the owner): the workers Kanban recorded for
-                                                          it, and any process still working inside its copy, were
-                                                          ended (SIGTERM, then SIGKILL after 5 s). `ended` is the
-                                                          count, `left` names what could not be stopped safely.
-                                                          `event` is the finish hand-off event id: the cleanup runs
-                                                          once per card per finish, and a later tick skips a card
-                                                          already recorded here
+                                                          was held for the owner, or was stopped for it): the
+                                                          workers Kanban recorded for it, and any process still
+                                                          working inside its copy, were ended (SIGTERM, then
+                                                          SIGKILL after 5 s). `ended` is the count, `left` names
+                                                          what could not be stopped safely. `event` is the Kanban
+                                                          event the cleanup is keyed on - the finish hand-off event
+                                                          for a `done` card, the stop event for one raised as
+                                                          stopped - or 0 for an old-flow landing, which has neither.
+                                                          Written only when the sweep ended (or could not end)
+                                                          something, except by `_lane_done`, which writes it on
+                                                          every finish: its entry is the marker that stops a later
+                                                          tick from cleaning the same card again
   factory.pr_opened  {pr, url, branch, commit, subject, body}  `land: pr`: the card's pull request is open; it lands
                                                           once merged, squashed into one commit of `subject` and `body`
   factory.kept_copy  {worktree, where, pids, processes, message, event?}   a working copy was NOT removed because
@@ -2069,7 +2074,7 @@ def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
             rr = _lane_reroute_settle(rel, plan, n, card, ix)   # the owner decided a reroute proposal
             actions += rr
             if not rr:                                          # nothing settled: a stop is raised as always
-                actions += _lane_raise_stop(rel, n, card, evs, ix, k)
+                actions += _lane_raise_stop(rel, n, card, evs, ix, k, board=board, wt=n.f("worktree").strip())
         elif st == "ready":
             rr = _lane_reroute(rel, plan, n, card, ix)      # the lead moves a twice-failed task to another role
             actions += rr
@@ -2232,9 +2237,16 @@ def _notify_owner(rel: str, node_id: str | None, key: str, why: str) -> None:
         pass
 
 
-def _lane_raise_stop(rel: str, n, card: str, evs: list[dict], ix: Index, k: dict) -> list[dict]:
+def _lane_raise_stop(rel: str, n, card: str, evs: list[dict], ix: Index, k: dict,
+                     board: str = "", wt: str = "") -> list[dict]:
     """A blocked / gave_up / triage-routed card is the owner's: journal it once per Kanban event (the stage and
-    the pulse read it off the card). Our own round-cap block is already recorded as such."""
+    the pulse read it off the card). Our own round-cap block is already recorded as such.
+
+    The stop also ends what the card left running in its copy: Kanban stopped it, so the worker that was building
+    it (or a shell it started) must not keep sitting in a copy nobody will work in again. Once per stop event -
+    the `ix.raised` marker the raise itself writes - and journaled only when it ended (or could not end)
+    something, the way `_lane_land`'s pre-merge sweep is. `board` and `wt` come from the caller (`_tick_lane`,
+    which reads them off the plan); a caller that names neither ends nothing."""
     stop = next((e for e in reversed(evs) if e["kind"] in _LANE_STOPS), None)
     if not stop or _is_held(k, evs) or stop["id"] in ix.raised.get(card, {}) or (stop["reason"] or "").startswith(ROUND_CAP):
         return []
@@ -2242,6 +2254,13 @@ def _lane_raise_stop(rel: str, n, card: str, evs: list[dict], ix: Index, k: dict
     journal.emit("factory.raised", rel, "factory", n.id, card=card, what=stop["kind"], event=stop["id"], reason=reason[:STOP_CAP])
     _notify_owner(rel, n.id, f"raised:{card}:{stop['id']}", f"plangraph: “{n.title}” is held for you ({stop['kind']}): {reason[:300]}")
     ix.raised.setdefault(card, {})[stop["id"]] = {"kind": stop["kind"], "reason": reason}
+    # a dollar hold stopped the card's recorded workers itself before blocking it; signalling them again would
+    # hit pids that are gone or, worse, reused. Its copy is still swept for anything they left behind.
+    held_for_cost = any(e.get("card") == card and e.get("reason") == stop["reason"]
+                        for e in journal.read_entries(rel, ["factory.dollar_hold"]))
+    out = _end_leftover(rel, n.id, card, wt, board, stop_workers=not held_for_cost)
+    if out["ended"] or out["left"]:
+        _journal_leftover(rel, n.id, card, stop["id"], out)
     return [{"node": n.id, "did": "raised", "card": card, "kind": stop["kind"], "reason": reason[:STOP_CAP]}]
 
 
@@ -3007,14 +3026,15 @@ def _end_in_tree(wt: str) -> dict:
             "left": [p for p in pids if _PROC.alive(p)]}
 
 
-def _end_leftover(rel: str, node: str, card: str, wt: str, board: str) -> dict:
+def _end_leftover(rel: str, node: str, card: str, wt: str, board: str, stop_workers: bool = True) -> dict:
     """A card has finished (done, landed or abandoned): stop the workers Kanban recorded for it
     (`_card_workers`), then every process still working inside its copy (`_end_in_tree`).
 
     One /proc pass, so a process started after it is not touched. Read-only on the journal: the caller decides
     whether to record the count (`_journal_leftover`), because the two callers key it differently - the tick
-    loop once per finish event, the pre-merge sweep on every landing attempt."""
-    workers = _stop_workers(_card_workers(board, card) if board else [])
+    loop once per finish event, the pre-merge sweep on every landing attempt. `stop_workers=False` skips the recorded
+    workers (a caller that already stopped them) and sweeps the copy only."""
+    workers = _stop_workers(_card_workers(board, card)) if board and stop_workers else []
     ended = [w for w in workers if w["result"] in ("terminated", "killed")]
     left = [{**w, "where": "recorded worker"} for w in workers if _is_left(w)]
     tree = _end_in_tree(wt)
@@ -4254,6 +4274,18 @@ def _land(rel: str, nid: str, card: str, d: dict, rep: dict, review: dict) -> di
         return {"node": nid, "did": "land failed", "card": card, "errors": [str(msg)[:300]]}
     sha = commit if isinstance(commit, str) else None
     svc.apply(rel, [{"op": "status", "node": nid, "value": "done"}], actor="factory")
+    # The merge is the last thing this card does, so nothing the card left running may stay in the copy it
+    # committed - the landing keeps such a copy and journals `factory.kept_copy` for it. Only once the merge has
+    # gone through: a failed merge keeps the copy for the rework. Journaled only when it ended (or could not
+    # end) something, the way `_lane_land`'s pre-merge sweep is. The old flow has no hand-off event to key the
+    # line on, so it is keyed 0: the lane's `Index.leftover` reads a hand-off event id, and only the lane's
+    # `_lane_done` reads it back.
+    plan = svc.load_plan(svc.VAULT, rel)
+    n = plan.nodes.get(nid)
+    out = _end_leftover(rel, nid, card, n.f("worktree").strip() if n else "",
+                        (plan.meta.get("board") or "").strip())
+    if out["ended"] or out["left"]:
+        _journal_leftover(rel, nid, card, 0, out)
     ev = journal.emit("factory.landed", rel, "factory", nid, card=card, commit=sha, tier=d["tier"],
                       summary=rep.get("summary"), verdict=review.get("verdict"))
     _memory().note_landing(ev, card)
