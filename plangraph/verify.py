@@ -559,6 +559,8 @@ def owned_and_checkout(plan, nid: str, workspace: str | None = None) -> tuple[li
     from .analysis import _anchors
     node = plan.nodes[nid]
     files = [_norm_anchor(a) for a in _anchors(plan, nid)]
+    if files and "AGENTS.md" not in files:
+        files.append("AGENTS.md")    # any task may correct the repo's agent instructions its change made wrong
     where = ((workspace or "").strip() or (node.f("worktree") or "").strip()
              or (_resolve_workspace(plan.meta, None) or ""))
     return files, (os.path.abspath(os.path.expanduser(where)) if where else None)
