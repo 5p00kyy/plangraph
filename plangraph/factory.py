@@ -2214,20 +2214,25 @@ def _notify_owner(rel: str, node_id: str | None, key: str, why: str) -> None:
     frontmatter names the target (`telegram`, `telegram:123`, ...); absent it is the `notify.target` setting
     (Settings > General), and absent that the home channel. `off`, `none` or `false` - the plan's or the
     setting's - sends nothing and journals `factory.notify_skipped` once per key instead (`notify.skipped`).
-    Never raises: a message that cannot go out is journaled `factory.notify_failed` and the tick carries on."""
+    A real YAML `false` is one of those values, and a real `true` names no channel, so it is the setting
+    (and then the home channel) that decides. Never raises: a message that cannot go out is journaled
+    `factory.notify_failed` and the tick carries on."""
     from . import notify, settings
     plan_value = None
     try:
         plan_value = svc.load_plan(svc.VAULT, rel).meta.get("notify")   # no notify: line -> None: the setting decides
     except Exception:  # noqa: BLE001 - an unreadable plan means the setting, never a dead tick
         plan_value = None
-    value = plan_value if str(plan_value or "").strip() else None       # a blank notify: line says nothing
-    if value is None and not notify.is_off(plan_value):                 # off is a value, not a missing one
+    off = notify.is_off(plan_value)                                     # a real False is off, a blank line is not
+    # a blank notify: line says nothing and a real bool is a switch rather than a target, so neither names a
+    # channel here: the setting decides. False is off (above); True is not off, and is no target either.
+    value = None if isinstance(plan_value, bool) or not str(plan_value or "").strip() else plan_value
+    if value is None and not off:                                       # off is a value, not a missing one
         try:
             value = str(settings.get("notify.target") or "").strip() or None
         except Exception:  # noqa: BLE001 - a settings file we cannot read means the home channel
             value = None
-    if notify.is_off(value):
+    if off or notify.is_off(value):
         notify.skipped(key, rel, node_id, "notify is off")
         return
     target = str(value or "").strip() or None
