@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).parent.parent
 GATE = "plangraph/hermes_assets/plugins/plangraph-gate/plugin.yaml"
-FILES = ("scripts/release.sh", "pyproject.toml", "CHANGELOG.md", "README.md", "docs/hermes.md", GATE)
+FILES = ("scripts/release.sh", "scripts/release_notes.py", "pyproject.toml", "CHANGELOG.md", "README.md", "docs/hermes.md", GATE)
 
 
 def _version():
@@ -35,7 +35,7 @@ def repo(tmp_path, monkeypatch):
         shutil.copy(ROOT / f, tmp_path / f)
     # the real Unreleased section may be empty (it is right after a release): give the copy something to release
     log = tmp_path / "CHANGELOG.md"
-    log.write_text(log.read_text().replace("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n- A test entry.\n", 1))
+    log.write_text(re.sub(r"(?s)## \[Unreleased\]\n.*?(?=\n## \[)", "## [Unreleased]\n\nA test release that exists to exercise the release script, with a summary long enough to pass the check.\n\n### Fixed\n- A test entry.\n\n### Upgrading\nPlans from the last release open unchanged.\n", log.read_text(), count=1))
     git = lambda *a: subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
     git("init", "-q", "-b", "main")
     git("add", "-A")
@@ -73,7 +73,7 @@ def _path_without_gh(tmp_path):
     """A PATH dir holding the tools release.sh shells out to, but no gh."""
     farm = tmp_path / "no-gh"
     farm.mkdir()
-    for tool in ("bash", "dirname", "git", "sed", "grep", "awk", "head"):
+    for tool in ("bash", "dirname", "git", "sed", "grep", "awk", "head", "python3"):
         (farm / tool).symlink_to(_tool(tool))
     return str(farm)
 
@@ -119,45 +119,41 @@ def test_the_gateway_client_reports_the_installed_version():
     assert hermes_gateway.CLIENT["version"] == plangraph.__version__
 
 
-def test_bump_writes_a_plan_format_starting_line(repo):
+def test_bump_dates_the_section_and_adds_no_boilerplate(repo):
     path, git = repo
     assert _run(path, "9.9.9").returncode == 0
     changelog = (path / "CHANGELOG.md").read_text()
-    # the new section opens with a Plan format line the owner edits if the format changed
-    assert re.search(r"(?m)^## \[9\.9\.9\] - \d{4}-\d{2}-\d{2}\n\nPlan format: unchanged$", changelog)
+    assert re.search(r"(?m)^## \[9\.9\.9\] - \d{4}-\d{2}-\d{2}\n\nA test release", changelog)
+    assert "Plan format" not in changelog
 
 
-def test_tag_refuses_when_only_a_later_section_has_the_plan_format_line(repo):
-    path, git = repo
+def _release_section(path, git, body):
     _set_version(path, "9.9.9")
-    (path / "CHANGELOG.md").write_text(
-        "# Changelog\n\n"
-        "## [Unreleased]\n\n"
-        "## [9.9.9] - 2026-12-10\n\n"
-        "### Fixed\n- This section has no plan format line.\n\n"
-        "## [9.9.8] - 2026-12-09\n\n"
-        "Plan format: unchanged\n"
-    )
+    (path / "scripts").mkdir(exist_ok=True)
+    shutil.copy(ROOT / "scripts/release_notes.py", path / "scripts/release_notes.py")
+    (path / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n## [9.9.9] - 2026-12-10\n\n" + body)
     git("add", "-A")
     git("commit", "-q", "-m", "setup")
-    r = _run(path, "--tag", "9.9.9", "--no-ci-check")
+    return _run(path, "--tag", "9.9.9", "--no-ci-check")
+
+
+def test_tag_refuses_notes_without_a_summary_or_upgrading_section(repo):
+    path, git = repo
+    r = _release_section(path, git, "### Fixed\n- A fix.\n")
     assert r.returncode != 0
-    assert "Plan format" in r.stderr
-    assert git("tag").strip() == ""                                   # nothing was tagged
+    assert "summary" in r.stderr and "Upgrading" in r.stderr
+    assert git("tag").strip() == ""
 
 
-def test_tag_accepts_a_changed_plan_format_line(repo):
+def test_tag_refuses_the_old_plan_format_shorthand(repo):
     path, git = repo
-    _set_version(path, "9.9.9")
-    (path / "CHANGELOG.md").write_text(
-        "# Changelog\n\n"
-        "## [Unreleased]\n\n"
-        "## [9.9.9] - 2026-12-10\n\n"
-        "Plan format: changed - update the plan parser to read the new status field\n"
-    )
-    git("add", "-A")
-    git("commit", "-q", "-m", "setup")
-    r = _run(path, "--tag", "9.9.9", "--no-ci-check")
+    r = _release_section(path, git, "Plan format: unchanged\n\nA test release that exists to exercise the release script, with a summary long enough to pass the check.\n\n### Fixed\n- A test entry.\n\n### Upgrading\nPlans from the last release open unchanged.\n")
+    assert r.returncode != 0 and "Plan format" in r.stderr
+
+
+def test_tag_accepts_ready_notes(repo):
+    path, git = repo
+    r = _release_section(path, git, "A test release that exists to exercise the release script, with a summary long enough to pass the check.\n\n### Fixed\n- A test entry.\n\n### Upgrading\nPlans from the last release open unchanged.\n")
     assert r.returncode == 0, r.stderr
     assert git("tag").split() == ["v9.9.9"]
 
