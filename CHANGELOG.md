@@ -7,22 +7,31 @@ All notable changes to plangraph are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
-- **Roles you can add.** A role is a row you add in Settings > Who does what > Roles: a name, one line saying what kind of work it is for, the Hermes profile that carries it out, how many of its tasks may run at once, the largest task size it takes, and — only when its profile is billed per call — a dollar limit per task. A task names its role with a `role::` line; no line means the builder, and an unknown or removed role is built by the builder with a plan-check warning. Sending, rework, the hand-off to review and the ledger all follow the task's role, and a role you edit or remove applies to the tasks sent afterwards, never to one already running. See "Roles" in docs/roles.md.
+- **Roles you can add.** A role is a row you add in Settings > Who does what > Roles: a name, one line saying what kind of work it is for, the Hermes profile that carries it out, how many of its tasks may run at once, the largest task size it takes, and, only when its profile is billed per call, a dollar limit per task. A task names its role with a `role::` line; no line means the builder, and an unknown or removed role is built by the builder with a plan-check warning. Sending, rework, the hand-off to review and the ledger all follow the task's role, and a role you edit or remove applies to the tasks sent afterwards, never to one already running. See "Roles" in docs/roles.md.
 - **The look check.** An `accept:: look: <glob> [min N]` line names screenshots a finished task left in its own working copy; a role whose model can see scores them against a fixed rubric in one call, and the score and the numbered defects go in the journal. A score under the line's pass mark (7 out of 10 by default) sends the task back to its role with the defects as the note, before the reviewer sees it. See docs/look-check.md.
 - **A house style for commit messages, in Settings.** A published message that uses a dash as punctuation (an em dash, an en dash outside a number range, or a spaced hyphen mid-sentence; list bullets and hyphenated words are fine), or a word from the avoid list, is sent back to the builder with the reason, and each task shows the builder a couple of the repository's own recent commits to match. All three are settings (`writing.no_dashes`, `writing.avoid`, `writing.examples`), so a project with a different style changes or turns them off.
+- **A task that fails two review rounds on one role moves to another.** With `autonomy: auto` the factory changes the task's `role::` itself; otherwise it proposes the move and holds the task for you. When no other role fits, the task is held with that reason.
 
 ### Changed
 - **The reviewer checks the repository's AGENTS.md against each change.** Every task may edit AGENTS.md, and a change that makes one of its instructions wrong is sent back until the line is fixed in the same pull request.
 - Task branches are named `<type>/<task>` (`fix/landing-lock`, `feat/role-registry`) from the task's `type::` line, or guessed from its files and title when it has none, instead of the older `plangraph/<hash>/<task>` name.
-
+- **`plangraph status` says why nothing is moving.** When the factory is idle it names the first task waiting on you, and `plangraph next` ends with "Waiting on you: ...".
+- **Plan check knows about roles.** It warns on an unknown role and on a task larger than its role takes, counts `look:` lines as machine-checkable, and catches stale decision ids as well as task ids.
 
 ### Fixed
 - **Pull requests the factory opens always have a real description.** The builder's commit message is the pull request: a subject, two to four sentences on what changed and why, and a paragraph on which tests prove it. A missing or thin message, or one with task ids, risk tiers, model names or local paths, is refused at hand-off with the reason instead of being published, and the factory no longer posts a check-summary comment. Sentences that mention the project's own name are kept as written; they used to be dropped, which left many descriptions empty. The squash commit carries the same subject and body. The builder's own `LESSON:`, `KEEP:` and `Looked:` lines end the published text, so they are never part of a commit or pull request.
 - **A task past its dollar limit is held.** A running task on a role billed per call is stopped and held once its spend reaches the role's dollar limit, with the amount in the reason: `spent $X.XX of $Y.YY limit on role <name>`. A role that is not billed per call is never held for cost.
-- **A paused factory still reviews and lands finished work.** Pausing stops new work from being sent and nothing else: a card that is finished still goes through its review and lands.
+- **A paused factory still reviews and lands finished work.** Pausing stops new work from being sent and nothing else: a task that is finished still goes through its review and lands.
 - **A working copy is never removed while a process is still running in it**, and a process a finished task left running is ended instead of left behind.
 - **One landing check runs per repository at a time**, so two landings cannot trip over each other, and the time one spends waiting for the other does not count against its own limit.
 - **The command line ignores a leaked `PYTHONPATH`.** `plangraph` runs its own installed code even when another program's `PYTHONPATH` is in the environment, and the programs it starts inherit the clean environment.
+- **A landing that fails after review is raised to you** with the reason, instead of the task sitting approved and silent.
+- **A stopped task's leftover processes are ended**, including tasks stopped by Kanban and tasks landed by the older flow, while a landing still running in that copy (a `git push`, a `gh` call or a holder of the landing lock) is left alone.
+- **A newer build on the base branch is no longer undone when a task lands.** A stale generated file left in the task's copy is restored first, unless the task changed that build's inputs.
+- **`notify: false` in a plan turns messages off**, the same as `off` or `none`.
+- **A plan with `role::` lines reads and writes back unchanged in 0.3**, so a plan can be shared across versions.
+
+Plan format: unchanged for existing plans. `role::` on a task and `accept:: look:` lines are new and optional; 0.3 opens plans that use them and ignores those lines.
 
 ## [0.3.0] - 2026-12-13
 
