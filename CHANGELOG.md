@@ -6,6 +6,8 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Added
 - **Roles you can add.** A role is a row you add in Settings > Who does what > Roles: a name, one line saying what kind of work it is for, the Hermes profile that carries it out, how many of its tasks may run at once, the largest task size it takes, and, only when its profile is billed per call, a dollar limit per task. A task names its role with a `role::` line; no line means the builder, and an unknown or removed role is built by the builder with a plan-check warning. Sending, rework, the hand-off to review and the ledger all follow the task's role, and a role you edit or remove applies to the tasks sent afterwards, never to one already running. See "Roles" in docs/roles.md.
 - **The look check.** An `accept:: look: <glob> [min N]` line names screenshots a finished task left in its own working copy; a role whose model can see scores them against a fixed rubric in one call, and the score and the numbered defects go in the journal. A score under the line's pass mark (7 out of 10 by default) sends the task back to its role with the defects as the note, before the reviewer sees it. See docs/look-check.md.
@@ -130,7 +132,8 @@ First public release.
 ### Security
 - API keys you add go straight into Hermes's `.env` (mode 600 for a new file) and never onto a command line, into plangraph's settings, the journal or a log.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/5p00kyy/plangraph/compare/v0.1.1...v0.2.0
