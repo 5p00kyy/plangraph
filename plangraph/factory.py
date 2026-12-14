@@ -111,6 +111,12 @@ raises what needs the owner. Its journal events (all carry `card`):
                                                           Nothing is removed until the copy is free, and the send or
                                                           landing is retried on a later tick, so this repeats while a
                                                           process sits in the copy.
+  factory.stale_leftover_restored {base, files}          a leftover in the card's working copy for a `generated:`
+                                                          path the task does not own, when the base branch changed
+                                                          that path after the task's branch point: it is an older
+                                                          build of output the base already redid, so it is restored
+                                                          from the card's branch instead of committed onto it
+                                                          (`_restore_stale_leftovers`, before the landing commit)
   factory.sent_back   {note, from_status, rounds, did, to}  the owner's Send back on the card (`_lane_send_back`): the note went onto the
                                                           card as a comment and the card went back to the profile that carries its
                                                           role (`card_role`; `to`), not to the plan's builder, no new card.
@@ -2579,6 +2585,10 @@ def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt
     if not repo or not base or not wt:
         return fail("land: pr needs repo: and workspace: worktrees:<base> in the plan")
     try:
+        _restore_stale_leftovers(rel, n.id, card)
+    except Exception:  # noqa: BLE001; a guard that cannot read the state must not fail the landing
+        pass
+    try:
         commit = svc.commit_owned(rel, n.id, land=False, message=message)
     except Exception as e:  # noqa: BLE001
         return fail(f"{type(e).__name__}: {e}")
@@ -4249,12 +4259,121 @@ def _commit_own_dirt(rel: str, nid: str, card: str) -> str | None:
     return sha or None
 
 
+# ------------------------------------------- leftovers the base branch has already redone --
+# A card's own copy carries built output (the plan's `generated:` paths, e.g. plangraph/web_dist): the landing
+# check runs the plan's `rebuild:` there, so a card that changed no web source still holds a build of the older
+# source. When the base branch rebuilt the same path after the card was cut, committing the copy's version puts
+# the older build on top and the landing undoes the newer one (seen in a pull request that reverted a bundle the
+# base had rebuilt half an hour earlier). A leftover in a path the task does not own is not the task's work:
+# restore it from the card's own branch, so the commit carries the task's changes and no stale build. A leftover
+# in a path the task lists in `code::` is the task's work and is committed as before, and so is one in a path
+# the base has not touched since the branch point.
+#
+# The exception is a task that changed a build input of the generated path (`_GENERATED_INPUTS`): then the copy's
+# build is the task's own build of its own source, so it is committed as before and the landing's merge rebuilds
+# it against the base. Restoring it instead would ship a build that does not match the source that landed, and
+# silently so, because a restored path leaves the merge nothing to conflict on and nothing to rebuild.
+
+# What a generated path is built from: the source roots whose change means the task built that output itself.
+# The built web app (`plangraph/web_dist`, built by `scripts/build_web.sh`) is built from anything under `web/`.
+# A generated path not named here has no known inputs, so no change a task made counts as one; the bug case was
+# a task that touched only Python, and its stale leftover is still restored.
+_GENERATED_INPUTS = {"plangraph/web_dist": ("web",)}
+
+
+def _built_by_task(path: str, touched: set[str]) -> bool:
+    """True when the task changed a build input of the generated path `path` (`_GENERATED_INPUTS`). `touched` is
+    every path the task changed: what it left in its copy, plus what it committed on its branch since the branch
+    point. Builders leave their work uncommitted, so both places have to be looked at."""
+    roots: tuple[str, ...] = ()
+    for gen, ins in _GENERATED_INPUTS.items():
+        if path == gen or path.startswith(gen.rstrip("/") + "/"):
+            roots = ins
+            break
+    return any(t == r.rstrip("/") or t.startswith(r.rstrip("/") + "/") for r in roots for t in touched)
+
+
+def _restore_stale_leftovers(rel: str, nid: str, card: str) -> list[str]:
+    """Put back the leftovers in the card's working copy that the base branch has already redone, and return
+    their paths. A leftover counts when it is a `generated:` path the task does not own (`code::`), the base
+    branch changed that path between the task's branch point and now, and the task changed none of that path's
+    build inputs (`_GENERATED_INPUTS`): the copy's version is an older build of output the base already redid, so
+    committing it would undo the newer one. Each is restored from the card's branch (`git checkout HEAD --`), or
+    removed when the branch has no such file, and one `factory.stale_leftover_restored` line names them.
+    Everything else keeps today's behaviour: a path the task owns, a generated path the base has not changed
+    since the branch point, a generated path the task built from its own source (its build is its work), and a
+    dirty path that is not generated at all (which `commit_owned` never stages: somebody's work, not ours to
+    touch)."""
+    from . import analysis, findings as fnd
+    from .verify import owned_and_checkout
+    plan = svc.load_plan(svc.VAULT, rel)
+    n = plan.nodes.get(nid)
+    repo = svc._repo(plan)
+    wt = n.f("worktree").strip() if n is not None else ""
+    if not repo or not wt or not os.path.isdir(wt):
+        return []
+    gen = analysis.generated_paths(plan, repo)
+    if not gen:
+        return []
+    base = svc._plan_base(plan) or svc._git_out(repo, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+    point = svc._git_out(wt, "merge-base", base, "HEAD").stdout.strip() if base else ""
+    if not point:
+        return []                       # no base branch to compare against: nothing is known to be stale
+    owned = [f for f in owned_and_checkout(plan, nid)[0] if f]
+    dirty: list[tuple[str, str]] = []
+    touched: set[str] = set()
+    for line in svc._git_out(wt, "status", "--porcelain", "--untracked-files=all").stdout.splitlines():
+        code, f = line[:2], line[3:].strip()
+        if " -> " in f:                 # a rename: the path on disk is the one after the arrow
+            f = f.split(" -> ", 1)[1]
+        f = f.strip('"')
+        if not f:
+            continue
+        touched.add(f)                  # what the task left in its copy, built output or not
+        if not fnd.match_generated(f, gen):
+            continue                    # not built output: never staged by `commit_owned` either
+        if any(f == a or f.startswith(a.rstrip("/") + "/") for a in owned):
+            continue                    # the task's own path: committed as before
+        dirty.append((code, f))
+    if not dirty:
+        return []
+    # everything the task changed: its uncommitted copy (above) and its own commits on the branch
+    touched |= set(svc._git_out(wt, "diff", "--name-only", point, "HEAD").stdout.split())
+    changed = set(svc._git_out(wt, "diff", "--name-only", point, base, "--",
+                               *[f for _c, f in dirty]).stdout.split())
+    restored: list[str] = []
+    for code, f in dirty:
+        if f not in changed:
+            continue                    # the base has not touched it: committed as before
+        if _built_by_task(f, touched):
+            continue                    # the task changed a build input: its own build is committed as before
+        if code == "??":                # the branch has no such file: putting it back removes it
+            p = Path(wt, f)
+            if p.is_dir():
+                continue
+            try:
+                p.unlink()
+            except OSError:
+                continue
+        elif svc._git_out(wt, "checkout", "HEAD", "--", f).returncode != 0:
+            continue
+        restored.append(f)
+    if restored:
+        journal.emit("factory.stale_leftover_restored", rel, "factory", nid, card=card,
+                     base=base, files=restored[:20])
+    return restored
+
+
 def _commit_owned_retry(rel: str, nid: str, card: str, ci_gate: bool = True,
                         message: tuple[str, str] | None = None):
     """`svc.commit_owned`, and when the landing failed only because the checkout it merges into has the runner's
     own generated output dirty, commit that output there (`_commit_own_dirt`) and land once more. Exactly one
     retry: a second failure is returned as it comes. `message` is the builder's own (subject, body), when it
     wrote one. Same return as `svc.commit_owned` (a sha, None, or a dict with `error` / `ci`)."""
+    try:
+        _restore_stale_leftovers(rel, nid, card)
+    except Exception:  # noqa: BLE001; a guard that cannot read the state must not fail the landing
+        pass
     try:
         commit = svc.commit_owned(rel, nid, ci_gate=ci_gate, message=message)
     except Exception as e:  # noqa: BLE001
