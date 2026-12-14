@@ -370,3 +370,14 @@ def test_the_builders_own_notes_are_never_published():
     assert (m["body"], m["testing"]) == (BODY, TESTING)
     m = service.handoff_message(f"COMMIT: {SUBJECT}\n\n{BODY}\nLESSON: a note.\n\nTESTING: {TESTING}")
     assert m["body"] == BODY and "LESSON" not in m["body"]
+
+
+def test_every_task_may_correct_agents_md(tmp_path):
+    from plangraph import verify
+    from plangraph.model import load_plan
+    vault = tmp_path / "v"
+    vault.mkdir()
+    (vault / "p.md").write_text("---\nrepo: /r\n---\n# P\n## Task\nid:: t\ncode:: src/a.py\n")
+    (vault / "q.md").write_text("---\nrepo: /r\n---\n# Q\n## Task\nid:: t\n")
+    assert verify.owned_and_checkout(load_plan(vault, "p.md"), "t")[0] == ["src/a.py", "AGENTS.md"]
+    assert verify.owned_and_checkout(load_plan(vault, "q.md"), "t")[0] == []   # no code:: still owns nothing

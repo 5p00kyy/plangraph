@@ -27,6 +27,9 @@ when they say something the diff does not do, claim a test it does not contain, 
 repository: marketing words, padding, or the rhythm of generated text. The gate already refused dashes and the
 words in the project's avoid list; judge the rest by the recent commits shown in the card.
 
+Also ask whether following any line of the repo's AGENTS.md would now do the wrong thing because of this change. If so,
+request changes naming the line, so it is corrected in the same pull request.
+
 Exactly one terminal call, as `sdlc-review` says: `kanban_complete` to approve, `kanban_request_changes`
 for fixable defects, `kanban_block` only for a human decision. Put the commands you ran and what they
 returned in the summary. Do not edit the builder's files, the plan, or any test.

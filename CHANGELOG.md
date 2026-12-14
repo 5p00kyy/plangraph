@@ -12,6 +12,7 @@ All notable changes to plangraph are recorded here. The format follows
 - **A house style for commit messages, in Settings.** A published message that uses a dash as punctuation (an em dash, an en dash outside a number range, or a spaced hyphen mid-sentence; list bullets and hyphenated words are fine), or a word from the avoid list, is sent back to the builder with the reason, and each task shows the builder a couple of the repository's own recent commits to match. All three are settings (`writing.no_dashes`, `writing.avoid`, `writing.examples`), so a project with a different style changes or turns them off.
 
 ### Changed
+- **The reviewer checks the repository's AGENTS.md against each change.** Every task may edit AGENTS.md, and a change that makes one of its instructions wrong is sent back until the line is fixed in the same pull request.
 - Task branches are named `<type>/<task>` (`fix/landing-lock`, `feat/role-registry`) from the task's `type::` line, or guessed from its files and title when it has none, instead of the older `plangraph/<hash>/<task>` name.
 
 

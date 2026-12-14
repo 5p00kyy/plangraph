@@ -94,7 +94,7 @@ def test_verify_names_the_same_files_and_checkout_as_commit(tmp_path, monkeypatc
     rel = "P-agree.md"
     (vault / rel).write_text(NESTED_PLAN.format(repo=repo, ws=ws))
     files, where = verify.owned_and_checkout(svc.load_plan(vault, rel), "task")
-    assert files == ["src"] and where == str(ws)
+    assert files == ["src", "AGENTS.md"] and where == str(ws)
     rep = verify.run(rel, "task")
     assert rep["ok"] is True
     assert rep["scope"]["owned_changed"] == ["src/a.py"] and rep["scope"]["outside"] == []
