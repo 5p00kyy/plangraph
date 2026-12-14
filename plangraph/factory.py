@@ -90,12 +90,16 @@ raises what needs the owner. Its journal events (all carry `card`):
   factory.land_failed {error}                             the merge or the plan write failed; never retried, and
                                                           raised for the owner (see factory.raised) once per failed
                                                           worktree state
-  factory.leftover_ended {card, worktree, ended, workers, in_tree, left, event}   a card reached done (or landed, or
+  factory.leftover_ended {card, worktree, ended, workers, in_tree, spared, left, event}   a card reached done (or landed, or
                                                           was held for the owner, or was stopped for it): the
                                                           workers Kanban recorded for it, and any process still
                                                           working inside its copy, were ended (SIGTERM, then
                                                           SIGKILL after 5 s). `ended` is the count, `left` names
-                                                          what could not be stopped safely. `event` is the Kanban
+                                                          what could not be stopped safely, and `spared` names
+                                                          the pids the sweep left alone because a landing was
+                                                          running as them: a `git push`, a `gh` command, a
+                                                          holder of the repo's landing lock, and the processes
+                                                          in the copy that share their tree. `event` is the Kanban
                                                           event the cleanup is keyed on - the finish hand-off event
                                                           for a `done` card, the stop event for one raised as
                                                           stopped - or 0 for an old-flow landing, which has neither.
@@ -2828,6 +2832,17 @@ class _Proc:
         except OSError:
             return ""
 
+    def ppid(self, pid: int) -> int | None:
+        """The pid's parent, None when /proc will not say (a dead pid, another uid's). The walk that finds the
+        shell a landing started from reads this; pid 1 ends that walk, so a cycle cannot loop it."""
+        st = self._stat(pid)
+        if st is None or len(st) < 2:
+            return None
+        try:
+            return int(st[1])
+        except ValueError:
+            return None
+
     def cwd(self, pid: int) -> str | None:
         """The pid's resolved working directory, None when /proc will not say (a dead pid, another uid's).
         A copy the process was working in has been deleted reads as `<path> (deleted)`, which matches no path."""
@@ -2847,6 +2862,14 @@ class _Proc:
         """Every pid /proc lists, lowest first. Read-only; unreadable entries are skipped."""
         try:
             return sorted(int(e.name) for e in Path("/proc").iterdir() if e.name.isdigit())
+        except OSError:
+            return []
+
+    def locks(self) -> list[str]:
+        """The kernel's file lock table (`/proc/locks`), one row per lock. Read-only; a kernel or a container
+        that will not show it reads as no locks, so the sweep still runs."""
+        try:
+            return [ln.strip() for ln in Path("/proc/locks").read_text(errors="replace").splitlines() if ln.strip()]
         except OSError:
             return []
 
@@ -3006,39 +3029,119 @@ def _procs_in(path) -> list[int]:
     return [p for p in procs_in(path) if p not in skip and _PROC.uid(p) == me]
 
 
+# -------------------------------------------------- a landing in progress in the copy --
+# A card's copy can hold a landing that is still running: the script that pushed the branch and is waiting on
+# the pull request, with the copy as its working directory. The sweep that ends what a finished card left
+# behind (`_end_in_tree`) found it by working directory and SIGTERMed it - twice in one day. A landing is not a
+# leftover: it is the card's own work on its way out, and ending it is not the copy's to do. So the sweep
+# leaves a `git push`, a `gh` command and anything holding the repo's landing lock (`LandingLock`) alone,
+# together with the processes in the copy that share their tree - the shell that started the push, a helper
+# the push runs - because ending any of those ends the landing too. `_end_leftover` names them under `spared`.
+
+def _is_landing_cmd(cmd: str) -> bool:
+    """True for what a landing runs while it waits on the pull request: a `git push`, or any `gh` command.
+
+    `cmd` is `/proc/<pid>/cmdline` as `_PROC.cmdline` reads it (NULs already spaces), so the words split on
+    whitespace. `git push` is argv[0] named git with `push` as its first argument: a `git` command that is not
+    a push (`git status`, `git log`) is a leftover like any other."""
+    argv = (cmd or "").split()
+    if not argv:
+        return False
+    name = os.path.basename(argv[0])
+    return name == "gh" or (name == "git" and len(argv) > 1 and argv[1] == "push")
+
+
+def _landing_lock_holders(wt: str) -> set[int]:
+    """The pids holding the landing lock of the repo this copy belongs to, read from `/proc/locks`.
+
+    The lock is named by the repo, so every worktree of one repo names the same lock (`repo_lock_file`); a repo
+    whose lock file does not exist has no holder, and that costs one stat. A row that is not an flock is
+    skipped, and so is one that names no pid (-1, an OFD lock): `LandingLock` holds an flock, and so does the
+    lock a landing script takes for itself."""
+    try:
+        st = os.stat(repo_lock_file(repo_of_checkout(wt)))
+    except OSError:
+        return set()
+    token = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    out: set[int] = set()
+    for row in _PROC.locks():
+        f = row.split()
+        # <id>: FLOCK  ADVISORY  WRITE  <pid>  <dev>:<inode>  <start>  <end>
+        if len(f) >= 6 and f[1] == "FLOCK" and f[4].isdigit() and f[5] == token:
+            out.add(int(f[4]))
+    return out
+
+
+def _ancestors(pid: int) -> list[int]:
+    """Every ancestor of `pid`, nearest first, ending at pid 1 (or at a repeat, which /proc cannot have)."""
+    out: list[int] = []
+    seen, cur = {int(pid)}, _PROC.ppid(pid)
+    while cur and cur > 1 and cur not in seen:
+        out.append(cur)
+        seen.add(cur)
+        cur = _PROC.ppid(cur)
+    return out
+
+
+def _spared_pids(pids: list[int], wt: str) -> set[int]:
+    """The pids among `pids` (all found by working directory) that a landing running in the copy needs.
+
+    A pid is the landing when it is a `git push`, a `gh` command or a holder of the repo's landing lock; it is
+    part of the landing when it shares their tree inside the copy, either way round: the shell that started
+    the push is the landing's ancestor, a helper the push runs is its descendant. Everything else in `pids` is
+    a leftover and is ended as before. The task's own recorded workers are not in `pids`: `_stop_workers`
+    stops them whatever they are."""
+    found = set(pids)
+    landing = {p for p in found if _is_landing_cmd(_PROC.cmdline(p))} | (_landing_lock_holders(wt) & found)
+    if not landing:
+        return set()
+    spared = set(landing)
+    for p in landing:                                   # up: the shell that started the landing
+        spared |= {a for a in _ancestors(p) if a in found}
+    for p in found - spared:                            # down: what the landing runs, under it or under that shell
+        if any(a in spared for a in _ancestors(p)):
+            spared.add(p)
+    return spared
+
+
 def _end_in_tree(wt: str) -> dict:
     """End every process still working inside a finished card's copy: SIGTERM, then SIGKILL after `_TERM_WAIT`.
 
-    `{"pids": every pid found, "ended": the ones now gone, "left": the ones that survived SIGKILL}` - a
-    survivor is named for the owner rather than retried. One /proc pass, so a pid started after it is not
-    touched (the next tick, or the worktree guard, deals with that). A killed process reads as alive for a
-    few ms while the kernel tears it down, so the KILL is given `_KILL_WAIT` before a survivor is reported."""
+    `{"pids": every pid found, "ended": the ones now gone, "left": the ones that survived SIGKILL,
+    "spared": the pids left alone because a landing is running in the copy}` - a survivor is named for the
+    owner rather than retried, and a spared pid is named rather than ended (`_spared_pids`). One /proc pass, so
+    a pid started after it is not touched (the next tick, or the worktree guard, deals with that). A killed
+    process reads as alive for a few ms while the kernel tears it down, so the KILL is given `_KILL_WAIT`
+    before a survivor is reported. A copy with nothing to end (no pid, or /proc unreadable) returns the first
+    three keys alone: there is nothing it could have spared."""
     try:
         pids = _procs_in(wt)
     except Exception:  # noqa: BLE001 - reading /proc must never fail a tick
         return {"pids": [], "ended": [], "left": []}
     if not pids:
         return {"pids": [], "ended": [], "left": []}
-    for pid in pids:
+    spared = _spared_pids(pids, wt)
+    ending = [p for p in pids if p not in spared]
+    for pid in ending:
         try:
             _PROC.signal(pid, signal.SIGTERM)
         except (ProcessLookupError, OSError, ValueError):
             pass
     for _ in range(int(_TERM_WAIT / _TERM_STEP)):
-        if not any(_PROC.alive(p) for p in pids):
+        if not any(_PROC.alive(p) for p in ending):
             break
         _PROC.sleep(_TERM_STEP)
-    for pid in [p for p in pids if _PROC.alive(p)]:
+    for pid in [p for p in ending if _PROC.alive(p)]:
         try:
             _PROC.signal(pid, signal.SIGKILL)
         except (ProcessLookupError, OSError, ValueError):
             pass
     for _ in range(int(_KILL_WAIT / _TERM_STEP)):
-        if not any(_PROC.alive(p) for p in pids):
+        if not any(_PROC.alive(p) for p in ending):
             break
         _PROC.sleep(_TERM_STEP)
-    return {"pids": pids, "ended": [p for p in pids if not _PROC.alive(p)],
-            "left": [p for p in pids if _PROC.alive(p)]}
+    return {"pids": pids, "ended": [p for p in ending if not _PROC.alive(p)],
+            "left": [p for p in ending if _PROC.alive(p)], "spared": sorted(spared)}
 
 
 def _end_leftover(rel: str, node: str, card: str, wt: str, board: str, stop_workers: bool = True) -> dict:
@@ -3048,7 +3151,8 @@ def _end_leftover(rel: str, node: str, card: str, wt: str, board: str, stop_work
     One /proc pass, so a process started after it is not touched. Read-only on the journal: the caller decides
     whether to record the count (`_journal_leftover`), because the two callers key it differently - the tick
     loop once per finish event, the pre-merge sweep on every landing attempt. `stop_workers=False` skips the recorded
-    workers (a caller that already stopped them) and sweeps the copy only."""
+    workers (a caller that already stopped them) and sweeps the copy only. `spared` names the pids a landing
+    running in the copy kept (`_spared_pids`), so the journal line carries them beside the count ended."""
     workers = _stop_workers(_card_workers(board, card)) if board and stop_workers else []
     ended = [w for w in workers if w["result"] in ("terminated", "killed")]
     left = [{**w, "where": "recorded worker"} for w in workers if _is_left(w)]
@@ -3056,7 +3160,8 @@ def _end_leftover(rel: str, node: str, card: str, wt: str, board: str, stop_work
     left += [{"role": "worktree", "pid": p, "result": "survived", "where": wt,
               "reason": "still alive after SIGKILL in the card's copy"} for p in tree["left"]]
     return {"card": card, "node": node, "worktree": wt, "ended": len(ended) + len(tree["ended"]),
-            "workers": [{k: v for k, v in w.items()} for w in workers], "in_tree": tree["ended"], "left": left}
+            "workers": [{k: v for k, v in w.items()} for w in workers], "in_tree": tree["ended"],
+            "spared": list(tree.get("spared") or []), "left": left}
 
 
 def _journal_leftover(rel: str, node: str, card: str, event: int, out: dict) -> None:
