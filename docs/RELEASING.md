@@ -49,10 +49,10 @@ Releases are on GitHub only. The name `plangraph` on PyPI belongs to an unrelate
 
 ## When to release
 
-A release is a decision, not something that follows every merge. Finished work collects on `main`; the README installs the latest tag, so `main` can sit ahead of it for weeks.
+A release is a decision, not something that follows every merge. Fixes and finished work collect on `main`; the README installs the latest tag, so `main` can sit ahead of it for weeks.
 
-- **Minor (0.x.0):** one per plan. It ships when that version's plan is done or explicitly cut, normally two to four weeks apart.
-- **Patch (0.x.y):** only for a regression in the current minor, lost or corrupted plan files, or a Hermes update that breaks plangraph. A small improvement waits for the next minor.
+- **Minor (0.x.0):** one per theme. It ships when its milestone is done or explicitly cut, at least two weeks after the last minor, and only after a real project other than plangraph has been built on it.
+- **Patch (0.x.y):** bug fixes only, never a new option or a change in how something works. Ordinary fixes are batched, at most one patch a week, and they have run on the maintainer's machine through real work first. These ship the same day instead: a regression in the current minor, lost or corrupted plan files, a Hermes update that breaks plangraph, or a documented install or `plangraph update` that fails. A small improvement waits for the next minor.
 - Before tagging: CI is green on the exact commit and the version's CHANGELOG section passes `scripts/release_notes.py --check`, including an Upgrading section that says what to do about plans. A check that cannot run blocks the release.
 
 ## What 1.0 will mean
