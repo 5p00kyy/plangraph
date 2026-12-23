@@ -7,7 +7,7 @@ import uuid
 
 import pytest
 
-from plangraph import dispatch, factory, journal, overlays, registry, service
+from plangraph import dispatch, factory, journal, notify, overlays, registry, service
 
 
 def git(repo, *a):
@@ -152,6 +152,61 @@ def test_red_checks_stop_without_a_review_when_scope_is_broken(env):
     p = env.node()["pipeline"]
     assert p["stage"] == "stopped" and p["tier"] == "T3"
     assert did(factory.tick(env.plan)) == []
+
+
+def _told(monkeypatch):
+    """The owner's messages, in order: (key, text) per `notify.once`."""
+    told: list[tuple[str, str]] = []
+    monkeypatch.setattr(notify, "once", lambda key, text, **k: told.append((key, text)) or True)
+    return told
+
+
+def test_a_stopped_task_tells_the_owner_once(env, monkeypatch):
+    told = _told(monkeypatch)
+    env.write_plan(accept="run: true")
+    env.build_done()
+    (env.repo / "README.md").write_text("changed outside the owned files\n")
+    assert "stopped" in did(factory.tick(env.plan))
+    factory.tick(env.plan)
+    assert [k for k, _ in told] == ["stopped:t_build1"]
+    assert "“Ship” stopped and needs you" in told[0][1] and "#/plan/" in told[0][1]
+
+
+def test_a_stop_a_rerun_could_clear_is_told_only_when_the_rerun_is_red(env, monkeypatch):
+    told = _told(monkeypatch)
+    env.write_plan(accept="run: exit 3", meta="retries: 0\n")
+    env.build_done()
+    assert "stopped" in did(factory.tick(env.plan)) and told == []
+    assert [x["did"] for x in factory.recheck_held(env.plan)] == ["rechecked"]
+    factory.tick(env.plan)
+    assert [k for k, _ in told] == ["stopped:t_build1"]
+
+
+def test_a_review_that_leaves_the_task_with_the_owner_tells_them(env, monkeypatch):
+    told = _told(monkeypatch)
+    env.write_plan()
+    env.build_done()
+    factory.tick(env.plan)
+    env.reviewer_says("VERDICT: block\n- run: true | `true` | exit 0\n- this deletes saved games")
+    factory.tick(env.plan)
+    assert [k for k, _ in told] == ["stopped:t_build1"]
+
+
+def test_a_stop_in_shadow_mode_sends_no_message(env, monkeypatch):
+    told = _told(monkeypatch)
+    env.write_plan(autonomy="shadow", accept="run: exit 3")
+    env.build_done()
+    assert "stopped" in did(factory.tick(env.plan)) and told == []
+
+
+def test_work_that_lands_sends_no_message(env, monkeypatch):
+    told = _told(monkeypatch)
+    env.write_plan()
+    env.build_done()
+    factory.tick(env.plan)
+    env.reviewer_says(APPROVE)
+    assert did(factory.tick(env.plan))[-1] == "landed"
+    assert told == []
 
 
 def test_red_checks_stop_in_shadow_mode(env):

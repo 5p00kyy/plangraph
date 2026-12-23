@@ -2252,6 +2252,26 @@ def _notify_owner(rel: str, node_id: str | None, key: str, why: str) -> None:
         pass
 
 
+def _tell_stopped(rel: str, plan, actions: list[dict]) -> None:
+    """Old flow, auto mode: tell the owner about every task this tick left waiting for them, once per card.
+
+    A stop that rerunning the checks could clear is not theirs yet: the runner reruns those by itself
+    (`recheck_held`), so the message waits until a rerun has come back red."""
+    waiting = {a["node"] for a in actions if a.get("did") == "stopped"
+               or (a.get("did") == "decided" and a.get("action") in ("you", "stop"))}
+    if not waiting:
+        return
+    ix = Index(rel)
+    newest = {e.get("node"): e for e in journal.read_entries(rel, ["decision.made"])}
+    for nid in sorted(waiting):
+        n, dec = plan.nodes[nid], newest.get(nid) or {}
+        card = n.f("card")
+        if dec.get("recheck") and not (ix.verify.get(card) or {}).get("recheck"):
+            continue
+        why = "; ".join(str(x) for x in (dec.get("reasons") or [])[:3]) or "see the task"
+        _notify_owner(rel, nid, f"stopped:{card}", f"plangraph: “{n.title}” stopped and needs you: {why[:300]}")
+
+
 def _lane_raise_stop(rel: str, n, card: str, evs: list[dict], ix: Index, k: dict,
                      board: str = "", wt: str = "") -> list[dict]:
     """A blocked / gave_up / triage-routed card is the owner's: journal it once per Kanban event (the stage and
@@ -3729,6 +3749,8 @@ def _tick(path: str) -> dict:
             actions.append(_land(rel, n.id, card, d, rep, review))
         elif d["action"] == "rework":
             actions += _lead_rework(rel, n.id, review)
+    if mode == "auto":
+        _tell_stopped(rel, plan, actions)
     if mode == "auto" and not actions:
         actions += _send_next(rel, plan, kan)
     actions += _stall_check(rel, plan)   # a running builder that changed nothing is parked (mode is shadow/auto here)

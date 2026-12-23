@@ -8,6 +8,7 @@ All notable changes to plangraph are recorded here. The format follows
 
 ### Fixed
 - A task with the same name as one of its own files is no longer stopped for writing that name. A task called `sign-in` that owns `src/sign-in/route.ts` failed its checks for importing the file or routing to it, however good the work was.
+- You now get a message when a task stops and needs you on any plan that runs by itself. Before, only plans with `flow: lane` sent one; on every other plan a stopped task waited without a word.
 
 ## [0.4.0] - 2026-12-14
 
