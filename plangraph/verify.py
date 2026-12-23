@@ -48,7 +48,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -58,6 +57,7 @@ from datetime import datetime
 from pathlib import PurePosixPath, Path
 
 from . import findings as fnd
+from .procs import kill_tree
 
 CRITERION_KINDS = ("run", "test", "file", "screen", "look", "you", "manual")
 MACHINE_KINDS = ("run", "test", "file", "screen", "look")
@@ -352,10 +352,7 @@ def _sh(cmd: str, cwd: str, timeout: float) -> tuple[int | None, float, str]:
         out, _ = p.communicate(timeout=timeout)
         return p.returncode, time.monotonic() - t0, out or ""
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
-            p.kill()
+        kill_tree(p)
         out, _ = p.communicate()
         return None, time.monotonic() - t0, (out or "") + f"\n[timed out after {timeout:g}s]"
 
