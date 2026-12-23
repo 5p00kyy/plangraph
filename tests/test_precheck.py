@@ -195,6 +195,40 @@ def test_a_comment_with_the_tasks_own_id_is_a_finding(env):
     assert r["traces"]["reason"] == f"src/ship.py:3: {verify.TRACE_MESSAGE}"
 
 
+def _write_task_named_like_its_file(env, code):
+    (env.vault / env.plan).write_text(
+        f"---\ntype: plan\nworkspace: dir:{env.repo}\n---\n# Game\n\n"
+        f"## Old worker\nid:: {OTHER}\ncode:: {code}\naccept:: run: true\n\n"
+        f"## Next one\nid:: next-one\ncode:: src/ship.py\naccept:: run: true\n")
+
+
+@pytest.mark.parametrize("path", [f"src/{OTHER}.ts", f"tests/{OTHER}.test.ts", f"src/{OTHER}/start/route.ts"])
+def test_a_task_may_write_the_name_of_a_file_it_owns(env, path):
+    _write_task_named_like_its_file(env, path)
+    f = env.repo / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(f'import {{ run }} from "../src/{OTHER}.ts";\n// Send the {OTHER} home.\n')
+    r = verify.run(env.plan, OTHER, journal_result=False)
+    assert "traces" not in r and r["ok"] is True, r["summary"]
+
+
+def test_a_task_named_like_its_file_still_may_not_cite_the_plan(env):
+    path = f"src/{OTHER}.ts"
+    _write_task_named_like_its_file(env, path)
+    (env.repo / path).write_text(
+        f"// done in ({OTHER})\n// left to (next-one)\n// {_phrase('another', 'task', 'owns')} this\n")
+    r = verify.run(env.plan, OTHER, journal_result=False)
+    assert r["ok"] is False and r["traces"]["count"] == 3, r.get("traces")
+
+
+def test_a_longer_file_name_holding_the_id_does_not_excuse_it(env):
+    path = f"src/{OTHER}s.ts"
+    _write_task_named_like_its_file(env, path)
+    (env.repo / path).write_text(f"// {OTHER} leaves this to the next one\n")
+    r = verify.run(env.plan, OTHER, journal_result=False)
+    assert r["ok"] is False and r["traces"]["count"] == 1
+
+
 def test_a_new_file_with_a_trace_is_a_finding(env):
     _write_plan(env, code="src/")
     (env.repo / "src" / "new.py").write_text(f"# {_phrase('another', 'task', 'owns')} this\n")

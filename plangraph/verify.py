@@ -29,7 +29,8 @@ task of the plan in brackets, the task's own id, a decision of the plan named by
 (the id of a node whose ``kind`` is decision, ``decision_ids``), or one of the ``TRACE_PHRASES``
 about which task owns a file — the same way: the file, the line, and what to write instead, and
 verify fails on the builder's own card before review. A Markdown file is never read, and an id too
-short or with no hyphen in it is left alone (``trace_ids``).
+short or with no hyphen in it is left alone (``trace_ids``), as is the task's own id when it is also
+the name of a file the task owns (``names_own_file``).
 
 ``parse_accept`` / ``lift_suggestions`` are pure. ``run`` (bottom of the file) executes the
 criteria for one node and checks scope, test tampering and regression against a baseline;
@@ -414,6 +415,17 @@ def trace_ids(plan, nid: str) -> set[str]:
     return {i for i in {nid, *plan.nodes} if _looks_like_id(i)}
 
 
+def names_own_file(plan, nid: str) -> bool:
+    """Is this task's id also the name of a file or folder it owns (`code::`, `new::`)? A task called
+    `sign-in` that owns `src/sign-in/route.ts` has to write that name to import the file, to route to it
+    or to talk about signing in, so its bare id says nothing about the plan. The ending does not count:
+    `sign-in.test.ts` is named `sign-in` too."""
+    n = plan.nodes[nid]
+    return any(part.split(".")[0] == nid
+               for path in n.fl("code") + n.fl("new")
+               for part in path.strip().split("#")[0].split("/"))
+
+
 def decision_ids(plan) -> set[str]:
     """The ids of the plan's decision nodes (`kind:: decision`), read from the plan the task belongs to
     — never from a fixed prefix — under the same rule as trace_ids: an id that does not look like an
@@ -490,14 +502,15 @@ def plan_traces(ws: str, entries: list[dict], ref: str, plan, nid: str,
     for the plan's decisions). A rename or a copy is skipped: its target reads as one whole new file,
     whose older lines are not this card's. `ref` is
     the card's base; with no base to diff against the caller passes HEAD, so the uncommitted work is
-    what gets read. The phrases stand on their own: they are looked for even when neither this task's
-    id nor any other node's id qualifies. A `generated:` path is skipped the way scope and tamper
-    skip it: a built artefact (a rebuilt web bundle) carries text this card never wrote, and the
-    builder cannot fix it inside its own files.
+    what gets read. A task named after a file it owns may write its own bare id (names_own_file); in
+    brackets it is still a citation. The phrases stand on their own: they are looked for even when
+    neither this task's id nor any other node's id qualifies. A `generated:` path is skipped the way
+    scope and tamper skip it: a built artefact (a rebuilt web bundle) carries text this card never
+    wrote, and the builder cannot fix it inside its own files.
     """
     ids = trace_ids(plan, nid)
     decisions = decision_ids(plan)
-    own = nid if _looks_like_id(nid) else ""
+    own = nid if _looks_like_id(nid) and not names_own_file(plan, nid) else ""
     hits: list[dict] = []
     seen: set[str] = set()
     for e in entries:
