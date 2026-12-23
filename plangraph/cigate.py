@@ -21,10 +21,10 @@ factory's systemd environment has no pnpm on PATH, the same trap as the plan's `
 from __future__ import annotations
 
 from .intake import git_identity_args
+from .procs import kill_tree
 import os
 import re
 import shutil
-import signal
 import subprocess
 import time
 from pathlib import Path
@@ -278,10 +278,7 @@ def _run_step(cmd: str, cwd: str, timeout: float) -> dict:
         out, _ = p.communicate(timeout=max(1.0, timeout))
     except subprocess.TimeoutExpired:
         timed_out = True
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
-            p.kill()
+        kill_tree(p)
         out, _ = p.communicate()
         out = (out or "") + f"\n[timed out after {timeout:g}s]"
     return {"cmd": cmd, "ok": (not timed_out and p.returncode == 0), "exit": None if timed_out else p.returncode,

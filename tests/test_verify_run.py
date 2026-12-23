@@ -1,11 +1,14 @@
 """verify.run: criteria, scope, tamper and regression checks against a tmp git repo."""
+import os
+import signal
 import subprocess
 import sys
+import time
 import uuid
 
 import pytest
 
-from plangraph import journal, overlays, service, verify
+from plangraph import cigate, journal, overlays, service, verify
 
 PY = sys.executable
 
@@ -87,6 +90,29 @@ def test_timeout_is_red(env):
     r = env.verify(timeout=0.5)
     assert r["ok"] is False and r["criteria"][0]["exit"] is None
     assert "timed out" in r["criteria"][0]["out_tail"]
+
+
+@pytest.mark.parametrize("run", [
+    lambda cmd, cwd: verify._sh(cmd, cwd, 2)[0] is None,
+    lambda cmd, cwd: cigate._run_step(cmd, cwd, 2)["timed_out"],
+], ids=["check", "ci step"])
+def test_timeout_stops_a_server_started_in_its_own_group(tmp_path, run):
+    # What Playwright does: the web server gets a session of its own, so killing the group misses it.
+    (tmp_path / "runner.py").write_text(
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True,\n"
+        "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "open('server.pid', 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n")
+    assert run(f"{PY} runner.py; true", str(tmp_path))
+    server = int((tmp_path / "server.pid").read_text())
+    for _ in range(50):
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(server)], capture_output=True, text=True).stdout.strip()
+        if not state or state.startswith("Z"):
+            return
+        time.sleep(0.1)
+    os.kill(server, signal.SIGKILL)
+    pytest.fail("the server was still running after the check was stopped")
 
 
 def test_outside_scope_edit(env):
