@@ -520,23 +520,28 @@ def _gate_current(plug: Path) -> bool:
 
 def _plan_boards(vault: Path, skip: str) -> dict[str, list[str]]:
     """board -> vault paths of the other live plans that name it. The plan itself is skipped whether it was named
-    relative to the vault or by absolute path, and a sample plan (`example: true`) never sends, so it holds no board."""
-    from . import model
+    relative to the vault or by absolute path, and a sample plan (`example: true`) never sends, so it holds no board.
+    A shared plan's `board:` is read from this machine's local notes, never from the raw file."""
+    from . import localnotes, model, shared
     out: dict[str, list[str]] = {}
     me = vault / skip
     for p in model.find_plans(vault):
-        if p["path"] == skip or p["superseded_by"] or _same_file(vault / p["path"], me):
+        rel = p["path"]
+        if rel == skip or p["superseded_by"] or _same_file(vault / rel, me):
             continue
         try:
-            head = (vault / p["path"]).read_text(encoding="utf-8")[:4000]
+            head = (vault / rel).read_text(encoding="utf-8")[:4000]
             meta, _ = model.split_frontmatter(head if head.count("---") >= 2 else head + "\n---")
         except OSError:
             continue
         if str(meta.get("example") or "").strip().lower() == "true":
             continue
-        b = str(meta.get("board") or "").strip()
+        if shared.entry(rel) is not None:
+            b = str(localnotes.load(rel)["meta"].get("board") or "").strip()
+        else:
+            b = str(meta.get("board") or "").strip()
         if b:
-            out.setdefault(b, []).append(p["path"])
+            out.setdefault(b, []).append(rel)
     return out
 
 

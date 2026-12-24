@@ -125,6 +125,16 @@ class Editor:
     def __init__(self, vault: Path, plan_path: str, base: dict[str, str] | None):
         self.vault = Path(vault)
         self.plan_path = plan_path
+        self._shared_plan = self._is_shared_plan()
+        if self._shared_plan:
+            from . import localnotes
+            # this edit's view of the machine's notes; renames and edits land here and it is written
+            # whole in commit(), after the files
+            self._notes: dict = localnotes.load(plan_path)
+        else:
+            self._notes = {"meta": {}, "nodes": {}}
+        self._notes_dirty = False
+        self._notes_ops: list[tuple] = []   # the changes held here, replayed onto the notes at commit
         self.plan = load_plan(self.vault, plan_path)
         cur = self.plan.file_hashes()
         if base:
@@ -142,9 +152,15 @@ class Editor:
         self.undoes: str | None = None    # the revision this batch reverts, for an undo
         self._pre: dict[str, Plan] = {plan_path: self.plan}   # each involved plan as opened: the batch's start state
         self._renamed: dict[str, str] = {}   # re-ids from renames in the batch, old id -> new id
+        self._reids: list[tuple[str, str]] = []   # every re-id this batch made, in order (old, new)
         self._finished = False
 
     # -- helpers ---------------------------------------------------------------
+    def _is_shared_plan(self) -> bool:
+        """True when this plan is registered as shared: its per-machine values live in the local notes."""
+        from . import shared
+        return shared.entry(self.plan_path) is not None
+
     def _lines(self, f: str) -> list[str]:
         return self.texts[f].split("\n")
 
@@ -153,9 +169,91 @@ class Editor:
         self.touched.add(f)
         self._reparse()
 
+    def _overlay_local(self, plan: Plan) -> None:
+        """Put this edit's local notes onto a parsed plan: the per-machine keys come from the notes held
+        here, never from the shared text."""
+        if not self._shared_plan:
+            return
+        from . import localnotes
+        for key in localnotes.META_KEYS:
+            plan.meta.pop(key, None)
+        for node in plan.nodes.values():
+            for key in localnotes.NODE_KEYS:
+                node.fields.pop(key, None)
+        for key in localnotes.META_KEYS:
+            val = self._notes["meta"].get(key)
+            if val:
+                plan.meta[key] = str(val)
+        for nid, vals in self._notes["nodes"].items():
+            node = plan.nodes.get(nid)
+            if node is None:
+                continue
+            for key in localnotes.NODE_KEYS:
+                val = vals.get(key)
+                if val:
+                    node.fields[key] = [str(val)]
+
+    @staticmethod
+    def _local_scalar(value) -> str | None:
+        """A held local value as the stripped string localnotes stores, or None when it removes the key."""
+        if value is None:
+            return None
+        if isinstance(value, (list, tuple)):
+            s = ", ".join(str(v).strip() for v in value if str(v).strip())
+        else:
+            s = str(value).strip()
+        return s or None
+
+    def _hold_node(self, nid: str, key: str, value) -> None:
+        """Hold a per-machine value for node `nid` in this edit's notes, not in the shared text."""
+        val = self._local_scalar(value)
+        cur = (self._notes["nodes"].get(nid) or {}).get(key)
+        if val != (str(cur) if cur is not None else None):
+            op = ("node", nid, key, val)
+            _apply_note_op(self._notes, op)
+            self._notes_ops.append(op)
+            self._notes_dirty = True
+        self._overlay_local(self.plan)
+
+    def _hold_meta(self, key: str, value) -> str | None:
+        """Hold a per-machine plan value in this edit's notes; returns it as the notes store it."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            val = None
+        elif isinstance(value, list):
+            items = [_meta_value(key, v) for v in value if str(v).strip()]
+            val = f"[{', '.join(items)}]" if items else None
+        else:
+            val = _meta_value(key, value) or None
+        old = self._notes["meta"].get(key)
+        if val != (str(old) if old is not None else None):
+            op = ("meta", key, val)
+            _apply_note_op(self._notes, op)
+            self._notes_ops.append(op)
+            self._notes_dirty = True
+        self._overlay_local(self.plan)
+        return val
+
+    def _notes_rename(self, old: str, new: str) -> None:
+        """Move the notes kept for node `old` to node `new` in this edit's notes.
+
+        What was kept under `new` (a removed or re-id'd-away node's notes) is dropped, not inherited,
+        and an `old` with no notes leaves `new` with none. Applied in the batch's own order, so a swap
+        or a re-used id moves the right notes.
+        """
+        if old == new:
+            return
+        nodes = self._notes["nodes"]
+        if old not in nodes and new not in nodes:
+            return
+        op = ("rename", old, new)
+        _apply_note_op(self._notes, op)
+        self._notes_ops.append(op)
+        self._notes_dirty = True
+
     def _reparse(self) -> None:
         # parse from in-memory texts by temporarily writing nothing: emulate via overlay
         self.plan = _load_from_texts(self.vault, self.plan_path, self.texts)
+        self._overlay_local(self.plan)
 
     def node(self, nid: str):
         if nid not in self.plan.nodes:
@@ -168,6 +266,12 @@ class Editor:
     # -- field edits -----------------------------------------------------------
     def set_field(self, nid: str, key: str, value) -> None:
         n = self.node(nid)
+        if self._shared_plan:
+            from . import localnotes
+            if key in localnotes.NODE_KEYS:
+                self._hold_node(n.id, key, value)
+                self.log.append(f"{n.id}.{key} = {value!r}")
+                return
         lines = self._lines(n.file)
         existing = sorted(n.field_lines.get(key, []))
         new = _fmt_field(key, value)
@@ -197,6 +301,11 @@ class Editor:
             raise OpError("A task or section can't take the id 'root' (that's the plan itself)")
         if new_id in self.plan.nodes:
             raise OpError(f"Plan already has an item with id '{new_id}'; pick another")
+        if self._shared_plan:
+            # the notes kept for the node move with it; the notes file is written at commit() so a dry
+            # run or a batch that fails later writes neither the files nor the notes
+            self._notes_rename(old_id, new_id)
+            self._overlay_local(self.plan)
         # needs:: pointing at the old id (by id or by title, in any file of this plan)
         # are re-pointed at the new one, so links keep working across the re-id
         before = self.plan
@@ -209,6 +318,7 @@ class Editor:
                 self.set_field(x.id, "needs", retok)
         self.set_field(old_id, "id", new_id)    # pin the new id (creates or replaces the id:: line)
         self._renamed[old_id] = new_id          # finish() carries node identity through the re-id
+        self._reids.append((old_id, new_id))
 
     # -- plan frontmatter ------------------------------------------------------
     def _frontmatter_span(self) -> tuple[int, int] | None:
@@ -229,6 +339,12 @@ class Editor:
         Hash-guarded and journaled like any other write (it goes through the same commit)."""
         if not META_KEY_RE.fullmatch(str(key)):
             raise OpError(f"Frontmatter key {key!r} looks wrong: use word characters, - or _ (like `superseded_by`)")
+        if self._shared_plan:
+            from . import localnotes
+            if str(key) in localnotes.META_KEYS:
+                val = self._hold_meta(str(key), value)
+                self.log.append(f"meta {key} = {val!r}" if val is not None else f"meta {key} removed")
+                return
         if value is None or (isinstance(value, str) and not value.strip()):
             new_line = None
         elif isinstance(value, list):
@@ -375,8 +491,67 @@ class Editor:
                 raise Conflict(f"Can't undo {e['rev']}: {exc}") from None
             self.touched.add(f)
         self._reparse()
+        if self._shared_plan:
+            # a re-id this revision made is put back in the local notes too; held in memory until
+            # commit() so a dry run or an undo that fails writes neither
+            for frm, to in self._undo_note_moves(e):
+                self._notes_rename(frm, to)
+            self._overlay_local(self.plan)
         self.undoes = e["rev"]
         self.log.append(f"undid {e['rev']}")
+
+    def _undo_note_moves(self, entry: dict) -> list[tuple[str, str]]:
+        """The local-note id moves (from, to), in the order to apply them, that follow the text when
+        revision `entry` is undone.
+
+        The re-ids the revision made are read back by replaying its ops on a scratch editor over the
+        texts it started from, so a rename named by a title set earlier in the batch, a `split` or a
+        `merge` (which re-ids clashing ids) count the same as when the batch was applied. An undo
+        reverses them last first, since moving one pair at a time would overwrite a pair not yet
+        moved; undoing an undo moves them forward again. An undo revision names no rename in its own
+        ops, so its `undoes` links are walked down to the apply that did; each link flips the
+        direction.
+        """
+        depth, r = 0, entry
+        while r.get("undoes"):
+            try:
+                r = journal.find_revision(self.plan_path, r["undoes"])
+            except journal.RevisionError:
+                return []
+            depth += 1
+            if depth > 50:      # a malformed chain: never loop forever
+                return []
+        steps = self._replayed_reids(r, depth)
+        if depth % 2 == 0:      # undoing the apply: last rename first, each reversed
+            return [(new, old) for old, new in reversed(steps)]
+        return list(steps)      # undoing an undo: the renames again, in their own order
+
+    def _replayed_reids(self, r: dict, depth: int) -> list[tuple[str, str]]:
+        """The re-ids revision `r` made, in order, by replaying its ops on a scratch editor over the
+        plan texts as they stood before `r` ran. Empty when the replay can't be made, so an undo of
+        an old or hand-edited revision still goes through, just without moving notes."""
+        texts = dict(self.texts)
+        if depth % 2:
+            # this undo of an undo leaves `self.texts` at r's after state; reverse r's own hunks to
+            # reach the state its ops started from
+            try:
+                for g in r.get("files") or []:
+                    f = g["file"]
+                    if f in texts:
+                        exact = journal.text_hash(texts[f]) == g.get("after_hash")
+                        texts[f] = journal.unapply(texts[f], g.get("hunks") or [], exact=exact, name=f)
+            except Exception:   # noqa: BLE001 -- unreadable hunks: move no notes
+                return []
+        try:
+            scratch = Editor(self.vault, self.plan_path, None)
+            scratch.texts = texts
+            scratch._reparse()
+            for op in r.get("ops") or []:
+                if isinstance(op, dict):
+                    scratch.apply(op)
+        except Exception:       # noqa: BLE001 -- a replay that can't be made moves no notes
+            return []
+        return list(scratch._reids)
 
     def _set_desc(self, nid: str, text: str) -> None:
         n = self.node(nid)
@@ -410,6 +585,11 @@ class Editor:
         while at > 0 and at <= len(lines) and lines[at - 1].strip() == "":
             at -= 1
         fields = {k: v for k, v in fields.items() if v not in (None, "", [])}
+        local_fields: dict = {}
+        if self._shared_plan:
+            # per-machine keys of a new node go to the local notes too, never into the shared text
+            from . import localnotes
+            local_fields = {k: fields.pop(k) for k in list(fields) if k in localnotes.NODE_KEYS}
         base_id = slugify(fields.get("id") or title)
         if base_id in self.plan.nodes:
             k = 2
@@ -419,11 +599,27 @@ class Editor:
         for k in ("needs", "code"):
             if isinstance(fields.get(k), str):
                 fields[k] = [x.strip() for x in fields[k].split(",") if x.strip()]
+        new_id = fields.get("id") or base_id
+        if self._shared_plan:
+            self._forget_old_notes(new_id)
         block = _section_lines(title, level, fields, desc)
         lines[at:at] = block + ([""] if at < len(lines) and lines[at].strip() else [])
         self._put(target_file, lines)
+        for k, v in local_fields.items():
+            self.set_field(new_id, k, v)
         self.log.append(f"added '{title}' under {par.id}")
-        return fields.get("id") or base_id
+        return new_id
+
+    def _forget_old_notes(self, nid: str) -> None:
+        """A new node starts with no local notes: drop what a node that used to have id `nid` (removed,
+        or re-id'd away) left under it. A later op in the same batch may still set them. The notes file
+        is only written at commit()."""
+        if nid in self._notes["nodes"]:
+            op = ("drop", nid)
+            _apply_note_op(self._notes, op)
+            self._notes_ops.append(op)
+            self._notes_dirty = True
+            self._overlay_local(self.plan)
 
     def _move(self, nid: str, new_parent: str) -> None:
         n, p = self.node(nid), self.node(new_parent)
@@ -696,9 +892,44 @@ class Editor:
                             f"{n.id} needs {old_end}, which moved to {post_o[0]}: its needs:: now dangles "
                             f"(cross-plan needs aren't supported; unlink or restructure)")
 
+    def _write_local(self) -> None:
+        """Write this machine's notes for a shared plan, after the plan files exist on disk.
+
+        The changes are held in memory through the batch and replayed in their own order onto the notes
+        as they are on disk now, under the plan's lock, then saved in one write, so a swap of ids, a
+        chain of renames or a rename onto a vacated id all land together and another process's notes
+        written meanwhile are kept. Nothing is written for a dry run or a batch that failed before
+        commit. On a failure the notes file is put back as it was before this batch touched it.
+        """
+        if not self._shared_plan or not self._notes_dirty:
+            return
+        from . import localnotes, shared
+        p = localnotes.notes_path(self.plan_path)
+        try:
+            had = p.read_text(encoding="utf-8") if p.is_file() else None
+        except OSError:
+            had = None
+        try:
+            with shared.locked(self.plan_path):
+                data = localnotes.load(self.plan_path)
+                for op in self._notes_ops:
+                    _apply_note_op(data, op)
+                localnotes._save(self.plan_path, data)
+        except BaseException:
+            try:
+                if had is None:
+                    p.unlink(missing_ok=True)
+                else:
+                    _write_atomic(p, had)
+            except OSError:
+                pass
+            raise
+        self._notes_dirty = False
+
     def commit(self) -> dict:
         """Write every touched file, or none: all hashes are checked first, then the target file is written
-        before the source (a crash in between duplicates a section rather than losing it)."""
+        before the source (a crash in between duplicates a section rather than losing it). On a shared plan
+        the held local notes are written after the files, so a failed batch leaves neither changed."""
         order = sorted(self.touched, key=lambda f: (f in self.plan.files, f))
         for f in order:
             disk = (self.vault / f).read_text(encoding="utf-8")
@@ -709,6 +940,7 @@ class Editor:
             for f in order:
                 _write_atomic(self.vault / f, self.final_text(f))
                 done.append(f)
+            self._write_local()
         except BaseException:
             for f in done:  # best-effort restore of what was already replaced
                 try:
@@ -740,6 +972,45 @@ class Editor:
                         "hunks": journal.hunks_between(before, after),
                         "sections": _changed_sections(f, old, new)})
         return out
+
+
+def _apply_note_op(data: dict, op: tuple) -> None:
+    """Apply one held notes change to a notes dict `{"meta": {...}, "nodes": {...}}`.
+
+    `("meta", key, value)`, `("node", id, key, value)`, `("rename", old, new)` or `("drop", id)`. A
+    `value` of None removes the key, and an emptied node entry goes too. A rename drops whatever was
+    kept under `new` and puts `old`'s notes there (nothing when `old` had none), applied in the
+    order the batch made them so a swap or a re-used id moves the right notes.
+    """
+    kind = op[0]
+    meta, nodes = data["meta"], data["nodes"]
+    if kind == "meta":
+        _, key, val = op
+        if val is None:
+            meta.pop(key, None)
+        else:
+            meta[key] = val
+    elif kind == "node":
+        _, nid, key, val = op
+        cur = nodes.get(nid) or {}
+        if val is None:
+            cur.pop(key, None)
+            if cur:
+                nodes[nid] = cur
+            else:
+                nodes.pop(nid, None)
+        else:
+            cur[key] = val
+            nodes[nid] = cur
+    elif kind == "rename":
+        _, old, new = op
+        if old != new:
+            moved = nodes.pop(old, None)
+            nodes.pop(new, None)
+            if moved:
+                nodes[new] = moved
+    elif kind == "drop":
+        nodes.pop(op[1], None)
 
 
 def resolve_plan_file(vault: Path, into: str, from_file: str = "") -> str:
