@@ -141,6 +141,36 @@ def _git_identity_set(monkeypatch):
     return real   # the real reader, for the test that checks it
 
 
+@pytest.fixture()
+def own_group_server(tmp_path):
+    """A command that starts a server in a process group of its own, as Playwright does, and then hangs.
+    `.cmd` runs it; `.stopped()` says whether the server went away (and ends it when it did not)."""
+    import signal
+    import subprocess
+    import sys
+    import time
+    from types import SimpleNamespace
+    script, pidfile = tmp_path / "own_group_server.py", tmp_path / "server.pid"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True,\n"
+        "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n")
+
+    def stopped() -> bool:
+        pid = int(pidfile.read_text())
+        for _ in range(50):
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+            if not state or state.startswith("Z"):
+                return True
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        return False
+
+    return SimpleNamespace(cmd=[sys.executable, str(script)], pidfile=pidfile, stopped=stopped)
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "live: needs a live Hermes Agent or a headless Chromium; CI deselects these (-m 'not live')")
 

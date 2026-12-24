@@ -172,3 +172,21 @@ def test_chat_api_takes_new_thread_ids_and_returns_the_plan(tmp_path, monkeypatc
     assert c.post("/api/chat", json={"path": "new:api1", "text": "a recipe site"}).status_code == 200
     t = wait("new:api1")
     assert c.get("/api/chat", params={"path": "new:api1"}).json()["plan"] == t["plan"] == "Projects/Recipes/Plan.md"
+
+
+@pytest.mark.parametrize("how", ["time limit", "stop button"])
+def test_an_agent_that_is_stopped_takes_its_server_with_it(tmp_path, monkeypatch, own_group_server, how):
+    f = tmp_path / "agent.yaml"
+    f.write_text(json.dumps({"name": "Helper", "command": own_group_server.cmd, "format": "text",
+                             "timeout": 2 if how == "time limit" else 60}))
+    monkeypatch.setenv("PLANGRAPH_AGENT", str(f))
+    monkeypatch.setenv("PLANGRAPH_JOURNAL_DIR", str(tmp_path / "j"))
+    agent.send("P/a.md", "start the site", vault=tmp_path)
+    if how == "stop button":
+        for _ in range(100):
+            if own_group_server.pidfile.exists() and own_group_server.pidfile.read_text():
+                break
+            time.sleep(0.05)
+        agent.stop("P/a.md")
+    wait("P/a.md")
+    assert own_group_server.stopped()
