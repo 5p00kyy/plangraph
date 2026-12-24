@@ -83,6 +83,8 @@ SCHEMA: tuple[Setting, ...] = (
     _s("notify.target", "general", "Where the factory messages you", "Where the factory tells you a task is stuck: a channel "
        "like `telegram` or `discord:#ops`, or `off` to send nothing at all. Empty uses the home channel. A plan's own "
        "`notify:` line wins.", "str", "", order=6),
+    _s("github.name", "general", "Your GitHub name", "The GitHub username you work on shared plans as. Empty asks "
+       "`gh` who is signed in. Shared plans use it to tell you from the other people on the plan.", "str", "", order=7),
     # ---- roles ----------------------------------------------------------------------------------------------
     _s("roles.builder", "roles", "Builder", "Writes the code for each task.", "str", "builder", order=1),
     _s("roles.reviewer", "roles", "Reviewer", "Checks finished work before it lands. Best on a different model from the builder.",
