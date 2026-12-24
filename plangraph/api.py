@@ -120,6 +120,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import see
 from . import service as svc
+from . import shared
 from .ops import Conflict, OpError
 from .registry import HermesMissing
 
@@ -266,6 +267,27 @@ def _run(fn, *a, **kw):
         raise _err(e) from e
 
 
+def _shared_plan(path: str) -> bool:
+    """True when `path` names a shared plan, so a write to it can wait on `shared.locked`."""
+    try:
+        return shared.entry(svc._safe_rel(path)) is not None
+    except Exception:  # noqa: BLE001 - an unusable path or damaged shared.json is refused by the write itself
+        return False
+
+
+async def _write_off_loop_if_shared(path: str, fn, *a, **kw):
+    """Run a write off the event loop when it is for a shared plan, else on it as before.
+
+    A write to a shared plan takes the plan lock and pulls and pushes, so it can wait a whole
+    `shared.TIMEOUT` while a background refresh pull holds the lock or the remote hangs. A worker
+    thread keeps the event loop answering requests, SSE and shutdown meanwhile. Unshared writes
+    stay on the event loop, serialised as they always were.
+    """
+    if _shared_plan(path):
+        return await asyncio.to_thread(fn, *a, **kw)
+    return fn(*a, **kw)
+
+
 @app.get("/api/version")
 def api_version():
     """The plangraph release this server runs (pyproject.toml is the one source) and the UI build id.
@@ -326,10 +348,14 @@ async def apply(req: Request):
     body = _body(await req.json(), "path")
     path, ops, base = body["path"], body.get("ops") or [], body.get("base")
     if body.get("dry_run"):
-        res = _run(svc.apply, path, ops, base, True, "web")
-        gates = _run(svc.needs_proposal, path, ops, str(body.get("source") or ""), "web")
-        return {**res, "gates": gates}
-    r = _run(svc.apply_or_propose, path, ops, base, "web", str(body.get("source") or ""), str(body.get("reason") or ""))
+        def dry():
+            res = _run(svc.apply, path, ops, base, True, "web")
+            gates = _run(svc.needs_proposal, path, ops, str(body.get("source") or ""), "web")
+            return {**res, "gates": gates}
+        return await _write_off_loop_if_shared(path, dry)
+    r = await _write_off_loop_if_shared(
+        path, _run, svc.apply_or_propose, path, ops, base, "web",
+        str(body.get("source") or ""), str(body.get("reason") or ""))
     if r["applied"]:
         return r["result"]
     pid = r["proposal"]["id"]
@@ -801,13 +827,17 @@ def proposal_get(path: str, id: str):
 @app.post("/api/proposal/accept")
 async def proposal_accept(req: Request):
     b = _body(await req.json(), "path", "id")
-    return _prun(svc.proposal_accept, b["path"], b["id"], "web", bool(b.get("override")), str(b.get("note") or ""))
+    return await _write_off_loop_if_shared(
+        b["path"], _prun, svc.proposal_accept, b["path"], b["id"], "web",
+        bool(b.get("override")), str(b.get("note") or ""))
 
 
 @app.post("/api/proposal/drop")
 async def proposal_drop(req: Request):
     b = _body(await req.json(), "path", "id")
-    return _prun(svc.proposal_drop, b["path"], b["id"], b.get("reason") or "", "web")
+    # Off the loop for a shared plan too: an accept hanging on a pull holds the proposal store's lock.
+    return await _write_off_loop_if_shared(
+        b["path"], _prun, svc.proposal_drop, b["path"], b["id"], b.get("reason") or "", "web")
 
 
 @app.post("/api/proposal/redraft")
@@ -1508,6 +1538,66 @@ async def tick(req: Request):
     from . import factory
     b = await req.json()
     return await asyncio.to_thread(_run, factory.tick, b["path"])
+
+
+# ------------------------------------------------------------------ shared refresh --
+# A shared plan is also edited on another machine. One daemon loop starts a pull for every shared plan
+# not checked within REFRESH_EVERY seconds (shared.start_due, one daemon thread per plan); /api/events
+# notices the plan file change on disk, so the page needs nothing new. The loop runs whether or not the
+# factory runner is on. It is never awaited, and writes to a shared plan run in a worker thread
+# (`_write_off_loop_if_shared`): a git call hanging until shared.TIMEOUT holds up neither the event loop
+# nor shutdown, and the loop does not wait for a pass to finish, so a hung plan does not delay another.
+REFRESH_EVERY = 60.0
+# How often the background loop wakes to ask `start_due` which plans are due. Shorter than REFRESH_EVERY:
+# each plan is pulled on the first wake at least `every` seconds after its last check. Waking exactly every
+# `every` would land just before a plan is due (its check is stamped after the pull) and skip a whole turn.
+REFRESH_TICK = 1.0
+_REFRESH_LOCK = threading.Lock()
+_REFRESH_STOP = threading.Event()
+_REFRESH_THREAD: threading.Thread | None = None
+
+
+def _refresh_loop(stop: threading.Event, every: float) -> None:
+    step = max(0.01, min(every / 10.0, REFRESH_TICK))
+    while not stop.is_set():
+        try:
+            shared.start_due(every)
+        except Exception:  # noqa: BLE001 - the loop must outlive one bad pass or a damaged shared.json
+            pass
+        if stop.wait(step):
+            return
+
+
+def start_refresh(every: float | None = None) -> threading.Thread:
+    """Start the one background loop that pulls due shared plans; return its daemon thread."""
+    global _REFRESH_STOP, _REFRESH_THREAD
+    with _REFRESH_LOCK:
+        t = _REFRESH_THREAD
+        if t is not None and t.is_alive() and not _REFRESH_STOP.is_set():
+            return t
+        stop = threading.Event()
+        _REFRESH_STOP = stop
+        t = threading.Thread(target=_refresh_loop,
+                             args=(stop, REFRESH_EVERY if every is None else every),
+                             daemon=True, name="shared-refresh")
+        _REFRESH_THREAD = t
+        t.start()
+        return t
+
+
+def stop_refresh() -> None:
+    """Ask the background refresh loop to stop. Never waits: a pull may be inside a git timeout."""
+    _REFRESH_STOP.set()
+
+
+@app.on_event("startup")
+async def _start_shared_refresh() -> None:
+    start_refresh()
+
+
+@app.on_event("shutdown")
+async def _stop_shared_refresh() -> None:
+    stop_refresh()
 
 
 async def _autopilot_loop() -> None:

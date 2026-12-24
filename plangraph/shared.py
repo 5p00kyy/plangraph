@@ -9,7 +9,9 @@ and try again. A remote that cannot be reached, or refuses the login, raises `Of
 
 What is kept on this machine lives in `paths.state_dir()/shared.json`, keyed by the plan's path in the plans
 folder: the repository url, where the clone is, the hash `seen` of the text last fetched or pushed, and
-`kept`, the name of the file a hand edit was saved to when the other person had changed the plan first. The
+`kept`, the name of the file a hand edit was saved to when the other person had changed the plan first.
+`checked` is when the plan was last pulled, `reached_at` when the remote was last reached (the last good
+copy), and `offline_since` when it first couldn't be reached, cleared by the next pull that reaches it. The
 file is read again only when its mtime changes, and an unknown plan is answered from it without running git.
 Every change to it reads the file again from disk under a lock shared by all processes, so two plans written
 at once keep each other's records.
@@ -78,13 +80,20 @@ def _damaged(path: Path) -> Exception:
 
 @dataclass
 class Shared:
-    """One shared plan: its repository url, the local clone of the plan branch, and the hash last seen."""
+    """One shared plan: its repository url, the local clone of the plan branch, and the hash last seen.
+
+    `checked` is the time of the last pull attempt (for `refresh_due`), `reached_at` the time the remote was
+    last reached, and `offline_since` the time it first couldn't be reached since then, all epoch seconds.
+    """
 
     rel: str
     url: str
     clone: Path
     seen: str
     kept: str | None = None
+    checked: float | None = None
+    reached_at: float | None = None
+    offline_since: float | None = None
 
 
 _STATE_LOCK = threading.RLock()
@@ -197,6 +206,15 @@ def _save_state(data: dict) -> None:
             _STATE_CACHE[str(p)] = (stamp, data)
 
 
+def _when(value) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _shared_from(rel: str, d) -> Shared | None:
     if not isinstance(d, dict):
         return None
@@ -206,7 +224,9 @@ def _shared_from(rel: str, d) -> Shared | None:
     if not url or not clone or not seen:
         return None
     kept = str(d["kept"]) if d.get("kept") else None
-    return Shared(rel=rel, url=url, clone=Path(clone), seen=seen, kept=kept)
+    return Shared(rel=rel, url=url, clone=Path(clone), seen=seen, kept=kept,
+                  checked=_when(d.get("checked")), reached_at=_when(d.get("reached_at")),
+                  offline_since=_when(d.get("offline_since")))
 
 
 def entry(rel: str) -> Shared | None:
@@ -448,8 +468,24 @@ def _push_locked(rel: str, s: Shared, text: str, message: str) -> bool:
         raise _error("push", p)
     _set_ref(clone, f"refs/remotes/origin/{BRANCH}", commit)
     _reset(clone, commit)
-    _update(rel, seen=sha(text))
+    now = time.time()
+    _update(rel, seen=sha(text), checked=now, reached_at=now, offline_since=None)
     return True
+
+
+def _record_offline(rel: str) -> None:
+    """Remember when a shared plan first couldn't be reached since it last was; the last good copy stays.
+
+    Best effort: failing to write the record must not replace the Offline error the caller needs.
+    """
+    try:
+        s = entry(rel)
+        if s is None:
+            return
+        since = s.offline_since if s.offline_since is not None else time.time()
+        _update(rel, offline_since=since)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def push(rel: str, text: str, message: str) -> bool:
@@ -460,7 +496,12 @@ def push(rel: str, text: str, message: str) -> bool:
     reason for any other refusal (a protected branch, say).
     """
     with locked(rel):
-        return _push_locked(rel, _need(rel), text, message)
+        s = _need(rel)
+        try:
+            return _push_locked(rel, s, text, message)
+        except Offline:
+            _record_offline(rel)
+            raise
 
 
 def _plan_path(rel: str) -> Path:
@@ -520,12 +561,21 @@ def pull(rel: str) -> bool:
     True when the remote text differs from `seen` and was written to the plans folder. A hand edit (the
     plan file's hash isn't `seen`) goes out as "Edit the plan by hand" when the remote hasn't moved; when it
     has, the edited text is saved beside the plan, its name recorded as `kept`, and the remote version taken.
+    Records `checked` on every attempt, `reached_at` and clears `offline_since` when the fetch works, and
+    records `offline_since` when the remote can't be reached, leaving the last good copy on disk.
     """
     with locked(rel):
         s = _need(rel)
         clone = Path(s.clone)
+        s = _update(rel, checked=time.time())
         for _ in range(3):
-            tip = _fetch(clone)
+            try:
+                tip = _fetch(clone)
+            except Offline:
+                _record_offline(rel)
+                raise
+            now = time.time()
+            s = _update(rel, checked=now, reached_at=now, offline_since=None)
             remote_text = _show_file(clone, tip)
             rhash = sha(remote_text)
             _reset(clone, tip)              # drop an unpushed commit left by a crash; sync the worktree
@@ -540,13 +590,113 @@ def pull(rel: str) -> bool:
                 s = _update(rel, **changes)
                 return True
             if local_text is not None and local_hash != s.seen:
-                if _push_locked(rel, s, local_text, HAND_EDIT_MESSAGE):
+                try:
+                    landed = _push_locked(rel, s, local_text, HAND_EDIT_MESSAGE)
+                except Offline:
+                    _record_offline(rel)
+                    raise
+                if landed:
                     return False
                 # Someone else was first between our fetch and push; fetch again and save the edit.
                 s = entry(rel) or s
                 continue
             return False
         return False
+
+
+# ------------------------------------------------------------- refresh
+
+# Plans with a pull running right now. The background loop asks again on every wake while one remote hangs
+# until TIMEOUT, so a plan being pulled is left alone instead of a second pull stacking up behind its lock.
+_INFLIGHT: set[str] = set()
+_INFLIGHT_LOCK = threading.Lock()
+
+
+def _release(rel: str) -> None:
+    with _INFLIGHT_LOCK:
+        _INFLIGHT.discard(rel)
+
+
+def _claim_due(now: float, every: float) -> list[str]:
+    """Registered plans due for a pull and not being pulled, sorted by path; marks each one in flight.
+
+    A pull stamps `checked` when it starts, so a plan is due again `every` seconds later even while its
+    previous pull is still hanging. The in-flight mark keeps that from starting a second pull on it.
+    """
+    data = _state()
+    claimed: list[str] = []
+    with _INFLIGHT_LOCK:
+        for rel in sorted(data):
+            s = _shared_from(rel, data[rel])
+            if s is None or rel in _INFLIGHT:
+                continue
+            if s.checked is not None and now - s.checked < every:
+                continue
+            _INFLIGHT.add(rel)
+            claimed.append(rel)
+    return claimed
+
+
+def _pull_inflight(rel: str) -> bool:
+    """Pull one plan claimed by `_claim_due`, releasing the in-flight mark whatever happens."""
+    try:
+        return pull(rel)
+    except Exception:  # noqa: BLE001 - one broken plan must not stop the rest
+        return False
+    finally:
+        _release(rel)
+
+
+def _spawn(due: list[str], target) -> list[threading.Thread]:
+    """One daemon thread per claimed plan; a plan whose thread can't start is released, not left in flight."""
+    threads: list[threading.Thread] = []
+    try:
+        for rel in due:
+            t = threading.Thread(target=target, args=(rel,), daemon=True, name="shared-refresh-plan")
+            t.start()
+            threads.append(t)
+    except RuntimeError:
+        for rel in due[len(threads):]:
+            _release(rel)
+        raise
+    return threads
+
+
+def start_due(every: float = 60.0) -> list[str]:
+    """Start a pull for each due plan not already being pulled; return the paths started, without waiting.
+
+    The background loop in api.py calls this on each wake, so one plan's remote hanging until TIMEOUT
+    holds up neither another plan nor the next look, and a plan still being pulled is not started again.
+    """
+    due = _claim_due(time.time(), every)
+    if due:
+        _spawn(due, _pull_inflight)
+    return due
+
+
+def refresh_due(every: float = 60.0) -> list[str]:
+    """Pull each registered shared plan not pulled within `every` seconds; return the ones that changed.
+
+    One daemon thread per due plan, so a remote that hangs until TIMEOUT holds up neither another plan
+    nor process shutdown. Waits for every plan it started; a plan already being pulled (by another caller
+    or the background loop's `start_due`) is skipped rather than pulled twice. A plan whose remote can't
+    be reached keeps its last good copy and gets `offline_since` until a pull reaches the remote again.
+    One plan's error never stops the others.
+    """
+    due = _claim_due(time.time(), every)
+    if not due:
+        return []
+    changed: set[str] = set()
+    lock = threading.Lock()
+
+    def one(rel: str) -> None:
+        if _pull_inflight(rel):
+            with lock:
+                changed.add(rel)
+
+    for t in _spawn(due, one):
+        t.join()
+    return [rel for rel in due if rel in changed]
 
 
 # ------------------------------------------------------------- register
