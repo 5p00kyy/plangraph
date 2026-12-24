@@ -21,7 +21,7 @@ size:: S|M|L|XL
 kind:: task|decision|milestone|gate|risk|research
 type:: feat|fix|docs|test|chore|refactor   (names the task's branch: <type>/<task id>, e.g. fix/landing-lock)
 status:: idea|next|active|review|blocked|done|dropped
-owner:: you                       (you, me or owner = you; anything else is someone else's)
+owner:: you                       (only you, me or owner keeps the task from a builder; no other name does. On a decision or gate, another name takes it off your list. check warns about a name that is no Hermes profile or role)
 card:: t_1234abcd                 (Kanban card: live status overlay)
 branch:: feature/x                (git: ahead/behind/merged overlay)
 plan:: [[Sub plan]]               (children continue in another file)

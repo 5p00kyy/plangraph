@@ -31,7 +31,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from .checks import validate_accept
-from .model import Plan, effective_repo, resolve_need
+from .model import WHOS, Plan, effective_repo, resolve_need
 from .verify import legacy_manual, parse_accept
 
 FINISHED = {"done", "dropped"}
@@ -240,6 +240,78 @@ def owner_held(owner: str | None) -> str | None:
     if not OWNER_SELF_RE.match(o):
         return None
     return "me" if o.lower() == "me" else "you"
+
+
+# ---- names on a task that mean nothing here -------------------------------------
+# A task's `who::` names who does it (model.WHOS); its `owner::` is the owner (you/me/owner), a
+# Hermes profile or a role this install knows. Any other name parses fine and changes nothing:
+# `who:: bo` falls back to inference (usually the builder), `owner:: bo` does not hold the task
+# from the builder. Warn once per field and name, with a count when several open tasks carry it.
+# A warning, not a refusal: existing plans carry agent names.
+def _known_owner_names() -> set[str]:
+    """Lower-cased names `owner::` may carry besides you/me/owner: Hermes profiles and build roles here."""
+    names: set[str] = set()
+    try:
+        from . import registry
+        names.update(str(n).strip().lower() for n in registry.profile_names() if str(n).strip())
+    except Exception:  # noqa: BLE001 - an unreadable Hermes home leaves only the roles
+        pass
+    try:
+        from . import settings
+        names.update(str(getattr(r, "name", "")).strip().lower() for r in settings.all_roles())
+    except Exception:  # noqa: BLE001 - a broken settings store must not take the plan check down
+        pass
+    return names - {""}
+
+
+def _unknown_name_checks(plan: Plan, open_leaves: list[str]) -> list[dict]:
+    """unknown-name (warn): one warning per (field, name) for an open task whose `who::` is not a who
+    word, or whose `owner::` is neither the owner nor a Hermes profile or role this install knows."""
+    candidates: list[tuple[str, str, str]] = []   # (field, name as written, node id)
+    for l in open_leaves:
+        n = plan.nodes[l]
+        w = n.f("who").strip()
+        if w and w.lower() not in WHOS:
+            candidates.append(("who", w, l))
+        o = n.f("owner").strip()
+        if o and not OWNER_SELF_RE.match(o):
+            candidates.append(("owner", o, l))
+    if not candidates:
+        return []
+    known = _known_owner_names()
+    groups: dict[tuple[str, str], list[str]] = {}
+    shown: dict[tuple[str, str], str] = {}
+    for field, raw, node in candidates:
+        key = (field, raw.lower())
+        if field == "owner" and key[1] in known:
+            continue
+        if key not in groups:
+            groups[key] = []
+            shown[key] = raw
+        groups[key].append(node)
+    out: list[dict] = []
+    for key, node_ids in groups.items():
+        field, _low = key
+        name, count = shown[key], len(node_ids)
+        if count > 1:
+            if field == "who":
+                msg = (f"On {count} tasks, `who:: {name}` isn't one of you, agent, researcher or builder: "
+                       f"plangraph ignores it and infers who does them. Use `who:: you` to hold them, or "
+                       f"share the plan and let {name} take them.")
+            else:
+                msg = (f"On {count} tasks, `owner:: {name}` doesn't keep plangraph from sending them. "
+                       f"Use `who:: you` to hold them, or share the plan and let {name} take them.")
+        elif field == "who":
+            msg = (f"`who:: {name}` isn't one of you, agent, researcher or builder: plangraph ignores it "
+                   f"and infers who does this. Use `who:: you` to hold it, or share the plan and let "
+                   f"{name} take it.")
+        else:
+            msg = (f"`owner:: {name}` doesn't keep plangraph from sending this. Use `who:: you` to hold "
+                   f"it, or share the plan and let {name} take it.")
+        out.append({"code": "unknown-name", "severity": "warn", "node": node_ids[0], "msg": msg})
+    return out
+
+
 # accept:: lines a machine already runs (verify.py kinds) or an owner checks (you:).
 TYPED_ACCEPT_RE = re.compile(r"^(run|test|file|screen|look|you):[ \t]+\S", re.IGNORECASE)
 _SCREEN_RE_LINE = re.compile(r"^screen:[ \t]+\S", re.IGNORECASE)
@@ -1454,6 +1526,8 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     # code, same-wave clashes over coupled code — plus missing-anchor-open, which works
     # for any plan with a local repo, map or not
     checks.extend(_system_map_checks(plan, open_leaves, waves))
+    # `who::`/`owner::` names that are not who words, the owner, a Hermes profile or a role here
+    checks.extend(_unknown_name_checks(plan, open_leaves))
     if graph_error:
         # A broken code map says so: the graph is unavailable, so soft clashes were not computed
         checks.append({"code": "graph-error", "severity": "info", "node": None,
