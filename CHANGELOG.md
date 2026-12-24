@@ -11,6 +11,7 @@ All notable changes to plangraph are recorded here. The format follows
 - You now get a message when a task stops and needs you on any plan that runs by itself. Before, only plans with `flow: lane` sent one; on every other plan a stopped task waited without a word. If you never picked a place for these messages, the first one from each plan says why it came to that chat and where to change it.
 - A check stopped for running too long now takes everything it started with it. A web server left behind by a stopped browser test kept running, and the next check then failed because the server was already there. The same now holds when a builder's checks run out of time at hand-off, and when you stop the agent in the chat panel or it reaches its time limit.
 - Work a reviewer had approved after running the tests no longer waits for you because its summary didn't mention the command. On plans with `flow: lane`, plangraph now also looks at what the reviewer ran.
+- Finished work now lands when the branch a plan builds on isn't checked out anywhere. Before, the first task that finished after another one had landed was refused, and everything waiting on it stopped.
 
 ## [0.4.0] - 2026-12-14
 

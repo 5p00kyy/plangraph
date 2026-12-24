@@ -1203,8 +1203,9 @@ def _merge_card_worktree(repo: str, wt: str, base: str | None = None, regen: dic
 def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict | None = None,
                   rel: str = "", node: str = "", card: str = "") -> dict | None:
     """Land branch `b` onto `base` (the plan's `workspace: worktrees:<base>` branch), wherever `base` lives: in the
-    worktree that has it checked out (refused when that worktree has uncommitted changes), or in place with a
-    fast-forward (`git fetch . <card>:<base>`) when it is not checked out anywhere. When `base` is the branch
+    worktree that has it checked out (refused when that worktree has uncommitted changes), or, when it is not
+    checked out anywhere, in place with a fast-forward (`git fetch . <card>:<base>`), else with a merge made in
+    a throwaway worktree (`_merge_in_throwaway`). When `base` is the branch
     the repo: checkout itself has out — or `base` is None — the merge happens in the repo, as before. On
     conflict nothing is half-merged (merge aborted) and the card worktree (`wt`, when there is one) is kept for
     a rework; returns {'error': ...} then. On success the worktree and the branch are removed. The branch the
@@ -1216,12 +1217,12 @@ def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict
         where = _worktree_path_of_branch(repo, base)
         if where is None:
             r = g(repo, "fetch", ".", f"{b}:{base}")  # no '+': only a fast-forward moves the base
-            if r.returncode == 0:
-                _finish_card_branch(repo, wt, b, base, rel, node, card)
-                return None
-            return {"error": f"landing {b} onto {base}: not a fast-forward, and {base} is not checked "
-                             f"out in any worktree; check out {base} and land the merge there: "
-                             + (r.stderr or r.stdout).strip()[-200:]}
+            if r.returncode != 0:   # another task landed since this one started
+                err = _merge_in_throwaway(repo, b, base, where_, regen, rel)
+                if err:
+                    return err
+            _finish_card_branch(repo, wt, b, base, rel, node, card)
+            return None
         if where != repo:
             dirty = g(where, "status", "--porcelain", "--untracked-files=no").stdout.strip()
             if dirty:
@@ -1229,16 +1230,55 @@ def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict
                                  f"uncommitted changes; commit or stash them there first, then land "
                                  f"again: {dirty[:200]}"}
             target = where
-    r = g(target, "merge", "--no-edit", b)
-    if r.returncode != 0 and _resolve_generated(target, regen):
-        r = g(target, "commit", "--no-edit")
-    if r.returncode != 0:
-        g(target, "merge", "--abort")
-        into = "the plan repo" if target == repo else f"{base} at {target}"
-        return {"error": f"landing {b}: merging into {into} conflicted; the work is kept at {where_}: "
-                         + (r.stderr or r.stdout).strip()[-200:]}
+    err = _merge_at(target, b, "the plan repo" if target == repo else f"{base} at {target}", where_, regen)
+    if err:
+        return err
     _finish_card_branch(repo, wt, b, base, rel, node, card)
     return None
+
+
+def _merge_at(target: str, b: str, into: str, where_: str, regen: dict | None, message: str = "") -> dict | None:
+    """Merge branch `b` into whatever the worktree `target` has out. On conflict the merge is aborted, nothing is
+    left half-merged and {'error': ...} comes back; `into` and `where_` only word that error."""
+    r = _git_out(target, "merge", *(["-m", message] if message else ["--no-edit"]), b)
+    if r.returncode != 0 and _resolve_generated(target, regen):
+        r = _git_out(target, "commit", "--no-edit")
+    if r.returncode == 0:
+        return None
+    _git_out(target, "merge", "--abort")
+    return {"error": f"landing {b}: merging into {into} conflicted; the work is kept at {where_}: "
+                     + (r.stderr or r.stdout).strip()[-200:]}
+
+
+def _merge_in_throwaway(repo: str, b: str, base: str, where_: str, regen: dict | None, rel: str) -> dict | None:
+    """Merge `b` onto `base` when no worktree has `base` checked out and it has moved on since `b` started: in a
+    detached worktree of its tip, made for this merge and removed after it. `base` only moves when the merge is
+    whole, and only from the tip it was made on, so a landing that got there first is never overwritten."""
+    from . import cigate, dispatch   # lazily: both import this module
+    tip = _git_out(repo, "rev-parse", "--verify", "-q", f"refs/heads/{base}^{{commit}}").stdout.strip()
+    if not tip:
+        return {"error": f"landing {b}: there is no branch {base} to land on; the work is kept at {where_}"}
+    path = str(Path(repo).resolve().parent / dispatch.WORKTREE_DIR / "_land" / re.sub(r"[^A-Za-z0-9._-]+", "-", base))
+    if Path(path).exists():   # left by a landing that was cut short
+        cigate._drop_copy(repo, path, rel)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    r = _git_out(repo, "worktree", "add", "--quiet", "--detach", path, tip)
+    if r.returncode != 0:
+        return {"error": f"landing {b} onto {base}: could not make a working copy to merge in; the work is kept at "
+                         f"{where_}: " + (r.stderr or r.stdout).strip()[-200:]}
+    try:
+        dispatch._link_toolchain(repo, path)   # the plan's `rebuild:` may need it
+        err = _merge_at(path, b, base, where_, regen, f"Merge branch '{b}' into {base}")
+        if err:
+            return err
+        head = _git_out(path, "rev-parse", "HEAD").stdout.strip()
+        r = _git_out(repo, "update-ref", "-m", f"merge {b}", f"refs/heads/{base}", head, tip)
+        if r.returncode != 0:
+            return {"error": f"landing {b}: {base} moved while the merge was made; the work is kept at {where_}: "
+                             + (r.stderr or r.stdout).strip()[-200:]}
+        return None
+    finally:
+        cigate._drop_copy(repo, path, rel)
 
 
 def _resolve_generated(target: str, regen: dict | None) -> bool:
@@ -1447,8 +1487,8 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True, m
     """When the plan opts in (`commit_on_accept: true`), commit just the files this node owns.
     With `workspace: worktrees:<base>` the commit happens in the card's own worktree and its
     branch is then landed onto the base branch, wherever that branch lives: in the worktree
-    that has it checked out (refused while that worktree has uncommitted changes), in place by
-    fast-forward when it is not checked out anywhere, or in the repo itself when it is the
+    that has it checked out (refused while that worktree has uncommitted changes), without any
+    checkout when no worktree has it (`_merge_branch`), or in the repo itself when it is the
     branch the repo: checkout has out. On conflict the worktree is kept and {'error': ...} is
     returned. In every mode the worktree is cleaned up once its work is landed. Returns the
     short sha, None (nothing to commit / not opted in) or {"error": ...}.
