@@ -435,7 +435,9 @@ def load_plan(vault: Path, relpath: str, reader=None) -> Plan:
     plan_meta: list[dict] = [{}]
     root = parse_into(relpath, None, 0, {relpath}) or "root"
     title = nodes[root].title
-    return Plan(path=relpath, title=title, meta=plan_meta[0], nodes=nodes, root=root, files=files, warnings=warnings)
+    plan = Plan(path=relpath, title=title, meta=plan_meta[0], nodes=nodes, root=root, files=files, warnings=warnings)
+    from . import localnotes   # lazy: localnotes imports shared, which imports this module
+    return localnotes.lay_over(plan)
 
 
 def _read_body(node: Node, lines: list[str]) -> None:

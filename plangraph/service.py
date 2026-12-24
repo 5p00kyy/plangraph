@@ -7,7 +7,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import journal, overlays as ov, system
+from . import journal, localnotes, overlays as ov, paths, shared, system
 from . import context as cpack
 from .analysis import analyse, downstream
 from .model import WHOS, Plan, find_plans, load_plan, resolve_link, resolve_need, superseded_by
@@ -212,8 +212,9 @@ def _new_entries(node) -> set[str]:
 # ---- view cache ------------------------------------------------------------------------------------
 # One view costs ~0.6 s warm (a git call per repo question, the journal read whole, the analysis), and the web asks
 # for it on every poll, every sheet open and /api/node. The answer only changes when something it reads changes, so
-# it is kept under a key of: the plan's files, the plan's journal and autopilot.json (mtime and size), the Kanban
-# databases (and their -wal files, where an open card's state lands) and the repo's HEAD/index. A short ceiling
+# it is kept under a key of: the plan's files, the plan's journal and autopilot.json (mtime and size), this
+# machine's notes for the plan and shared.json, the Kanban databases (and their -wal files, where an open
+# card's state lands) and the repo's HEAD/index. A short ceiling
 # (_VIEW_TTL) bounds what the key cannot see (an edit in the working tree, a clock-driven line).
 _VIEW_TTL = 20.0
 # Off for library callers (the CLI, the factory loop, tests that fake Kanban in-process: a fake the key cannot see
@@ -233,7 +234,8 @@ def _stamp(p: Path) -> tuple[int, int] | None:
 
 def _view_key(rel: str, files: list[str], repo: str | None, overlays: bool = True) -> tuple:
     parts = [str(VAULT), str(journal.journal_dir()), tuple(_stamp(VAULT / f) for f in files),
-             _stamp(journal.plan_file(rel)), _stamp(journal.journal_dir() / "autopilot.json")]
+             _stamp(journal.plan_file(rel)), _stamp(journal.journal_dir() / "autopilot.json"),
+             _stamp(localnotes.notes_path(rel)), _stamp(paths.state_dir() / shared.STATE_NAME)]
     if overlays:   # a bare view never reads a board, so a card moving on any board must not drop it
         kan = []
         for _b, db in ov.kanban_dbs():
