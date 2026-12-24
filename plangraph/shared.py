@@ -70,6 +70,12 @@ class Offline(RuntimeError):
     """The repository can't be reached or refuses the login. Nothing was written to it."""
 
 
+def _damaged(path: Path) -> Exception:
+    """The plain error for a shared.json that is there but cannot be read or parsed."""
+    return ops.OpError(
+        f"The list of shared plans on this computer is damaged, so nothing was changed. The file is {path}")
+
+
 @dataclass
 class Shared:
     """One shared plan: its repository url, the local clone of the plan branch, and the hash last seen."""
@@ -105,24 +111,46 @@ def _state_lock():
         yield
 
 
+def _parse_state(path: Path, text: str) -> dict:
+    """Parse shared.json text; anything but a JSON object is a damaged file, never 'nothing is shared'."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise _damaged(path) from None
+    if not isinstance(data, dict):
+        raise _damaged(path)
+    return data
+
+
 def _state() -> dict:
-    """The parsed shared.json, from the cache while the file's mtime, size and inode are unchanged."""
+    """The parsed shared.json, from the cache while the file's mtime, size and inode are unchanged.
+
+    A missing file means nothing is shared. A file that is there but cannot be read or parsed raises
+    the damaged-list error instead of pretending no plan is shared.
+    """
     p = _state_file()
     try:
         st = p.stat()
-    except OSError:
+    except FileNotFoundError:
         return {}
+    except OSError:
+        with _STATE_LOCK:
+            _STATE_CACHE.pop(str(p), None)
+        raise _damaged(p) from None
     stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
     with _STATE_LOCK:
         hit = _STATE_CACHE.get(str(p))
         if hit is not None and hit[0] == stamp:
             return hit[1]
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
+        with _STATE_LOCK:
+            _STATE_CACHE.pop(str(p), None)
+        raise _damaged(p) from None
+    data = _parse_state(p, text)
     with _STATE_LOCK:
         _STATE_CACHE[str(p)] = (stamp, data)
     return data
@@ -133,15 +161,19 @@ def _read_state() -> dict:
     p = _state_file()
     try:
         st = p.stat()
-        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
     except OSError:
-        return {}
+        raise _damaged(p) from None
     try:
-        data = json.loads(text)
-    except ValueError:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
-    if not isinstance(data, dict):
-        return {}
+    except (OSError, ValueError):
+        with _STATE_LOCK:
+            _STATE_CACHE.pop(str(p), None)
+        raise _damaged(p) from None
+    data = _parse_state(p, text)
     stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
     with _STATE_LOCK:
         _STATE_CACHE[str(p)] = (stamp, data)
@@ -178,8 +210,18 @@ def _shared_from(rel: str, d) -> Shared | None:
 
 
 def entry(rel: str) -> Shared | None:
-    """The record for `rel`, or None when the plan isn't shared. Reads shared.json only; no git call."""
-    return _shared_from(rel, _state().get(rel))
+    """The record for `rel`, or None when the plan isn't shared. Reads shared.json only; no git call.
+
+    When shared.json is damaged this raises for a plan under `Shared/`, which is where shared plans live.
+    A plan outside `Shared/` that was never shared still loads: no record is claimed for it.
+    """
+    try:
+        data = _state()
+    except ops.OpError:
+        if str(rel).replace("\\", "/").split("/", 1)[0] == "Shared":
+            raise
+        return None
+    return _shared_from(rel, data.get(rel))
 
 
 def _update(rel: str, **changes) -> Shared:
@@ -548,6 +590,9 @@ def register(rel: str, url: str) -> Shared:
     url = str(url).strip()
     if not url:
         raise RuntimeError("A shared plan needs a repository url")
+    # A damaged shared.json must fail every write without touching the file or cloning anything.
+    with _STATE_LOCK, _state_lock():
+        _read_state()
     with locked(rel):
         root = paths.data_dir() / "shared"
         clone = _clone_dir(url)

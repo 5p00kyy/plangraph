@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import random
 import re
 import shutil
 import time
@@ -11,7 +12,7 @@ from . import journal, localnotes, overlays as ov, paths, shared, system
 from . import context as cpack
 from .analysis import analyse, downstream
 from .model import WHOS, Plan, find_plans, load_plan, resolve_link, resolve_need, superseded_by
-from .ops import OpError, apply_ops, target_plans
+from .ops import OpError, apply_ops, apply_ops_holding_notes, batch_reason, target_plans
 
 from . import settings as _settings  # noqa: E402
 VAULT = _settings.plans_dir()  # the plans folder: PLANGRAPH_VAULT, else Settings > General, else ~/plangraph
@@ -501,12 +502,180 @@ def _guard_status_writes(rel: str, ops: list[dict]) -> None:
                           f"written (tried '{value}'). It becomes done when the work lands.")
 
 
+SHARED_PUSH_TRIES = 8
+PUSH_WAIT = (0.05, 0.2)          # seconds, chosen at random between retries
+OFFLINE_MESSAGE = "GitHub can't be reached, so this change wasn't made. The plan is as it was."
+SHARED_CROSS_PLAN_MESSAGE = "the other file would skip pull and push."
+SHARED_CLONE_MISSING_MESSAGE = "The shared copy of {rel} is missing from this computer, so this change wasn't made."
+
+
+def _local_notes_only(ops: list[dict]) -> bool:
+    """True when every op in the batch only writes this machine's local notes (or there are none)."""
+    for op in ops:
+        if not isinstance(op, dict):
+            return False
+        kind, field = op.get("op"), op.get("field")
+        if kind == "set" and field in localnotes.NODE_KEYS:
+            continue
+        if kind == "meta" and str(field) in localnotes.META_KEYS:
+            continue
+        return False
+    return True
+
+
+def _plain_op_summary(ops: list[dict]) -> str:
+    """A plain one-line summary of a batch that has no reasons, for the shared commit message."""
+    parts: list[str] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        kind = str(op.get("op") or "").strip()
+        node = op.get("node")
+        if kind == "status":
+            parts.append(f"set {node} to {op.get('value')}")
+        elif kind == "set":
+            parts.append(f"set {node}.{op.get('field')}" if node else f"set {op.get('field')}")
+        elif kind == "add":
+            parts.append(f"add {op.get('title') or 'a task'}")
+        elif kind == "rename":
+            parts.append(f"rename {node} to {op.get('id')}" if op.get("id") else f"retitle {node}")
+        elif kind == "desc":
+            parts.append(f"rewrite {node}")
+        elif kind in ("link", "unlink"):
+            parts.append(f"{kind} {op.get('from')} {op.get('to')}")
+        elif kind == "move":
+            parts.append(f"move {node}")
+        elif kind == "merge":
+            parts.append(f"merge into {op.get('into')}")
+        elif kind == "remove":
+            parts.append(f"remove {node}")
+        elif kind == "split":
+            parts.append(f"split {node}")
+        elif kind == "undo":
+            parts.append(f"undo {op.get('rev')}")
+        elif kind:
+            parts.append(kind)
+    return " ".join("; ".join(p for p in parts if p).split()) or "Edit the plan"
+
+
+def _shared_commit_message(ops: list[dict]) -> str:
+    """The pushed commit's message: the batch's own reasons, else a plain one-line summary."""
+    reason = batch_reason(ops).strip()
+    return reason or _plain_op_summary(ops)
+
+
+def _shared_syncable(entry: shared.Shared | None) -> bool:
+    """True when `entry` names a shared plan whose clone folder exists on this computer.
+
+    pull and push need that clone; a record whose folder is gone has nothing to fetch from or send to.
+    """
+    return entry is not None and Path(entry.clone).is_dir()
+
+
+def _shared_clone_gone(entry: shared.Shared | None) -> bool:
+    """True when `entry` is a real shared record whose clone folder, where `register` keeps it, is gone.
+
+    Such a plan must not be written locally as if it were private: the change would skip pull and push.
+    Records that point at some other missing folder are left alone (older fixtures and hand-made state).
+    """
+    if entry is None:
+        return False
+    clone = Path(entry.clone)
+    return not clone.is_dir() and clone == shared._clone_dir(entry.url)
+
+
+def _shared_named(entry: shared.Shared | None) -> bool:
+    """True when `entry` names a shared plan we must sync or refuse: a present clone or a gone one."""
+    return _shared_syncable(entry) or _shared_clone_gone(entry)
+
+
+def _refuse_cross_plan_shared(rel: str, others: list[str], rel_shared: bool, undo: bool = False) -> None:
+    """Refuse a move, merge or undo touching another plan when either file is shared: only one goes out."""
+    if not others:
+        return
+    shared_plan = None
+    if rel_shared:
+        shared_plan = rel
+    else:
+        shared_plan = next((o for o in others if _shared_named(shared.entry(o))), None)
+    if shared_plan is None:
+        return
+    if undo:
+        raise OpError(f"Can't undo a change that writes the shared plan {shared_plan} together with another "
+                      f"plan: {SHARED_CROSS_PLAN_MESSAGE}")
+    if rel_shared:
+        raise OpError(f"Can't move or merge from the shared plan {rel} into {others[0]}: "
+                      f"{SHARED_CROSS_PLAN_MESSAGE}")
+    raise OpError(f"Can't move or merge into the shared plan {shared_plan}: {SHARED_CROSS_PLAN_MESSAGE}")
+
+
+def _push_wait() -> None:
+    time.sleep(random.uniform(*PUSH_WAIT))
+
+
+def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str) -> dict:
+    """Pull, edit the newest text, push, and only then journal, draw the canvas and write local notes."""
+    with shared.locked(rel):
+        for attempt in range(SHARED_PUSH_TRIES):
+            try:
+                shared.pull(rel)
+            except shared.Offline:
+                raise OpError(OFFLINE_MESSAGE) from None
+            _guard_status_writes(rel, ops)
+            before = view(rel, overlays=False)
+            try:
+                res, ed = apply_ops_holding_notes(VAULT, rel, ops, base=base)
+            except shared.Offline:
+                raise OpError(OFFLINE_MESSAGE) from None
+            if not res.get("written"):
+                # Nothing in the shared file changed; the local notes (if any) are all this batch does.
+                ed.commit_notes()
+                after = view(rel, overlays=False)
+                res["effects"] = effects(before, after)
+                res["base"] = after["base"]
+                journal.record(rel, actor, ops, before, after, res)
+                refresh_canvas(rel)
+                return res
+            text = (Path(VAULT) / rel).read_text(encoding="utf-8")
+            try:
+                landed = shared.push(rel, text, _shared_commit_message(ops))
+            except shared.Offline:
+                ed.restore_files()
+                raise OpError(OFFLINE_MESSAGE) from None
+            except BaseException:
+                ed.restore_files()
+                raise
+            if landed:
+                ed.commit_notes()
+                after = view(rel, overlays=False)
+                res["effects"] = effects(before, after)
+                res["base"] = after["base"]
+                # Durable history outside the vault. Best effort: a journal failure
+                # must never block the plan write (journal.record swallows its errors).
+                journal.record(rel, actor, ops, before, after, res)
+                refresh_canvas(rel)
+                return res
+            ed.restore_files()
+            if attempt < SHARED_PUSH_TRIES - 1:
+                _push_wait()
+        raise OpError("The shared plan changed while this edit was being saved, so it wasn't made. Try again.")
+
+
 def apply(path: str, ops: list[dict], base: dict | None = None, dry_run: bool = False,
           actor: str = "cli") -> dict:
     rel = _require_plan(path)
+    entry = shared.entry(rel)
+    rel_shared = _shared_syncable(entry)
+    rel_gone = _shared_clone_gone(entry)
+    others = target_plans(VAULT, rel, ops)  # plans a cross-plan move or undo writes to
+    undo = any(isinstance(o, dict) and o.get("op") == "undo" for o in ops)
+    _refuse_cross_plan_shared(rel, others, rel_shared or rel_gone, undo=undo)
+    if rel_gone and not dry_run and not _local_notes_only(ops):
+        raise OpError(SHARED_CLONE_MISSING_MESSAGE.format(rel=rel))
+    if rel_shared and not dry_run and not _local_notes_only(ops):
+        return _apply_shared(rel, ops, base, actor)
     _guard_status_writes(rel, ops)
     before = view(rel, overlays=False)
-    others = target_plans(VAULT, rel, ops)  # plans a cross-plan move writes to
     others_before = {o: view(o, overlays=False) for o in others} if not dry_run else {}
     res = apply_ops(VAULT, rel, ops, base=base, dry_run=dry_run)
     if not dry_run:

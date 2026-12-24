@@ -144,6 +144,13 @@ class Editor:
         self.base = base
         self.texts = dict(self.plan.files)
         self._opened = dict(self.plan.files)
+        # exact bytes as opened, so a shared retry puts the remote's line endings back too
+        self._opened_exact: dict[str, str] = {}
+        for f in self.plan.files:
+            try:
+                self._opened_exact[f] = (self.vault / f).read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                pass
         self.touched: set[str] = set()
         self.targets: list[str] = []      # other plans opened by cross-plan moves
         self.log: list[str] = []
@@ -926,10 +933,23 @@ class Editor:
             raise
         self._notes_dirty = False
 
-    def commit(self) -> dict:
+    def commit_notes(self) -> None:
+        """Write the local notes this batch holds. For a shared plan this waits until the push lands."""
+        self._write_local()
+
+    def restore_files(self) -> None:
+        """Put every file this batch wrote back as it was opened (when a shared push does not land)."""
+        for f in self.touched:
+            try:
+                _write_atomic(self.vault / f, self._opened_exact.get(f, self._opened[f]))
+            except OSError:
+                pass
+
+    def commit(self, write_notes: bool = True) -> dict:
         """Write every touched file, or none: all hashes are checked first, then the target file is written
         before the source (a crash in between duplicates a section rather than losing it). On a shared plan
-        the held local notes are written after the files, so a failed batch leaves neither changed."""
+        the held local notes are written after the files, so a failed batch leaves neither changed; with
+        `write_notes` False the caller writes them later, once a shared push has landed."""
         order = sorted(self.touched, key=lambda f: (f in self.plan.files, f))
         for f in order:
             disk = (self.vault / f).read_text(encoding="utf-8")
@@ -940,7 +960,8 @@ class Editor:
             for f in order:
                 _write_atomic(self.vault / f, self.final_text(f))
                 done.append(f)
-            self._write_local()
+            if write_notes:
+                self._write_local()
         except BaseException:
             for f in done:  # best-effort restore of what was already replaced
                 try:
@@ -1034,13 +1055,28 @@ def resolve_plan_file(vault: Path, into: str, from_file: str = "") -> str:
 
 
 def target_plans(vault: Path, plan_path: str, ops: list[dict]) -> list[str]:
-    """Other plans that cross-plan moves or a whole-plan merge in `ops` will open (resolved, in order, no repeats)."""
+    """Other plans that cross-plan moves, a whole-plan merge or an undo in `ops` will write (in order, no repeats)."""
     out: list[str] = []
     for op in ops:
-        if isinstance(op, dict) and op.get("op") in ("move", "merge") and op.get("into"):
+        if not isinstance(op, dict):
+            continue
+        kind = op.get("op")
+        if kind in ("move", "merge") and op.get("into"):
             rel = resolve_plan_file(vault, op["into"], plan_path)
             if rel != plan_path and rel not in out:
                 out.append(rel)
+        elif kind == "undo":
+            # An undo reverses a revision's hunks in every file that revision wrote, including another plan
+            # (a cross-plan move or merge). Those files are the other plans this batch will write.
+            try:
+                e = journal.find_revision(plan_path, str(op.get("rev") or ""))
+            except journal.RevisionError as exc:
+                raise OpError(str(exc)) from None
+            own = set(load_plan(vault, plan_path).files)
+            for g in e.get("files") or []:
+                f = g.get("file") if isinstance(g, dict) else None
+                if f and f != plan_path and f not in own and f not in out:
+                    out.append(f)
     return out
 
 
@@ -1113,14 +1149,27 @@ def _changed_sections(f: str, old: dict[str, Plan], new: dict[str, Plan]) -> lis
             for nid in dict.fromkeys(order) if a.get(nid, (0, None))[1] != b.get(nid, (0, None))[1]]
 
 
-def apply_ops(vault: Path, plan_path: str, ops: list[dict], base: dict[str, str] | None = None,
-              dry_run: bool = False) -> dict:
+def _edited(vault: Path, plan_path: str, ops: list[dict], base: dict[str, str] | None) -> Editor:
     if any(isinstance(o, dict) and o.get("op") == "undo" for o in ops) and len(ops) > 1:
         raise OpError("An undo is a batch of its own: send it without other ops")
     ed = Editor(vault, plan_path, base)
     for op in ops:
         ed.apply(op)
     ed.finish()        # cross-plan needs warnings, once for the batch's final state
+    return ed
+
+
+def _batch_result(ed: Editor, plan_path: str, ops: list[dict], diff: str, changes: list[dict],
+                  plans: list[str]) -> dict:
+    return {"written": sorted(ed.touched), "log": ed.log, "warnings": ed.warnings, "targets": ed.targets,
+            "diff": diff, "duplicates": ed.duplicates,
+            "revision": journal.new_rev_id(plan_path, ops), "reason": batch_reason(ops), "changes": changes,
+            "plans": plans, "undoes": ed.undoes}
+
+
+def apply_ops(vault: Path, plan_path: str, ops: list[dict], base: dict[str, str] | None = None,
+              dry_run: bool = False) -> dict:
+    ed = _edited(vault, plan_path, ops, base)
     diff = _diff(ed._opened, ed.texts, ed.touched)
     changes = ed.changes()
     plans = [plan_path, *ed.targets]
@@ -1129,12 +1178,23 @@ def apply_ops(vault: Path, plan_path: str, ops: list[dict], base: dict[str, str]
                 "duplicates": ed.duplicates,
                 "would_write": sorted(ed.touched), "targets": ed.targets, "changes": changes,
                 "reason": batch_reason(ops), "undoes": ed.undoes}
-    res = ed.commit()
-    res["diff"] = diff
-    res["duplicates"] = ed.duplicates
-    res.update(revision=journal.new_rev_id(plan_path, ops), reason=batch_reason(ops), changes=changes,
-               plans=plans, undoes=ed.undoes)
-    return res
+    ed.commit()
+    return _batch_result(ed, plan_path, ops, diff, changes, plans)
+
+
+def apply_ops_holding_notes(vault: Path, plan_path: str, ops: list[dict],
+                            base: dict[str, str] | None = None) -> tuple[dict, Editor]:
+    """Apply ops and write the plan files, holding any local notes for the caller to write later.
+
+    Used for a shared plan: the notes move only once the pushed text has landed. The returned editor's
+    `commit_notes()` writes them after a winning push; `restore_files()` puts the files back when it didn't.
+    """
+    ed = _edited(vault, plan_path, ops, base)
+    diff = _diff(ed._opened, ed.texts, ed.touched)
+    changes = ed.changes()
+    plans = [plan_path, *ed.targets]
+    ed.commit(write_notes=False)
+    return _batch_result(ed, plan_path, ops, diff, changes, plans), ed
 
 
 def _diff(before: dict[str, str], after: dict[str, str], touched: set[str]) -> str:
