@@ -695,7 +695,7 @@ def journal_map_refresh(plan_rel: str, repo: str, res, ref: str | None = None, h
         return
     _MAP_FAILED_LOGGED.difference_update({k for k in _MAP_FAILED_LOGGED if k[0] == os.path.realpath(repo)})
     try:
-        g = overlays.code_graph(repo, host)
+        g = overlays.code_graph(repo, host, ref)
         nodes = g.node_count if g else 0
     except Exception:  # noqa: BLE001
         nodes = 0

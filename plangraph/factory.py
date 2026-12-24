@@ -2496,8 +2496,9 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
                       f"plangraph: the landing checks failed for “{n.title}”: {str(rep.get('summary') or '')[:300]}")
         return actions                                     # red on the approved state: the stage stops it for the owner
     lines = [l.strip() for l in (done_run.get("summary") or last.get("summary") or "").splitlines() if l.strip()]
-    review = {"verdict": "approve", "lines": lines, "card": card,
-              "probes": sum(1 for l in lines if policy._COMMAND_LINE.search(l))}
+    # a summary written in plain sentences names no command: the reviewer's own session says what it ran
+    review = with_session_probes({"verdict": "approve", "lines": lines, "card": card,
+                                  "probes": sum(1 for l in lines if policy._COMMAND_LINE.search(l))}, card)
     dec = ix.decision.get(card) or {}
     if dec.get("event") == eid and dec.get("fingerprint") == fp["id"] and dec.get("mode") == mode:
         d = {"tier": dec.get("tier"), "action": dec.get("action"), "reasons": dec.get("reasons") or []}

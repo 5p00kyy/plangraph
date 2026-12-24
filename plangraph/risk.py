@@ -197,7 +197,7 @@ def _score_leaf(plan: Plan, rel: str, nid: str, an) -> dict:
     node = plan.nodes[nid]
     repo = svc._repo(plan)
     anchors = [_norm(a) for a in _anchors(plan, nid)]
-    gpath = overlays.graph_path(repo) if repo else None
+    gpath = overlays.graph_path(repo, overlays.plan_base_ref(plan.meta)) if repo else None
     graph_error = None
     if gpath:
         try:

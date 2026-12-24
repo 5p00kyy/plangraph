@@ -684,12 +684,31 @@ def cache_key(repo: str) -> str:
     return f"{Path(root).name}-{hashlib.sha1(root.encode()).hexdigest()[:12]}"
 
 
-def graph_path(repo: str | None) -> Path | None:
+def branch_map_dir(repo: str, ref: str) -> Path:
+    """Where the map of one base branch lives. Two plans on one repo can build on different branches; with a
+    single map per repo each refresh replaced the other plan's map, so both read as stale and were rebuilt
+    without end. The digest keeps `a/b` and `a-b` apart."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", ref).strip("-.")[:60]
+    return GRAPHIFY_CACHE / cache_key(repo) / "branches" / f"{name}-{hashlib.sha1(ref.encode()).hexdigest()[:8]}"
+
+
+def graph_path(repo: str | None, ref: str | None = None) -> Path | None:
     """Cached graph for `repo`: keyed by real path; falls back to the legacy `<basename>/`
-    location so caches built by older versions keep working."""
+    location so caches built by older versions keep working. With `ref` (a plan's base branch) that
+    branch's own map, else the repo's. Without `ref` the newest map the repo has, whichever branch
+    it was built from."""
     if not repo:
         return None
-    p = GRAPHIFY_CACHE / cache_key(repo) / "graphify-out" / "graph.json"
+    root = GRAPHIFY_CACHE / cache_key(repo)
+    p = root / "graphify-out" / "graph.json"
+    if ref:
+        own = branch_map_dir(repo, ref) / "graphify-out" / "graph.json"
+        if own.is_file():
+            return own
+    else:
+        maps = [m for m in (p, *root.glob("branches/*/graphify-out/graph.json")) if m.is_file()]
+        if maps:
+            return max(maps, key=lambda m: m.stat().st_mtime)
     if p.is_file():
         return p
     legacy = GRAPHIFY_CACHE / Path(repo).name / "graphify-out" / "graph.json"
@@ -718,7 +737,7 @@ def graph_rev(repo: str | None, ref: str | None = None, host: str = "") -> dict 
         return None
     if host:
         return _graph_rev_remote(repo, ref, host)
-    p = graph_path(repo)
+    p = graph_path(repo, ref)
     if not p:
         return None
     head = _git(repo, "rev-parse", "HEAD")
@@ -1253,8 +1272,8 @@ def _load_graph(path: str, mtime: float) -> CodeGraph:
     return CodeGraph(Path(path))
 
 
-def code_graph(repo: str | None, host: str = "") -> CodeGraph | None:
-    """The cached graph for `repo`. With `host` (a `repo_host:` plan) it reads the
+def code_graph(repo: str | None, host: str = "", ref: str | None = None) -> CodeGraph | None:
+    """The cached graph for `repo`, of the branch `ref` when given (`graph_path`). With `host` (a `repo_host:` plan) it reads the
     host-scoped key's copy — the remote refresh's output — never the stale local
     checkout's."""
     host = (host or "").strip()
@@ -1269,14 +1288,14 @@ def code_graph(repo: str | None, host: str = "") -> CodeGraph | None:
         if not p.is_file():
             return None
     else:
-        p = graph_path(repo)
+        p = graph_path(repo, ref)
         if not p:
             return None
     return _load_graph(str(p), p.stat().st_mtime)
 
 
 def graph_freshness(repo: str | None, ref: str | None = None) -> dict | None:
-    p = graph_path(repo)
+    p = graph_path(repo, ref)
     if not p:
         return {"available": False, "reason": "no graph in cache; run refresh"} if repo else None
     gv = git_overview(repo)
@@ -1295,7 +1314,7 @@ def graph_freshness(repo: str | None, ref: str | None = None) -> dict | None:
     dirty = gv["dirty_files"] if gv else 0
     if wt and (wgv := git_overview(wt)):
         dirty = wgv["dirty_files"]
-    g = code_graph(repo)
+    g = code_graph(repo, ref=ref)
     res = {"available": True, "path": str(p), "built": built, "age_s": int(time.time() - built),
            "commits_since": stale_commits, "dirty_files": dirty,
            "nodes": g.node_count if g else 0, "edges": g.edge_count if g else 0}
@@ -1343,7 +1362,8 @@ def graphify_installed() -> bool:
 def refresh_graph(repo: str, ref: str | None = None, timeout: int = 300, host: str = "") -> dict:
     """Code-only AST extraction into the cache (no LLM, writes nothing into the repo). With
     `ref` (a worktrees:<base> plan's base branch) the extraction runs from the worktree that has
-    the branch checked out, so the map describes the branch the work lands on; a branch
+    the branch checked out, so the map describes the branch the work lands on, and it is kept
+    apart from the maps of other branches (`branch_map_dir`); a branch
     checked out nowhere is extracted from the main checkout, and the result says where. On
     success the rev sidecar pins the graph to the revision it was built from.
     With `host` the whole thing runs there: graphify extract on the machine that has the
@@ -1356,7 +1376,7 @@ def refresh_graph(repo: str, ref: str | None = None, timeout: int = 300, host: s
     source = repo
     if ref and (wt := worktree_path_of_branch(repo, ref)):
         source = wt
-    out = GRAPHIFY_CACHE / cache_key(source)
+    out = branch_map_dir(repo, ref) if ref else GRAPHIFY_CACHE / cache_key(source)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     try:

@@ -3,8 +3,9 @@
 Dispatch forks each card's worktree off the base branch, so the card's work belongs to the
 base — not to whatever branch the `repo:` checkout happens to have checked out. Landing
 therefore merges into the base branch: in the worktree that has the base checked out
-(refused when that worktree has uncommitted changes), or in place with a fast-forward
-(`git fetch . <card>:<base>`) when the base is not checked out anywhere. When the base is
+(refused when that worktree has uncommitted changes), or, when the base is not checked out
+anywhere, in place with a fast-forward (`git fetch . <card>:<base>`), else with a merge made
+in a throwaway worktree. When the base is
 the branch the repo: checkout itself has out, landing behaves as before. On conflict the
 merge is aborted and the card worktree is kept.
 """
@@ -178,18 +179,51 @@ def test_dirty_base_worktree_refuses_to_land(env):
     assert _git(env.repo, "log", "-1", "--format=%s", "factory") == "factory tip"
 
 
-def test_non_fast_forward_without_a_base_checkout_is_a_clear_error(env):
+def _two_cards_and_no_checkout(env, second):
+    """Two cards cut from the same `factory` tip; the other one landed first, and `factory` has no checkout."""
     _git(env.repo, "worktree", "remove", "--force", env.factory)
-    wt = env.card("factory")
+    other, wt = env.card("factory", "other"), env.card("factory", "mine")
+    Path(other, "b.py").write_text("B = 2\n")
+    Path(other, second).write_text("OTHER = 1\n")
+    _git(other, "add", "-A")
+    _git(other, "commit", "-qm", "Other task")
+    _git(env.repo, "fetch", "-q", ".", "plangraph/test/other:factory")
     _write_plan(env, wt=wt)
-    tmp = env.tmp / "tmp-factory"
-    _git(env.repo, "worktree", "add", "-q", str(tmp), "factory")                # move the base on
-    (tmp / "e.txt").write_text("e\n")
-    _git(tmp, "add", "-A")
-    _git(tmp, "commit", "-qm", "ahead")
-    _git(env.repo, "worktree", "remove", "--force", str(tmp))
     Path(wt, "a.py").write_text("A = 2\n")
+    return wt
+
+
+def _no_leftovers(env):
+    return ("/_land/" not in _git(env.repo, "worktree", "list", "--porcelain")
+            and not (env.repo.parent / ".plangraph-worktrees" / "_land").exists())
+
+
+def test_a_task_lands_after_another_one_when_base_is_not_checked_out(env):
+    # an overnight build stopped here: the second of two parallel tasks is no fast-forward any more
+    wt = _two_cards_and_no_checkout(env, "d.py")
+    master = _git(env.repo, "rev-parse", "master")
+    assert isinstance(env.service.commit_owned(P, "mine"), str)
+    assert _git(env.repo, "show", "factory:a.py") == "A = 2"                    # this task's work
+    assert _git(env.repo, "show", "factory:b.py") == "B = 2"                    # and the other one's
+    assert _git(env.repo, "log", "-1", "--format=%s", "factory") == "Merge branch 'plangraph/test/mine' into factory"
+    assert _git(env.repo, "rev-parse", "master") == master
+    assert _git(env.repo, "status", "--porcelain") == ""
+    assert not Path(wt).exists() and _no_leftovers(env)
+    assert _gitq(env.repo, "rev-parse", "--verify", "-q", "plangraph/test/mine").returncode != 0
+
+
+def test_a_conflict_in_the_throwaway_copy_moves_nothing_and_keeps_the_work(env):
+    wt = _two_cards_and_no_checkout(env, "a.py")
+    tip = _git(env.repo, "rev-parse", "factory")
     r = env.service.commit_owned(P, "mine")
-    assert isinstance(r, dict) and "fast-forward" in r["error"] and "check out" in r["error"]
-    assert Path(wt).exists()                                                    # the card work is kept
-    assert _git(env.repo, "log", "-1", "--format=%s", "factory") == "ahead"     # the base was not moved
+    assert isinstance(r, dict) and "conflicted" in r["error"] and str(wt) in r["error"]
+    assert _git(env.repo, "rev-parse", "factory") == tip
+    assert (Path(wt) / "a.py").read_text() == "A = 2\n" and _no_leftovers(env)
+
+
+def test_a_copy_left_by_a_landing_that_was_cut_short_is_replaced(env):
+    _two_cards_and_no_checkout(env, "d.py")
+    left = env.repo.parent / ".plangraph-worktrees" / "_land" / "factory"
+    _git(env.repo, "worktree", "add", "-q", "--detach", left, "master")
+    assert isinstance(env.service.commit_owned(P, "mine"), str)
+    assert _git(env.repo, "show", "factory:a.py") == "A = 2" and _no_leftovers(env)

@@ -119,8 +119,8 @@ class Board:
         self.ev(card, "changes_requested", {"reason": reason, "implementer": "builder", "reviewer": "reviewer", "status": "ready"}, run=rid)
         self.set(card, "ready", "builder")
 
-    def reviewer_approves(self, card, profile="reviewer"):
-        rid = self.run(card, "completed", "approved\nran the tests: ok", profile=profile)
+    def reviewer_approves(self, card, profile="reviewer", summary="approved\nran the tests: ok"):
+        rid = self.run(card, "completed", summary, profile=profile)
         self.ev(card, "completed", {"summary": "approved"}, run=rid)
         self.set(card, "done", profile)
 
