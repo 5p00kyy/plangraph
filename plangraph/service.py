@@ -1227,9 +1227,9 @@ def _merge_branch(repo: str, b: str, base: str | None, wt: str = "", regen: dict
         if where != repo:
             dirty = g(where, "status", "--porcelain", "--untracked-files=no").stdout.strip()
             if dirty:
-                return {"error": f"landing {b} onto {base}: {base} is checked out at {where} with "
-                                 f"uncommitted changes; commit or stash them there first, then land "
-                                 f"again: {dirty[:200]}"}
+                # the reason and the files before the path: callers keep only the start of a long message
+                return {"error": f"landing {b} onto {base}: uncommitted changes where {base} is checked out: "
+                                 f"{dirty[:120]}; commit or stash them, then land again, in {where}"}
             target = where
     err = _merge_at(target, b, "the plan repo" if target == repo else f"{base} at {target}", where_, regen)
     if err:
