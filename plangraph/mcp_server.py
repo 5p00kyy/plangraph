@@ -336,12 +336,12 @@ def _gap_block(path: str) -> list[str]:
     is not looking. Counts up front, top files per category, a fetch pointer to the full report.
     [] when the plan has no code graph, or when the map is fully covered (nothing to say)."""
     from .model import load_plan
-    from .overlays import code_graph
+    from .overlays import code_graph, plan_base_ref
     try:
         rel = svc._require_plan(path)
         plan = load_plan(svc.VAULT, rel)
         repo = svc._repo(plan) or ""
-        cg = code_graph(repo) if repo else None
+        cg = code_graph(repo, ref=plan_base_ref(plan.meta)) if repo else None
         if cg is None:
             return []
         r = _gap_report(plan, rel, repo, cg)
@@ -361,14 +361,14 @@ def plan_gaps(path: str) -> str:
     the plan does not cover — every file, uncapped. The Gaps block in plan_check is the bounded
     top of this report."""
     from .model import load_plan
-    from .overlays import code_graph
+    from .overlays import code_graph, plan_base_ref
     rel = svc._require_plan(path)
     plan = load_plan(svc.VAULT, rel)
     repo = svc._repo(plan)
     if not repo:
         return (f"No code graph: '{plan.title}' has no repo:: set, so its code map cannot be compared. "
                 f"Set repo:: in the plan's frontmatter, then: plangraph refresh {rel}")
-    cg = code_graph(repo)
+    cg = code_graph(repo, ref=plan_base_ref(plan.meta))
     if cg is None:
         return f"No code graph built for {repo}: plangraph refresh {rel}"
     r = _gap_report(plan, rel, repo, cg)

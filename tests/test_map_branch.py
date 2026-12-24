@@ -189,6 +189,36 @@ def test_refresh_without_ref_still_uses_the_main_checkout(repo, cache, tmp_path,
     assert log.read_text().strip() == str(repo)
 
 
+def test_two_branches_keep_their_own_maps(repo, cache, tmp_path, monkeypatch):
+    # two plans on one repo, one landing on master and one on factory: with a single map each refresh made the
+    # other plan's map stale, and the two were rebuilt in turn every half minute all night
+    from plangraph import dispatch
+    _fake_graphify(tmp_path, monkeypatch)
+    r = str(repo)
+    assert ov.refresh_graph(r, ref="factory")["ok"] and ov.refresh_graph(r, ref="master")["ok"]
+    for ref in ("factory", "master"):
+        assert dispatch._map_refresh_due(r, ref) is False, ref
+        assert ov.graph_rev(r, ref)["rev"] == git(repo, "rev-parse", ref)
+    only = "plangraph/only_on_factory.py"
+    assert only in ov.code_graph(r, ref="factory").files and only not in ov.code_graph(r, ref="master").files
+    # new work on one branch makes that branch's map stale and leaves the other alone
+    (tmp_path / "wt" / "factory" / "plangraph" / "more.py").write_text("z = 3\n")
+    git(tmp_path / "wt" / "factory", "add", "-A")
+    git(tmp_path / "wt" / "factory", "commit", "-q", "-m", "more factory work")
+    assert dispatch._map_refresh_due(r, "factory") is True and dispatch._map_refresh_due(r, "master") is False
+
+
+def test_a_branch_without_a_map_of_its_own_uses_the_repos(repo, cache):
+    put_graph(cache, repo)               # a cache built before branches had their own maps
+    ov.write_rev_sidecar(str(repo))
+    assert ov.graph_path(str(repo), "factory") == ov.graph_path(str(repo)) and ov.graph_rev(str(repo), "factory")["stale"] is True
+
+
+def test_branch_names_that_look_alike_do_not_share_a_map(repo):
+    assert ov.branch_map_dir(str(repo), "feat/a") != ov.branch_map_dir(str(repo), "feat-a")
+    assert ov.branch_map_dir(str(repo), "../../x").parent == ov.branch_map_dir(str(repo), "main").parent
+
+
 # ------------------------------------------------------------------ service ----
 
 def test_view_anchors_and_freshness_for_a_worktrees_plan(repo, cache, tmp_path, monkeypatch):
