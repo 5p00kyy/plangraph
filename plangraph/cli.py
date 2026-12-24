@@ -445,6 +445,11 @@ def _main(argv: list[str] | None = None) -> int:
     l.add_argument("id")
     s = sub.add_parser("serve", help="run the web UI; the port is --port, else PLANGRAPH_PORT, else Settings, else 8470")
     s.add_argument("--port", type=int, default=None, help="port to listen on (beats PLANGRAPH_PORT and Settings)")
+    s = sub.add_parser("share", help="put a plan on a new plan branch of its repository so someone else can open it")
+    s.add_argument("path", help="the plan file (vault-relative)")
+    s = sub.add_parser("open", help="open a plan someone shared: registers Shared/<repo>.md in your plans folder, autonomy off")
+    s.add_argument("repo", help="owner/repo or a repository url")
+    s.add_argument("--checkout", default="", metavar="PATH", help="where your clone of the repository is")
     s = sub.add_parser("config", help="show or change plangraph's settings (the same ones as the Settings screen)")
     s.add_argument("action", nargs="?", choices=("list", "get", "set", "path"), default="list")
     s.add_argument("key", nargs="?", default="")
@@ -666,6 +671,12 @@ def _main(argv: list[str] | None = None) -> int:
                 f"; rolled off: {', '.join(r['rolled_off'])}" if r["rolled_off"] else "")
         else:
             out = f"rejected {lessons.reject(a.id)['id']}"
+    elif a.cmd == "share":
+        from . import sharing
+        out = sharing.render_share(sharing.share(a.path))
+    elif a.cmd == "open":
+        from . import sharing
+        out = sharing.render_open(sharing.open_shared(a.repo, a.checkout))
     elif a.cmd == "config":
         out = _config_cmd(a.action, a.key, a.value)
     elif a.cmd == "update":
