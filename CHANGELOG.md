@@ -13,6 +13,7 @@ All notable changes to plangraph are recorded here. The format follows
 - Work a reviewer had approved after running the tests no longer waits for you because its summary didn't mention the command. On plans with `flow: lane`, plangraph now also looks at what the reviewer ran.
 - Finished work now lands when the branch a plan builds on isn't checked out anywhere. Before, the first task that finished after another one had landed was refused, and everything waiting on it stopped.
 - Two plans that build on different branches of one project each keep their own code map. They used to replace each other's, so the map was rebuilt over and over and kept showing as out of date.
+- When finished work can't land because of uncommitted changes, the message now says so first. With a long folder path that part used to be cut off.
 
 ## [0.4.0] - 2026-12-14
 

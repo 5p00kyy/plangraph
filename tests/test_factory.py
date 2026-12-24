@@ -1012,7 +1012,7 @@ def test_a_dirty_file_that_is_not_generated_is_never_committed(tmp_path, monkeyp
     (e.base_wt / "src" / "ship.py").write_text("X = 7\n")
     r = e.land()
     assert r["did"] == "land failed" and e.status() != "done"
-    assert "uncommitted changes" in r["errors"][0]
+    assert "uncommitted changes" in r["errors"][0] and "src/ship.py" in r["errors"][0]
     assert journal.read_entries(e.plan, ["factory.dirt_committed"]) == []
     assert (e.base_wt / "src" / "ship.py").read_text() == "X = 7\n"                # untouched, uncommitted
     assert git(e.base_wt, "diff", "--name-only", "--", "src/ship.py") == "src/ship.py"   # still uncommitted

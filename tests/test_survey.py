@@ -430,13 +430,13 @@ def test_budget_is_respected_by_rendering_coarser_and_hard_cutting(tmp_path, mon
     assert "## Decisions (binding)" in small
 
 
-def test_budget_300_still_names_the_map_and_decisions(tmp_path, monkeypatch):
+def test_a_tiny_budget_still_names_the_map_and_decisions(tmp_path, monkeypatch):
     v = make_vault(tmp_path, monkeypatch)
     repo = make_repo(tmp_path)
     seed_cache(tmp_path, repo, monkeypatch)
     write(v, P, PLAN.format(repo=repo))
     write(v, "Projects/Demo/System.md", MAP.format(repo=repo))
-    text = packed(v, budget=300)
+    text = packed(v, budget=200 + len(repo))   # the pack names the repo's path, and a temp folder's can be long
     assert "System map:" in text
     assert "## Decisions (binding)" in text
 
