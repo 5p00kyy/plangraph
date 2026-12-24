@@ -178,9 +178,21 @@ def test_hook_sends_the_plan_link(env, hermes):
     _plan(env)
     factory._notify_owner(PLAN, "ship", "raised:t_c1:9", "plangraph: Ship is held for you (blocked)")
     assert hermes.calls == [("send",
-                            "plangraph: Ship is held for you (blocked) — #/plan/P/notify.md/ship",
+                            "plangraph: Ship is held for you (blocked) — #/plan/P/notify.md/ship\n"
+                            + notify.NO_PLACE_SET,
                             "-t", "telegram")]
     assert [e["key"] for e in journal.read_entries(PLAN, kinds=["factory.notified"])] == ["raised:t_c1:9"]
+
+
+def test_only_the_first_message_says_no_place_is_set(env, hermes):
+    """Nobody picked a place, so the owner did not expect the message here: the first one says where to change
+    that, and the ones after it stay short."""
+    _plan(env)
+    factory._notify_owner(PLAN, "ship", "k1", "why")
+    factory._notify_owner(PLAN, "ship", "k2", "why again")
+    first, second = (c[1] for c in hermes.calls)
+    assert first.endswith(notify.NO_PLACE_SET) and "Settings > General" in first
+    assert second == "why again — #/plan/P/notify.md/ship"
 
 
 def test_hook_uses_the_notify_frontmatter(env, hermes):
@@ -196,7 +208,7 @@ def test_hook_never_raises_on_a_dead_plan(env, hermes, monkeypatch):
 
     monkeypatch.setattr(service, "load_plan", boom)
     factory._notify_owner(PLAN, "ship", "k", "why")       # home channel, no crash
-    assert hermes.calls == [("send", "why — #/plan/P/notify.md/ship", "-t", "telegram")]
+    assert hermes.calls == [("send", "why — #/plan/P/notify.md/ship\n" + notify.NO_PLACE_SET, "-t", "telegram")]
 
 
 # --- the three places the factory tells the owner ------------------------------------------
