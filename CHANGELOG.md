@@ -10,6 +10,7 @@ All notable changes to plangraph are recorded here. The format follows
 - A task with the same name as one of its own files is no longer stopped for writing that name. A task called `sign-in` that owns `src/sign-in/route.ts` failed its checks for importing the file or routing to it, however good the work was.
 - You now get a message when a task stops and needs you on any plan that runs by itself. Before, only plans with `flow: lane` sent one; on every other plan a stopped task waited without a word. If you never picked a place for these messages, the first one from each plan says why it came to that chat and where to change it.
 - A check stopped for running too long now takes everything it started with it. A web server left behind by a stopped browser test kept running, and the next check then failed because the server was already there. The same now holds when a builder's checks run out of time at hand-off, and when you stop the agent in the chat panel or it reaches its time limit.
+- Work a reviewer had approved after running the tests no longer waits for you because its summary didn't mention the command. On plans with `flow: lane`, plangraph now also looks at what the reviewer ran.
 
 ## [0.4.0] - 2026-12-14
 

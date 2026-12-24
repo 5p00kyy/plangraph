@@ -45,6 +45,40 @@ def test_safe_work_lands_itself_with_a_digest_line_and_undo(env):
     assert after["undone"] is True and after["can_undo"] is False
 
 
+PLAIN_APPROVAL = "Approved. Both earlier findings are fixed and only the owned files changed; the tests pass."
+
+
+def test_a_plain_summary_lands_when_the_session_ran_commands(env, monkeypatch):
+    # an approval written in plain sentences names no command, and finished work then waited for the owner
+    # without a word although the reviewer had run the tests
+    monkeypatch.setattr(factory, "card_probes", lambda c: 2)
+    r = env.tick()
+    assert dids(r) == ["sent"]
+    c = env.card()
+    env.board.set(c, "running")
+    build(env, 3)
+    env.board.builder_ships(c)
+    env.board.reviewer_approves(c, summary=PLAIN_APPROVAL)
+    r = env.tick()
+    assert dids(r)[:3] == ["verified", "decided", "landed"], r
+    assert env.status() == "done"
+
+
+@pytest.mark.parametrize("ran", [0, None])
+def test_a_plain_summary_from_a_session_that_ran_nothing_still_waits(env, monkeypatch, ran):
+    monkeypatch.setattr(factory, "card_probes", lambda c: ran)
+    env.tick()
+    c = env.card()
+    env.board.set(c, "running")
+    build(env, 3)
+    env.board.builder_ships(c)
+    env.board.reviewer_approves(c, summary=PLAIN_APPROVAL)
+    r = env.tick()
+    assert "landed" not in dids(r) and env.status() != "done", r
+    d = env.kinds("decision.made")[-1]
+    assert d["action"] == "you" and any("without running a probe" in x for x in d["reasons"]), d
+
+
 def test_a_new_owned_test_file_lands(env):
     # four approved cards (web_dist, light reviewer, mcp-budget, token-ledger) were held at T2
     # "changed tests: tests/<their own new file>" - a brand-new test file the task's accept line names
