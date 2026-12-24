@@ -282,7 +282,7 @@ def _view(path: str, overlays: bool = True) -> dict:
     base = ov.plan_base_ref(plan.meta)  # worktrees:<base> plans land on base — the map and the
     # anchors must describe that branch, not the checkout this plan happens to live in
     host = ov.repo_host(plan.meta)  # repo_host: plans are mapped on that host — never on a local copy
-    cg = ov.code_graph(repo, host=host) if overlays and repo else None
+    cg = ov.code_graph(repo, host=host, ref=base) if overlays and repo else None
     an = analyse(plan, code_neighbours=cg.neighbours if cg else None,
                  co_change=ov.co_change_callable(repo, _plan_anchors(plan)) if overlays and repo else None)
 
@@ -440,7 +440,7 @@ def node_detail(path: str, nid: str) -> dict:
     out = {"node": n}
     plan = load_plan(VAULT, v["path"])
     repo = _repo(plan)
-    cg = ov.code_graph(repo, host=ov.repo_host(plan.meta))
+    cg = ov.code_graph(repo, host=ov.repo_host(plan.meta), ref=ov.plan_base_ref(plan.meta))
     if cg and n["code"]:
         out["impact"] = cg.impact(n["code"])
     leaves = plan.leaves(nid)
@@ -530,7 +530,8 @@ def apply(path: str, ops: list[dict], base: dict | None = None, dry_run: bool = 
         cg = co = None
         if after_plan.meta.get("repo"):
             try:
-                cg = ov.code_graph(after_plan.meta["repo"], host=ov.repo_host(after_plan.meta))
+                cg = ov.code_graph(after_plan.meta["repo"], host=ov.repo_host(after_plan.meta),
+                                   ref=ov.plan_base_ref(after_plan.meta))
                 co = ov.co_change_callable(after_plan.meta["repo"], _plan_anchors(after_plan))
             except Exception:  # noqa: BLE001 - previews must not fail on a missing or broken graph
                 cg, co = None, None
@@ -623,7 +624,7 @@ def brief(path: str, nid: str, probe: bool = False, ws: str = "") -> str:
         raise KeyError(nid)
     plan = load_plan(VAULT, v["path"])
     repo = _repo(plan)
-    cg = ov.code_graph(repo, host=ov.repo_host(plan.meta))
+    cg = ov.code_graph(repo, host=ov.repo_host(plan.meta), ref=ov.plan_base_ref(plan.meta))
     leaves = plan.leaves(nid)
     budget = _brief_budget(plan)
     parts = []
