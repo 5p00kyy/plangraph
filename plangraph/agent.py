@@ -41,6 +41,7 @@ import yaml
 from . import journal, paths
 from .registry import HermesMissing
 from .model import split_frontmatter
+from .procs import kill_tree
 
 _LOCK = threading.Lock()
 _RUNS: dict[str, dict] = {}  # thread key -> live run {started, steps, proc}
@@ -278,7 +279,7 @@ def _run(plan: str, c: dict, prompt: str, sess: str | None) -> None:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf,
                                 text=True, cwd=cwd, start_new_session=True)
         run["proc"] = proc
-        timer = threading.Timer(c["timeout"], lambda: proc.kill())
+        timer = threading.Timer(c["timeout"], kill_tree, args=(proc,))
         timer.start()
         try:
             proc.stdin.write(prompt)
@@ -435,8 +436,9 @@ def _adopt(new: str, plan: str, last: dict) -> None:
 
 def stop(plan: str) -> dict:
     run = _RUNS.get(_key(plan))
-    if run and run.get("proc"):
-        run["proc"].kill()
+    proc = run.get("proc") if run else None
+    if proc and proc.poll() is None:        # one that has ended is left alone: its pid may belong to something else
+        kill_tree(proc)
     if run and run.get("cancel"):
         run["cancel"].set()
     return {"ok": True}

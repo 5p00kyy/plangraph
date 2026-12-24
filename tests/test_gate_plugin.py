@@ -12,6 +12,7 @@ profile, board or gateway is involved.
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -353,6 +354,16 @@ def test_gate_timeout_blocks_closed(env, monkeypatch):
     monkeypatch.setenv("PLANGRAPH_GATE_TIMEOUT", "1")
     out = env.call("kanban_request_review", summary="done")
     assert out["action"] == "block" and "timed out" in out["message"]
+
+
+def test_gate_timeout_stops_a_server_the_checks_started(env, monkeypatch, own_group_server):
+    env.write_plan()
+    env.card()
+    monkeypatch.setenv("PLANGRAPH_GATE_CMD", shlex.join(own_group_server.cmd))
+    monkeypatch.setenv("PLANGRAPH_GATE_TIMEOUT", "2")
+    out = env.call("kanban_request_review", summary="done")
+    assert out["action"] == "block" and "timed out" in out["message"]
+    assert own_group_server.stopped()
 
 
 def test_hermes_kanban_env_does_not_leak_into_checks(env):

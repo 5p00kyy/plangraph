@@ -230,6 +230,35 @@ def _own_limit() -> float:
         return DEFAULT_TIMEOUT
 
 
+def _kill_tree(p: subprocess.Popen) -> None:
+    """Kill the checks and everything below them. Each check runs in a process group of its own, and so does a
+    test runner's web server, so the group of `p` is not enough. The same as plangraph/procs.py, which this
+    file cannot import."""
+    try:
+        table = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        table = ""
+    children: dict[int, list[int]] = {}
+    for line in table.splitlines():
+        cols = line.split()
+        if len(cols) == 2 and cols[0].isdigit() and cols[1].isdigit():
+            children.setdefault(int(cols[1]), []).append(int(cols[0]))
+    below, todo = [], [p.pid]
+    while todo:
+        kids = children.get(todo.pop(0), [])
+        below += kids
+        todo += kids
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        p.kill()
+    for pid in below:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 def _run_gate(plan: str, node: str, workspace: str, summary: str | None = None) -> dict:
     """Run `plangraph verify --gate`; {"lane":..,"ok":..,"text":..,"hash":..,"report":..} or {"error": why}.
     `summary` (the hand-off text) goes on stdin so verify can check the commit message the builder wrote."""
@@ -251,10 +280,7 @@ def _run_gate(plan: str, node: str, workspace: str, summary: str | None = None) 
     try:
         out, err = p.communicate(input=summary, timeout=limit)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
-            p.kill()
+        _kill_tree(p)
         p.communicate()
         return {"error": _timeout_error(limit)}
     lines = [ln for ln in (out or "").strip().splitlines() if ln.startswith("{")]
