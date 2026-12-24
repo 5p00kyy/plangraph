@@ -118,7 +118,7 @@ def test_a_value_that_is_not_off_with_no_setting_is_the_home_channel(env, hermes
     _meta(monkeypatch, meta)
     factory._notify_owner(PLAN, "ship", "k", "why")
     assert hermes == [("send", "--list", "--json"),
-                      ("send", "why — #/plan/P/real.md/ship", "-t", "telegram")]
+                      ("send", "why — #/plan/P/real.md/ship\n" + notify.NO_PLACE_SET, "-t", "telegram")]
 
 
 # --- the words keep working ------------------------------------------------------------------

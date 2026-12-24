@@ -25,6 +25,9 @@ from . import journal, registry
 SEND_TIMEOUT = 60            # one gateway call; a hung `hermes send` must not hold the tick
 LIST_TIMEOUT = 15            # `--list` reads the local channel directory; it must not hang the tick either
 FAILED_CAP = 300             # error text kept in the journal entry
+# Added to a plan's first message when nobody chose where messages go, so it never turns up unexplained.
+NO_PLACE_SET = ("You haven't picked a place for these messages, so this one came here. "
+                "Choose another, or turn them off, in Settings > General.")
 
 
 def _seen(plan: str, kind: str, key: str) -> bool:

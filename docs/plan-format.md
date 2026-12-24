@@ -54,7 +54,7 @@ A `type::` naming none of the six is ignored and the guess stands, so a typo nev
 
 ## Messages when a task needs you: `notify:`
 
-When a task stops for you — held, a failed landing check, a pull request closed or red — the factory sends one message through Hermes, once per stuck task. `notify:` in the plan frontmatter picks where it goes: a platform (`telegram`) or one of its channels (`discord:#ops`, `telegram:123`, ...). A plan whose `notify:` line is absent or blank uses the `notify.target` setting instead; with neither set, the message goes to the Hermes home channel. A plan's own `notify:` line wins over the setting.
+When a task stops for you — held, a failed landing check, a pull request closed or red — the factory sends one message through Hermes, once per stuck task. `notify:` in the plan frontmatter picks where it goes: a platform (`telegram`) or one of its channels (`discord:#ops`, `telegram:123`, ...). A plan whose `notify:` line is absent or blank uses the `notify.target` setting instead; with neither set, the message goes to the Hermes home channel, and a plan's first message there says so and where to change it. A plan's own `notify:` line wins over the setting.
 
 | Value | What the factory does |
 |---|---|

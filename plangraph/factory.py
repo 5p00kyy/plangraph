@@ -2222,7 +2222,8 @@ def _plan_url(rel: str, node_id: str | None) -> str:
 def _notify_owner(rel: str, node_id: str | None, key: str, why: str) -> None:
     """Tell the owner a task stopped, once per `key` (`notify.once`), with the plan link. The plan's `notify:`
     frontmatter names the target (`telegram`, `telegram:123`, ...); absent it is the `notify.target` setting
-    (Settings > General), and absent that the home channel. `off`, `none` or `false` - the plan's or the
+    (Settings > General), and absent that the home channel, where a plan's first message says that no place is
+    set and how to change it (`notify.NO_PLACE_SET`). `off`, `none` or `false` - the plan's or the
     setting's - sends nothing and journals `factory.notify_skipped` once per key instead (`notify.skipped`).
     A real YAML `false` is one of those values, and a real `true` names no channel, so it is the setting
     (and then the home channel) that decides. Never raises: a message that cannot go out is journaled
@@ -2246,8 +2247,11 @@ def _notify_owner(rel: str, node_id: str | None, key: str, why: str) -> None:
         notify.skipped(key, rel, node_id, "notify is off")
         return
     target = str(value or "").strip() or None
+    text = f"{why} — {_plan_url(rel, node_id)}"
     try:
-        notify.once(key, f"{why} — {_plan_url(rel, node_id)}", plan=rel, node=node_id, target=target)
+        if target is None and not journal.read_entries(rel, kinds=["factory.notified"]):
+            text += f"\n{notify.NO_PLACE_SET}"
+        notify.once(key, text, plan=rel, node=node_id, target=target)
     except Exception:  # noqa: BLE001 - the message is best effort; the tick is not
         pass
 

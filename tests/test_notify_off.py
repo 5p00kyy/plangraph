@@ -167,7 +167,7 @@ def test_no_notify_line_and_no_setting_is_the_home_channel(env, hermes):
     _plan(env)
     factory._notify_owner(PLAN, "ship", "k", "why")
     assert hermes == [("send", "--list", "--json"),
-                      ("send", "why — #/plan/P/off.md/ship", "-t", "telegram")]
+                      ("send", "why — #/plan/P/off.md/ship\n" + notify.NO_PLACE_SET, "-t", "telegram")]
 
 
 def test_an_unreadable_plan_still_uses_the_setting(env, hermes, monkeypatch):
