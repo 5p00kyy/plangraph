@@ -33,7 +33,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import journal, shots, overlays, registry
+from . import journal, shots, overlays, prland, registry
 from . import service as svc
 from .analysis import owner_held
 from .roles import BUILDER, carrier_profile, role_for
@@ -943,6 +943,14 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
         log_wave(proposal["plan"], wave, nodes,
                  predicted_clashes(svc.view(proposal["plan"], overlays=False), {c["node"] for c in ordered}),
                  sent=[c["node"] for c in ordered])
+    stale_base = ""
+    if base and ordered:
+        # Bring `base` up to date with GitHub once for the whole batch, before the first card worktree is
+        # cut: a task must not start from whatever this machine last fetched. When that fails the batch
+        # still goes out from the local tip and the caller is told why in plain words (`stale_base`).
+        fresh, why = prland.freshen(repo, base)
+        if not fresh:
+            stale_base = why
     for c in ordered:
         c_ws = workspace
         if base is not None:  # worktrees:<base>: this card gets its own worktree off the current tip
@@ -1061,6 +1069,7 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
             "workspace": workspace or "scratch",
             "skipped": [{"node": c["node"], "why": c["skip"]} for c in proposal["cards"] if c["skip"]],
             "plan_written": written,
+            **({"stale_base": stale_base} if stale_base else {}),
             **({"refused": True} if self_refused and not created else {})}
 
 

@@ -141,3 +141,62 @@ def sync_base(repo: str, base: str) -> str:
     else:
         r = _git(repo, "fetch", ".", f"origin/{base}:{base}")
     return "" if r.returncode == 0 else f"{base} could not fast-forward to origin/{base}: {_tail(r)}"
+
+
+_UNREACHABLE = "Couldn't reach GitHub, so this started from the code already on this machine"
+
+
+def _sha(repo: str, ref: str) -> str:
+    """The commit `ref` names in `repo`, '' when it does not exist or git cannot read it."""
+    r = _git(repo, "rev-parse", "--verify", "-q", ref + "^{commit}", timeout=30)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _is_ancestor(repo: str, ancestor: str, descendant: str) -> bool:
+    """True when `ancestor` is the same commit as `descendant` or an ancestor of it."""
+    return _git(repo, "merge-base", "--is-ancestor", ancestor, descendant, timeout=30).returncode == 0
+
+
+def freshen(repo: str, base: str) -> tuple[bool, str]:
+    """Bring the local `base` branch up to date with `origin/<base>` before a dispatch cuts card worktrees.
+
+    Returns (True, "") when there is no `origin` remote, no `origin/<base>`, or local `base` is current with
+    origin: the same commit, or only ahead of it (local work the remote has never seen is kept). Returns
+    (False, why) with a plain sentence when the local branch could not be brought up to date: GitHub
+    unreachable or the fetch timed out, the local branch and `origin/<base>` have split, or the fast-forward
+    through `sync_base` failed. Never raises and never overwrites a local commit: a split branch is left
+    exactly as it is."""
+    repo, base = (repo or "").strip(), (base or "").strip()
+    if not repo or not base:
+        return True, ""
+    origin_ref = f"refs/remotes/origin/{base}"
+    try:
+        if _git(repo, "remote", "get-url", "origin", timeout=30).returncode != 0:
+            return True, ""                       # no origin remote: nothing to be behind
+        # name the tracking ref explicitly so it is current whatever fetch refspec the checkout configures;
+        # a fetch that times out raises TimeoutExpired, caught below.
+        r = _git(repo, "fetch", "origin", f"+refs/heads/{base}:{origin_ref}", timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return False, _UNREACHABLE
+    if r.returncode != 0:
+        if "couldn't find remote ref" in ((r.stderr or "") + (r.stdout or "")).lower():
+            return True, ""                       # the base branch is not on origin at all
+        return False, _UNREACHABLE
+    if not _sha(repo, origin_ref):
+        return True, ""
+    split = (f"Local {base} has commits that were never pushed and GitHub has moved on too, "
+             f"so the two have split; this started from the code already on this machine")
+    try:
+        if not _sha(repo, f"refs/heads/{base}"):
+            err = sync_base(repo, base)           # no local branch yet: sync_base creates it from origin
+        elif _is_ancestor(repo, origin_ref, base):
+            return True, ""                       # same commit, or local is ahead: nothing local is lost
+        elif not _is_ancestor(repo, base, origin_ref):
+            return False, split                   # local has commits origin never saw and origin moved too
+        else:
+            err = sync_base(repo, base)           # only behind: fast-forward it
+    except (OSError, subprocess.SubprocessError):
+        return False, _UNREACHABLE
+    if err:
+        return False, f"Couldn't update {base} from GitHub, so this started from the code already on this machine"
+    return True, ""
