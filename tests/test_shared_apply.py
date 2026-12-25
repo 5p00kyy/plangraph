@@ -331,14 +331,18 @@ def test_offline_on_push_restores_the_plan_file_and_leaves_the_notes_untouched(s
     assert not list(p.parent.glob(".pg-*.tmp"))
 
 
+CLASH_END = "Nothing was saved. Look at it, then send your change again if you still want it."
+
+
 def test_base_hash_is_checked_against_the_freshly_pulled_file(shared_plan, monkeypatch):
     _vault, p, _clone = shared_plan
     old_base = {REL: sha(PLAN_TEXT)}
     new_base = {REL: sha(NEW_TEXT)}
     pushed = []
+    remote = {"text": NEW_TEXT}
 
     def fake_pull(rel):
-        p.write_text(NEW_TEXT, encoding="utf-8")
+        p.write_text(remote["text"], encoding="utf-8")
         return True
 
     monkeypatch.setattr(shared, "pull", fake_pull)
@@ -346,31 +350,43 @@ def test_base_hash_is_checked_against_the_freshly_pulled_file(shared_plan, monke
     monkeypatch.setattr(journal, "record", lambda *a, **k: None)
     monkeypatch.setattr(service, "refresh_canvas", lambda rel: None)
 
-    # The screen was behind: its base is the old text, which the pull has replaced.
-    with pytest.raises(Conflict) as exc:
-        service.apply(REL, [{"op": "status", "node": "first", "value": "active"}], base=old_base)
-    assert "Changed on disk since you read it" in str(exc.value)
-    assert pushed == []
-    assert p.read_text(encoding="utf-8") == NEW_TEXT
+    # The screen was behind, but the pull only added another task: the edit lands on the pulled text.
+    res = service.apply(REL, [{"op": "status", "node": "first", "value": "active"}], base=old_base)
+    assert res["written"] == [REL]
+    assert len(pushed) == 1
+    assert "status:: active" in pushed[0] and "## Third step" in pushed[0]
+    assert p.read_text(encoding="utf-8") == pushed[0]
 
     # A screen that saw the pulled text is accepted even though the disk was behind before the pull.
-    res = service.apply(REL, [{"op": "status", "node": "first", "value": "active"}], base=new_base)
+    res = service.apply(REL, [{"op": "status", "node": "second", "value": "active"}], base=new_base)
     assert res["written"] == [REL]
-    assert len(pushed) == 1 and "status:: active" in pushed[0]
+    assert len(pushed) == 2 and "status:: active" in pushed[1]
+
+    # A pull that changed the task the screen edits is a clash: nothing is written and nothing is pushed.
+    clashed = NEW_TEXT.replace("id:: first\nstatus:: next", "id:: first\nstatus:: done")
+    p.write_text(PLAN_TEXT, encoding="utf-8")
+    remote["text"] = clashed
+    with pytest.raises(Conflict) as exc:
+        service.apply(REL, [{"op": "status", "node": "first", "value": "active"}], base=old_base)
+    assert str(exc.value) == (
+        'First step changed since you read it: its status is now "done". ' + CLASH_END)
+    assert len(pushed) == 2
+    assert p.read_text(encoding="utf-8") == clashed
 
 
 def test_a_base_hash_that_goes_stale_on_a_retry_asks_the_person_to_reload(shared_plan, monkeypatch):
     _vault, p, _clone = shared_plan
-    pulls = []
+    pulls, pushes = [], []
+    clashed = PLAN_TEXT.replace("id:: first\nstatus:: next", "id:: first\nstatus:: done")
 
     def fake_pull(rel):
         pulls.append(1)
         if len(pulls) == 2:
-            p.write_text(NEW_TEXT, encoding="utf-8")
+            p.write_text(clashed, encoding="utf-8")
         return False
 
     monkeypatch.setattr(shared, "pull", fake_pull)
-    monkeypatch.setattr(shared, "push", lambda *a, **k: False)
+    monkeypatch.setattr(shared, "push", lambda rel, text, msg: pushes.append(text) or False)
     monkeypatch.setattr(service, "_push_wait", lambda: None)
     monkeypatch.setattr(journal, "record", lambda *a, **k: None)
     monkeypatch.setattr(service, "refresh_canvas", lambda rel: None)
@@ -378,9 +394,12 @@ def test_a_base_hash_that_goes_stale_on_a_retry_asks_the_person_to_reload(shared
     with pytest.raises(Conflict) as exc:
         service.apply(REL, [{"op": "status", "node": "first", "value": "active"}],
                       base={REL: sha(PLAN_TEXT)})
-    assert "Changed on disk since you read it" in str(exc.value)
+    assert str(exc.value) == (
+        'First step changed since you read it: its status is now "done". ' + CLASH_END)
     assert len(pulls) == 2
-    assert p.read_text(encoding="utf-8") == NEW_TEXT
+    assert len(pushes) == 1          # only the first try, which lost the race; the clash stopped the retry
+    assert "status:: active" in pushes[0]
+    assert p.read_text(encoding="utf-8") == clashed   # the clash wrote nothing of its own
 
 
 # ---------------------------------------------------------------- cross-plan moves and merges

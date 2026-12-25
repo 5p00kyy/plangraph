@@ -12,8 +12,8 @@ from typing import Callable
 from . import journal, localnotes, overlays as ov, paths, people, shared, system
 from . import context as cpack
 from .analysis import analyse, downstream
-from .model import WHOS, Plan, find_plans, load_plan, resolve_link, resolve_need, superseded_by
-from .ops import OpError, apply_ops, apply_ops_holding_notes, batch_reason, target_plans
+from .model import WHOS, Plan, find_plans, load_plan, resolve_link, resolve_need, sha, slugify, superseded_by
+from .ops import Conflict, OpError, apply_ops, apply_ops_holding_notes, batch_reason, target_plans
 
 from . import settings as _settings  # noqa: E402
 VAULT = _settings.plans_dir()  # the plans folder: PLANGRAPH_VAULT, else Settings > General, else ~/plangraph
@@ -731,24 +731,236 @@ def _push_wait() -> None:
     time.sleep(random.uniform(*PUSH_WAIT))
 
 
+CLASH_VALUE_MAX = 120
+CLASH_END = "Nothing was saved. Look at it, then send your change again if you still want it."
+
+
+def _cut(value: str) -> str:
+    """A field value as one line, cut to CLASH_VALUE_MAX characters with an ellipsis."""
+    s = " ".join(str(value).split())
+    return s if len(s) <= CLASH_VALUE_MAX else s[:CLASH_VALUE_MAX - 1].rstrip() + "…"
+
+
+def _clash_sentence(task: str, what: str) -> Conflict:
+    """One plain sentence for a shared edit whose task or field changed since the person read it."""
+    return Conflict(f"{task} changed since you read it: {what}. {CLASH_END}")
+
+
+def _now_value(value: str) -> str:
+    cut = _cut(value)
+    return f'is now "{cut}"' if cut else "is now empty"
+
+
+def _field_label(key: str) -> str:
+    if key == "taken":
+        return "who has it"
+    return f"its {key}"
+
+
+def _field_value(node, key: str) -> str:
+    if key == "status":
+        return node.f("status")
+    return ", ".join(node.fl(key))
+
+
+def _batch_touches(ops: list[dict]) -> list[tuple] | None:
+    """What a shared batch touches in the plan, or None when it could touch anywhere.
+
+    `status`, `set` and `desc` touch one field or the description of one task (a `set` without a node is a
+    plan frontmatter field); `add` touches only its parent's existence. A `desc` op and a `set` of a field
+    named `description` are different touches: the op writes the task's note, the field writes a line. Every
+    other op, and any op with no node or field to classify, is treated as touching the whole plan.
+    """
+    out: list[tuple] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            return None
+        kind, node = op.get("op"), op.get("node")
+        if kind == "desc":
+            if not isinstance(node, str) or not node.strip():
+                return None
+            out.append(("desc", node.strip()))
+        elif kind == "status":
+            if not isinstance(node, str) or not node.strip():
+                return None
+            out.append(("field", node.strip(), "status"))
+        elif kind == "set":
+            field = op.get("field")
+            if not isinstance(field, str) or not field.strip():
+                return None
+            field = field.strip()
+            if node is None or (isinstance(node, str) and not node.strip()):
+                out.append(("meta", field))
+            elif isinstance(node, str):
+                out.append(("field", node.strip(), field))
+            else:
+                return None
+        elif kind == "add":
+            parent = op.get("parent")
+            if not isinstance(parent, str) or not parent.strip():
+                return None
+            out.append(("add", parent.strip()))
+        else:
+            return None
+    return out
+
+
+def _title_count(plan: Plan, nid: str) -> int:
+    node = plan.nodes[nid]
+    if node.parent is None:
+        return 1
+    return sum(slugify(plan.nodes[c].title) == slugify(node.title) for c in plan.nodes[node.parent].children)
+
+
+def _same_task_clash(kept: Plan, pulled: Plan, nid: str) -> Conflict | None:
+    """Check each title-derived id up to the first id already pinned when the reader saw it."""
+    title = kept.nodes[nid].title
+    for key in [nid, *kept.ancestors(nid)]:
+        if key == kept.root:
+            return None
+        old, new = kept.nodes[key], pulled.nodes[key]
+        if old.explicit_id:
+            if new.explicit_id:
+                return None
+            break
+        if key == nid and old.title != new.title:
+            return _clash_sentence(title, f'its title is now "{_cut(new.title)}"')
+        if old.parent != new.parent:
+            break
+        count = _title_count(kept, key)
+        if old.title != new.title:
+            # Rename pins the section's id, but a namesake could have inherited it.
+            if new.explicit_id and count == 1:
+                continue
+            break
+        if count != _title_count(pulled, key):
+            break
+        # Removing one sibling and adding another can preserve the count but shift ids.
+        # A link can pin the same id, so ignore just that field when comparing bodies.
+        if count > 1:
+            fields = {k: v for k, v in new.fields.items() if k != "id"}
+            if old.desc != new.desc or old.fields != fields:
+                break
+    else:
+        return None
+    return _clash_sentence(title, "it is no longer the task that name points to")
+
+
+def _task_gone(kept: Plan, pulled: Plan, k_id: str) -> Conflict:
+    """The task the reader saw is not the one the batch names in the pulled plan: renamed or removed."""
+    kn = kept.nodes[k_id]
+    pn = pulled.nodes.get(k_id)
+    if pn is None:
+        same = next((n for n in pulled.nodes.values() if n.title == kn.title and n.id != k_id), None)
+        if same is not None:
+            return _clash_sentence(kn.title, f'its id is now "{_cut(same.id)}"')
+        return _clash_sentence(kn.title, "it is no longer in the plan")
+    if pn.title != kn.title:
+        return _clash_sentence(kn.title, f'its title is now "{_cut(pn.title)}"')
+    return _clash_sentence(kn.title, "it is no longer the task that name points to")
+
+
+def _touch_clash(kept: Plan, pulled: Plan, touch: tuple) -> Conflict | None:
+    """A Conflict when `touch` changed between the kept text and the pulled text, else None."""
+    kind = touch[0]
+    if kind == "meta":
+        field = touch[1]
+        old = str(kept.meta.get(field) or "").strip()
+        new = str(pulled.meta.get(field) or "").strip()
+        if old == new:
+            return None
+        return _clash_sentence(kept.title or "The plan", f"its {field} {_now_value(new)}")
+    token = touch[1]
+    k_id = resolve_need(kept, token)
+    p_id = resolve_need(pulled, token)
+    if k_id is None:
+        if p_id is None:
+            # Not in either text yet: the batch itself may create it (an add, then an edit of the new task).
+            return None
+        return _clash_sentence(pulled.nodes[p_id].title, "it is now in the plan")
+    if p_id is None or p_id != k_id:
+        return _task_gone(kept, pulled, k_id)
+    same = _same_task_clash(kept, pulled, k_id)
+    if same is not None:
+        return same
+    if kind == "add":
+        return None               # the parent is still the same task
+    if kind == "desc":
+        old = kept.nodes[k_id].desc
+        new = pulled.nodes[p_id].desc
+        what = "its description"
+    else:
+        key = touch[2]
+        old = _field_value(kept.nodes[k_id], key)
+        new = _field_value(pulled.nodes[p_id], key)
+        what = _field_label(key)
+    if old == new:
+        return None
+    return _clash_sentence(kept.nodes[k_id].title, f"{what} {_now_value(new)}")
+
+
+def _base_after_pull(rel: str, ops: list[dict], base: dict, kept_text: str | None,
+                     pulled_text: str) -> dict:
+    """The base for this attempt once the pulled file no longer matches what the reader saw.
+
+    With the text the reader saw kept, only what the batch touches is compared with the pulled text: a
+    change anywhere else carries on with the pulled text as the new base; a change to something the batch
+    touches raises Conflict naming the task and its new value. Without the kept text, or with an op that
+    could touch anywhere, the stale base is passed on so the edit is refused the way it always was.
+    """
+    if kept_text is None:
+        return base
+    touches = _batch_touches(ops)
+    if touches is None:
+        return base
+    kept = load_plan(VAULT, rel, reader=lambda p: kept_text if p == rel else None)
+    pulled = load_plan(VAULT, rel)
+    for touch in touches:
+        clash = _touch_clash(kept, pulled, touch)
+        if clash is not None:
+            raise clash
+    return {**base, rel: sha(pulled_text)}
+
+
+def _plan_text(rel: str) -> str | None:
+    try:
+        return (Path(VAULT) / rel).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
                   guard: Callable[[Plan], None] | None = None) -> dict:
     """Pull, edit the newest text, push, and only then journal, draw the canvas and write local notes.
 
     `guard` is called on the freshly pulled plan on every attempt, before anything is applied: a caller that
-    only writes when a task is still free checks the newest text the other person pushed, not a stale read."""
+    only writes when a task is still free checks the newest text the other person pushed, not a stale read.
+
+    When `base` is given and the plan file matched it before the first pull, that text is kept: after any
+    pull that brings a different text, only what this batch touches is compared with it, so an edit the
+    other person made elsewhere does not stop this one while a change to the same task and field does."""
     with shared.locked(rel):
+        kept_text = None
+        if base and rel in base:
+            text = _plan_text(rel)
+            if text is not None and sha(text) == base[rel]:
+                kept_text = text
         for attempt in range(SHARED_PUSH_TRIES):
             try:
                 shared.pull(rel)
             except shared.Offline:
                 raise _offline_error() from None
+            attempt_base = base
+            if base and rel in base:
+                pulled_text = _plan_text(rel)
+                if pulled_text is not None and sha(pulled_text) != base[rel]:
+                    attempt_base = _base_after_pull(rel, ops, base, kept_text, pulled_text)
             if guard is not None:
                 guard(load_plan(VAULT, rel))
             _guard_status_writes(rel, ops)
             before = view(rel, overlays=False)
             try:
-                res, ed = apply_ops_holding_notes(VAULT, rel, ops, base=base)
+                res, ed = apply_ops_holding_notes(VAULT, rel, ops, base=attempt_base)
             except shared.Offline:
                 raise _offline_error() from None
             if not res.get("written"):
