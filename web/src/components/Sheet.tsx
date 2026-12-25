@@ -26,6 +26,7 @@ import { OwnerActions, Shots, TryIt, legacyManual, manualLines, setCheckDone, tr
 import type { WorkerActivity } from '../types'
 import { Diff, type ToastItem } from './Toasts'
 import { Modal } from './Modals'
+import { commandChanges, commandsSeen, fetchBoard, forgetCommands, handBackTask, rememberedCommands, rememberCommands, sheetCommands, sheetShare, startPolling, takeTask, type TogetherBoard } from '../together'
 
 type EditFn = (label: string, ops: Op[], opts?: { instant?: boolean; inverse?: Op[] }) => void
 
@@ -91,6 +92,16 @@ export default function Sheet({ plan, ix, id, edit, act, onChanged, onSelect, on
   const statusWord = isCheck ? checkStatusWord(n, checkRows) : nodeStatusWord(n, plan.meta.autonomy)
   const setField = (field: string, value: unknown, label: string, prev: unknown) =>
     edit(label, [{ op: 'set', node: id, field, value }], { instant: true, inverse: [{ op: 'set', node: id, field, value: prev ?? null }] })
+  // an accept edit made here is our own, as the server counts it: move the commands this screen has seen so
+  // it is not shown back as "the other person changed the commands" (leave the old list alone while a
+  // change from someone else is still waiting to be looked at)
+  const setAccept = (value: string[], label: string) => {
+    setField('accept', value, label, n.accept)
+    const kept = rememberedCommands(plan.path, id)
+    if (kept !== null && commandChanges(kept, sheetCommands(n.accept, plan.meta)).length === 0) {
+      rememberCommands(plan.path, id, sheetCommands(value, plan.meta))
+    }
+  }
 
   return (
     <motion.aside className="sheet" initial={{ x: 24, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ duration: 0.18 }} data-testid="sheet">
@@ -121,6 +132,7 @@ export default function Sheet({ plan, ix, id, edit, act, onChanged, onSelect, on
         ].filter(Boolean).join(' · ')}</p>
       </div>
 
+      {leaf && <SheetShare plan={plan} id={id} accept={n.accept} onChanged={onChanged} />}
       {leaf && n.need && n.eff === 'blocked' && !n.card && <UnblockWhy n={n} ix={ix} onSelect={onSelect} />}
       {isCheck && <YourCheck plan={plan} ix={ix} n={n} rows={checkRows} onSelect={onSelect} toast={toast} onChanged={onChanged} />}
       {n.card && <WorkerBar plan={plan} id={id} toast={toast} onChanged={onChanged} />}
@@ -142,11 +154,11 @@ export default function Sheet({ plan, ix, id, edit, act, onChanged, onSelect, on
             <ul className="accept">
               {n.accept.map((a, i) => (
                 <li key={i} className={ticks[i] === true ? 'passed' : ticks[i] === false ? 'failed' : ''}>{ticks[i] === true ? <SquareCheck size={12} className="ck ok" aria-label="Checked: passed" /> : ticks[i] === false ? <SquareX size={12} className="ck bad" aria-label="Checked: failed" /> : <Square size={12} className="ck" />}<span>{code ? a : plainAccept(a)}</span>
-                  <button className="x" aria-label="Remove" onClick={() => setField('accept', n.accept.filter((_, j) => j !== i), 'Removed an acceptance line', n.accept)}><X size={12} /></button></li>
+                  <button className="x" aria-label="Remove" onClick={() => setAccept(n.accept.filter((_, j) => j !== i), 'Removed an acceptance line')}><X size={12} /></button></li>
               ))}
             </ul>
             <input className="add-line" placeholder={doneWhenPlaceholder(code)} value={newAccept} onChange={(e) => setNewAccept(e.target.value)} data-testid="add-accept"
-              onKeyDown={(e) => { if (e.key === 'Enter' && newAccept.trim()) { setField('accept', [...n.accept, newAccept.trim()], 'Added an acceptance line', n.accept); setNewAccept('') } }} />
+              onKeyDown={(e) => { if (e.key === 'Enter' && newAccept.trim()) { setAccept([...n.accept, newAccept.trim()], 'Added an acceptance line'); setNewAccept('') } }} />
           </Section>}
 
           {!isCheck && (leaf && OPEN(n) && !n.card ? <WhoPanel plan={plan} ix={ix} n={n} edit={edit} onChanged={onChanged} /> : leaf && findingOf(n) ? <WhoPanel plan={plan} ix={ix} n={n} edit={edit} onChanged={onChanged} /> : null)}
@@ -155,7 +167,7 @@ export default function Sheet({ plan, ix, id, edit, act, onChanged, onSelect, on
           <details className="more more-all" data-testid={isCheck ? 'plan-details' : isQ ? 'decision-details' : 'more-details'} open={!isQ && !owned && !isCheck && !yoursToTick}><summary>{isCheck ? 'Plan details' : 'More: status, owner, waits-for, notes'}</summary>
           {isCheck && <Section title="Done when" count={n.accept.length || undefined}>
             <ul className="accept">{n.accept.map((a, i) => <li key={i}><Square size={12} className="ck" /><span>{code ? a : plainAccept(a)}</span>
-              <button className="x" aria-label="Remove" onClick={() => setField('accept', n.accept.filter((_, j) => j !== i), 'Removed an acceptance line', n.accept)}><X size={12} /></button></li>)}</ul>
+              <button className="x" aria-label="Remove" onClick={() => setAccept(n.accept.filter((_, j) => j !== i), 'Removed an acceptance line')}><X size={12} /></button></li>)}</ul>
           </Section>}
           <FoldIf on={false} label="Edit by hand: status, size, owner">
           {leaf && (
@@ -287,6 +299,141 @@ export default function Sheet({ plan, ix, id, edit, act, onChanged, onSelect, on
         {!isCheck && tab === 'handoff' && <Handoff plan={plan} ix={ix} id={id} toast={toast} />}
       </div>
     </motion.aside>
+  )
+}
+
+/** The shared plan's Take or Hand back on one task's sheet: one line saying who has it and since when, the
+ *  commands Take will run (shown before you confirm), and before and after with "Looks fine" when the
+ *  commands changed since this screen last saw them. Nothing for a plan that isn't shared or for a task the
+ *  board does not list. The board is asked again on the plan's stamp and on a timer while the page is
+ *  visible, so when the other person takes the task the line and the button follow without a reload; a
+ *  click sent a moment before gets the server's plain sentence and asks for the board again. */
+function SheetShare({ plan, id, accept, onChanged }: { plan: PlanView; id: string; accept: string[]; onChanged: () => void }) {
+  const [board, setBoard] = useState<TogetherBoard | null>(null)
+  const [seen, setSeen] = useState<string[] | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState<'' | 'take' | 'hand-back' | 'looks'>('')
+  const [error, setError] = useState('')
+
+  const refresh = () => fetchBoard(plan.path).then((b) => setBoard(b)).catch(() => { /* stay as we were */ })
+
+  // another task or plan: forget the notice and the pending confirm (the plan's own stamp moving must not
+  // clear the sentence a refused click just showed)
+  useEffect(() => { setError(''); setConfirming(false); setSeen(null) }, [plan.path, id])
+
+  useEffect(() => {
+    let live = true
+    const load = () => {
+      fetchBoard(plan.path).then((b) => { if (live) setBoard(b) }).catch(() => { /* stay as we were */ })
+    }
+    load()
+    const stop = startPolling(load, () => document.visibilityState === 'visible')
+    return () => { live = false; stop() }
+  }, [plan.path, plan.generated, id])
+
+  const current = sheetCommands(accept, plan.meta)
+  const currentKey = current.join('\n')
+  const share = sheetShare(board, id)
+  const mine = share?.state === 'mine'
+  useEffect(() => {
+    if (!mine) { setSeen(null); return }
+    const kept = rememberedCommands(plan.path, id)
+    if (kept !== null) { setSeen(kept); return }
+    // taken on this machine before the sheet kept the list (from the command line, say): start from what
+    // the plan says now, so a later change is still shown before and after
+    rememberCommands(plan.path, id, current)
+    setSeen(current)
+    // `currentKey` stands for `current`: a new array each render must not re-run this
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mine, plan.path, id, currentKey])
+
+  if (!share) return null
+  const changes = mine && seen !== null ? commandChanges(seen, current) : []
+  const act = async (kind: 'take' | 'hand-back') => {
+    setBusy(kind); setError('')
+    try {
+      if (kind === 'take') {
+        const r = await takeTask(plan.path, id)
+        setSeen(r.commands)
+      } else {
+        await handBackTask(plan.path, id)
+        forgetCommands(plan.path, id)
+        setSeen(null)
+      }
+      setConfirming(false)
+      await refresh()
+      onChanged()
+    } catch (e) {
+      // the other person may have taken it a moment before, or GitHub is away: show the server's plain
+      // sentence and ask for the board again so the line and the button follow what is true now
+      setError((e as Error).message || 'The server did not answer.')
+      setConfirming(false)
+      await refresh()
+      onChanged()
+    }
+    setBusy('')
+  }
+  const looksFine = async () => {
+    setBusy('looks'); setError('')
+    try {
+      const cmds = await commandsSeen(plan.path, id)
+      const after = cmds.length ? cmds : current
+      rememberCommands(plan.path, id, after)
+      setSeen(after)
+    } catch (e) {
+      setError((e as Error).message || 'The server did not answer.')
+    }
+    setBusy('')
+  }
+  return (
+    <div data-testid="sheet-share" style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '4px 0 8px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <p data-testid="sheet-share-line" style={{ flex: '1 1 auto', minWidth: 0, margin: 0, overflowWrap: 'anywhere' }}>{share.line}</p>
+        {share.button && !confirming && (
+          <button type="button" className={'btn sm' + (share.action === 'take' ? ' primary' : '')}
+            style={{ flex: 'none' }} disabled={share.disabled || busy !== ''} data-testid={'sheet-' + share.action}
+            onClick={() => { if (share.action === 'take') setConfirming(true); else void act('hand-back') }}>
+            {busy === 'take' ? 'Taking…' : busy === 'hand-back' ? 'Handing back…' : share.button}
+          </button>
+        )}
+      </div>
+      {share.suggested && <p className="hint" data-testid="sheet-share-suggested">{share.suggested}</p>}
+      {share.offline && <p className="hint warn" role="status" data-testid="sheet-share-offline">{share.offlineLine}</p>}
+      {error && <p className="hint warn" role="status" data-testid="sheet-share-error">{error}</p>}
+      {confirming && share.action === 'take' && (
+        <div className="sendback" data-testid="sheet-confirm">
+          <p className="si-lead">This task will run these commands:</p>
+          {current.length > 0
+            ? <ul className="list" data-testid="sheet-confirm-commands" style={{ margin: 0 }}>
+                {current.map((c, i) => <li key={i} className="mono" style={{ overflowWrap: 'anywhere' }}>{c}</li>)}
+              </ul>
+            : <p className="hint" data-testid="sheet-confirm-commands">This task runs no commands.</p>}
+          <div className="row gap">
+            <button type="button" className="btn sm primary" data-testid="sheet-confirm-go" disabled={busy !== ''}
+              onClick={() => void act('take')}>{busy === 'take' ? 'Taking…' : 'Confirm and take'}</button>
+            <button type="button" className="btn sm ghost" data-testid="sheet-confirm-cancel" disabled={busy !== ''}
+              onClick={() => setConfirming(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {changes.length > 0 && (
+        <div className="sendback" data-testid="sheet-commands-changed">
+          <p className="si-lead">The other person changed the commands this task runs. Look at them before sending it.</p>
+          <ul className="list" data-testid="sheet-command-changes" style={{ margin: 0 }}>
+            {changes.map((c, i) => (
+              <li key={i} style={{ overflowWrap: 'anywhere' }}>
+                {c.before && <div className="mono dim" data-testid="sheet-change-before">Before: {c.before}</div>}
+                {c.after && <div className="mono" data-testid="sheet-change-after">After: {c.after}</div>}
+              </li>
+            ))}
+          </ul>
+          <div className="row gap">
+            <button type="button" className="btn sm primary" data-testid="sheet-looks-fine" disabled={busy !== ''}
+              onClick={() => void looksFine()}>{busy === 'looks' ? 'Saving…' : 'Looks fine'}</button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
