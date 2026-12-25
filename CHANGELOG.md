@@ -10,15 +10,27 @@ All notable changes to plangraph are recorded here. The format follows
 - **Two people on one plan.** `plangraph share <plan>` puts a plan on a new `plan` branch of its repository holding only `PLAN.md`, and the other person runs `plangraph open owner/repo` to get it as `Shared/<repo>.md`. `plangraph take` writes who has a task, shows the commands it will run, and keeps the other person's plangraph from offering or starting it. Settings and cards that belong to one machine stay there, and every change goes to the shared plan as one commit. See docs/shared-plans.md.
 
 ### Fixed
+- The plan check no longer warns that a task has more files than a builder handles when the plan or the task raises `max_files`, and the warning names the limit that applies.
+- Someone running a test version, such as 0.5.0rc1, is offered the finished 0.5.0. `plangraph update` used to treat the two as the same.
+- A task can now change an existing JavaScript or TypeScript test and be handed over. Before, the checks at hand-off only ran Python tests, so the edit was always refused, even with `changes_tests::`, and when a change also touched Python a removed web test could pass on the green Python run. plangraph now runs `npm test` in the nearest package with a `test` script, before and after the change, and that result alone decides about the web test. A plan whose `test:` is not pytest runs its whole suite as written for such an edit, and when no package has a `test` script the plan's own suite still proves the change, as it did in plans with `test: npm test`.
+
+## [0.4.1] - 2026-12-26
+
+Fixes for plans that run by themselves: a stopped task now reaches you, finished work lands in more cases, and a check or chat that runs out of time stops everything it started. Plans from 0.4 need no edits and open unchanged.
+
+### Fixed
 - A task with the same name as one of its own files is no longer stopped for writing that name. A task called `sign-in` that owns `src/sign-in/route.ts` failed its checks for importing the file or routing to it, however good the work was.
-- You now get a message when a task stops and needs you on any plan that runs by itself. Before, only plans with `flow: lane` sent one; on every other plan a stopped task waited without a word. If you never picked a place for these messages, the first one from each plan says why it came to that chat and where to change it.
+- You now get a message when a task stops and needs you on any plan that runs by itself. Before, only plans with `flow: lane` sent one; on every other plan a stopped task waited without a word.
+- When you haven't picked a place for these messages, the first one a plan sends says why it came to that chat and where to change it.
 - A check stopped for running too long now takes everything it started with it. A web server left behind by a stopped browser test kept running, and the next check then failed because the server was already there. The same now holds when a builder's checks run out of time at hand-off, and when you stop the agent in the chat panel or it reaches its time limit.
 - Work a reviewer had approved after running the tests no longer waits for you because its summary didn't mention the command. On plans with `flow: lane`, plangraph now also looks at what the reviewer ran.
 - Finished work now lands when the branch a plan builds on isn't checked out anywhere. Before, the first task that finished after another one had landed was refused, and everything waiting on it stopped.
 - Two plans that build on different branches of one project each keep their own code map. They used to replace each other's, so the map was rebuilt over and over and kept showing as out of date.
 - When finished work can't land because of uncommitted changes, the message now says so first. With a long folder path that part used to be cut off.
-- A task can now change an existing JavaScript or TypeScript test and be handed over. Before, the checks at hand-off only ran Python tests, so the edit was always refused, even with `changes_tests::`, and when a change also touched Python a removed web test could pass on the green Python run. plangraph now runs `npm test` in the nearest package with a `test` script, before and after the change, and that result alone decides about the web test. A plan whose `test:` is not pytest runs its whole suite as written for such an edit, and when no package has a `test` script the plan's own suite still proves the change, as it did in plans with `test: npm test`.
-- Someone running a test version, such as 0.5.0rc1, is offered the finished 0.5.0. `plangraph update` used to treat the two as the same.
+- A task that changes an existing JavaScript or TypeScript test can now be handed over. Before, it was always refused, even with `changes_tests::`, because only Python tests were run at hand-off. The plan's whole `test:` suite now runs for those tasks.
+
+### Upgrading
+Plans from 0.4 open unchanged. Run `plangraph update` to install 0.4.1. On a pipx install it also re-runs `plangraph hermes setup` with your last choices, which refreshes the builder profile's own copy of the check that runs at hand-off; the fix for stopping everything a timed-out hand-off check started is in that copy. If `plangraph update` gives you commands to run by hand (a source checkout or a plain `pip` install), run `plangraph hermes setup --preset <same preset> --apply` after reinstalling, because that path does not run setup for you. `plangraph hermes doctor` warns when that copy is older than the plangraph you run.
 
 ## [0.4.0] - 2026-12-14
 
@@ -159,7 +171,8 @@ The first public release. Plangraph turns a goal into a Markdown plan of tasks w
 ### Upgrading
 This is the first release. Plangraph is installed from GitHub only: the name `plangraph` on PyPI belongs to an unrelated project, so do not `pip install plangraph`.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/5p00kyy/plangraph/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/5p00kyy/plangraph/compare/v0.2.0...v0.2.1
