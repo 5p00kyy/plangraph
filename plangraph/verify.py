@@ -1534,7 +1534,8 @@ def scoped_test_files(ws: str, changed: list[str]) -> tuple[list[str], list[str]
 
     Returns ``(selection, broad)``: the selection is the changed test files themselves plus the
     test files that import a changed Python module (only ``.py`` tests — pytest selects them;
-    any other test kind the card changed runs with the whole suite at landing). ``broad`` names
+    any other test kind runs with the whole suite at landing, and at hand-off too when the card
+    changed an existing test file). ``broad`` names
     changed files that can touch every test (pytest config, conftest, setup): when it is non-empty
     no scoping is possible and the caller runs the whole suite as written.
     """
@@ -1848,6 +1849,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
             selection, broad = scoped_test_files(ws, scope["owned_changed"] + scope["outside"])
             if broad:
                 pass                                   # config/conftest/setup: the whole suite must run
+            elif not selection and (tamper.get("declared") or not tamper["ok"]):
+                pass                                   # an existing test changed that cannot be scoped (not pytest): only the whole suite proves it held
             elif not selection:
                 run_cmd = None                         # nothing tests the changed files: the full suite runs at landing / in CI
             else:
