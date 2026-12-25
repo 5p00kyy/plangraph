@@ -539,6 +539,8 @@ def _guard_status_writes(rel: str, ops: list[dict]) -> None:
 SHARED_PUSH_TRIES = 8
 PUSH_WAIT = (0.05, 0.2)          # seconds, chosen at random between retries
 OFFLINE_MESSAGE = "GitHub can't be reached, so this change wasn't made. The plan is as it was."
+REFUSED_MESSAGE = ("The repository refused this change, so it wasn't made. The plan is as it was. "
+                   "It said: {reason}")
 OWED_MESSAGE = "Merged. Telling the plan as soon as GitHub answers."
 SHARED_CROSS_PLAN_MESSAGE = "the other file would skip pull and push."
 SHARED_CLONE_MISSING_MESSAGE = "The shared copy of {rel} is missing from this computer, so this change wasn't made."
@@ -558,6 +560,43 @@ def _offline_error() -> OpError:
     err = OpError(OFFLINE_MESSAGE)
     setattr(err, "offline", True)
     return err
+
+
+_GIT_FAILED_RE = re.compile(r"^git\s+\S+\s+failed:\s*")
+_PUSH_FAILED = "git push failed:"
+_REFUSED_REMOTE_RE = re.compile(
+    r"remote:\s*(.*?)(?=\s+(?:remote:\s|To\s+\S|!\s*\[remote rejected\]|error:\s*failed to push)|$)")
+_REFUSED_REJECTED_RE = re.compile(r"!\s*\[remote rejected\]\s*(.*?)(?=\s+error:\s*failed to push|$)")
+
+
+def _is_refused_push(err: RuntimeError) -> bool:
+    """True when the remote answered and refused the push.
+
+    `shared.pull` and `shared.push` raise `RuntimeError` for local git failures too (a stale index.lock,
+    git missing, a missing ref), so only `shared._error("push", ...)`'s message counts as a refusal.
+    """
+    return str(err).startswith(_PUSH_FAILED)
+
+
+def _refused_error(err: RuntimeError) -> OpError:
+    """The plain refusal for a shared write the repository answered and refused.
+
+    Git's reason is cut to the remote's own line (or the `[remote rejected]` line when there is none), with
+    credentials scrubbed from any url and at most 200 characters. The original text stays on `git_error`
+    so `retry_owed` can journal what git actually said.
+    """
+    from .sharing import _scrub
+    detail = _GIT_FAILED_RE.sub("", str(err).strip())
+    reason = next((m.group(1) for m in _REFUSED_REMOTE_RE.finditer(detail) if m.group(1).strip()), "")
+    if not reason:
+        m = _REFUSED_REJECTED_RE.search(detail)
+        if m and m.group(1).strip():
+            reason = m.group(1)
+    detail = re.sub(r"^(?:remote:\s*)+", "", reason.strip()) or detail
+    reason = _scrub(" ".join(detail.split()))[:200].strip() or str(err).strip()[:200]
+    out = OpError(REFUSED_MESSAGE.format(reason=reason))
+    setattr(out, "git_error", str(err))
+    return out
 
 
 def tick_done(rel: str, nid: str, actor: str = "factory", status: str = "done") -> dict:
@@ -611,11 +650,12 @@ def retry_owed(rel: str, actor: str = "factory") -> list[dict]:
             out.append({"node": nid, "did": "owed dropped", "status": status, "reason": why})
             continue
         except Exception as e:
-            # Git refusals can escape apply as RuntimeError. A retry must not block Stop now or spending limits.
+            # A refusal from shared.push comes back as an OpError carrying git_error. A retry must not block
+            # Stop now or spending limits.
             if is_offline(e):
                 out.append({"node": nid, "did": "owed", "status": status, "message": OWED_MESSAGE})
                 continue
-            msg = str(e)[:300]
+            msg = str(getattr(e, "git_error", e))[:300]
             if not _owed_failed_journaled(rel, nid, msg):
                 journal.emit("factory.owed_failed", rel, actor, nid, status=status, error=msg)
             out.append({"node": nid, "did": "owed failed", "status": status, "errors": [msg]})
@@ -950,6 +990,10 @@ def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
                 shared.pull(rel)
             except shared.Offline:
                 raise _offline_error() from None
+            except RuntimeError as e:
+                if not _is_refused_push(e):
+                    raise
+                raise _refused_error(e) from None
             attempt_base = base
             if base and rel in base:
                 pulled_text = _plan_text(rel)
@@ -978,6 +1022,11 @@ def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
             except shared.Offline:
                 ed.restore_files()
                 raise _offline_error() from None
+            except RuntimeError as e:
+                ed.restore_files()
+                if not _is_refused_push(e):
+                    raise
+                raise _refused_error(e) from None
             except BaseException:
                 ed.restore_files()
                 raise
