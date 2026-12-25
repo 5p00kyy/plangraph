@@ -32,6 +32,12 @@ GET  /api/new/{job}                    the job: {state: drafting|checking|critiq
 POST /api/refresh-graph {path}          re-extract the Graphify code graph (AST only)
 POST /api/verify {path, node}           run the node's acceptance checks; returns the verify report
 POST /api/suggest {path, id, hint?}     local-model draft for splitting a node (never applied; the dialog's Apply is the owner's decision)
+POST /api/suggest {path, id, person}    suggest a person for a free task on a shared plan (taking.suggest; 409 when refused)
+GET  /api/together?path=...             the shared plan's board: people and their held tasks, free, waiting, outside work, sync state
+                                        ({shared: false} for any other plan; assembly in together.py)
+POST /api/take {path, id}               take a task on a shared plan (taking.take; 409 on NotFree or Offline)
+POST /api/hand-back {path, id}          hand back a task you hold (taking.hand_back; 409 on NotFree or Offline)
+POST /api/commands-seen {path, id}      mark the commands a held task runs as seen (taking.seen; 409 when refused)
 GET  /api/getting-started?refresh=&quick=  the first-run checklist: [{id, title, ok, say, fix, action}], all_ok, dismissed (read-only, cached a few seconds)
 GET  /api/needs                         (agent address gate) every plan's open owner items (decision | check | stopped | stalled | split | unready), oldest first
 GET  /api/inbox?path=...&status=...     the plan's inbox (beside its journal, not in the plan): open items, or status=all
@@ -413,8 +419,15 @@ async def refresh_graph(req: Request):
 
 @app.post("/api/suggest")
 async def suggest(req: Request):
-    from .suggest import suggest_split
+    """A person for a free task on a shared plan (`person` in the body, through `taking.suggest`), or a
+    local-model draft for splitting a node (`hint`, never applied: the dialog's Apply is the owner's decision)."""
     body = _body(await req.json(), "path", "id")
+    if "person" in body:
+        from . import taking
+        return await _write_off_loop_if_shared(
+            body["path"], _taking_call, taking.suggest, body["path"], str(body["id"]),
+            str(body.get("person") or ""))
+    from .suggest import suggest_split
     # The web dialog IS the review (editable rows, live preview, owner presses Apply), so no proposal is stored
     # here; the CLI and MCP suggest keep their draft as a proposal instead.
     return await asyncio.to_thread(_run, suggest_split, body["path"], body["id"], body.get("hint", ""))
@@ -1538,6 +1551,59 @@ async def tick(req: Request):
     from . import factory
     b = await req.json()
     return await asyncio.to_thread(_run, factory.tick, b["path"])
+
+
+# ------------------------------------------------------------------ together and taking --
+# The board for a shared plan and the writes behind it. The assembly is in together.py; these routes read
+# the body, keep a shared plan's git work off the event loop, and turn taking's refusals into a 409 whose
+# detail is the sentence a person can read (`NotFree`, `shared.Offline`, and the offline refusal a shared
+# write raises through service.apply, which `service.is_offline` marks).
+def _taking_call(fn, *a, **kw):
+    """Run one `taking` call with its refusals as HTTP errors: NotFree and Offline are 409 with the sentence."""
+    from . import taking
+    try:
+        return fn(*a, **kw)
+    except HTTPException:
+        raise
+    except (taking.NotFree, shared.Offline) as e:
+        raise HTTPException(409, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        if svc.is_offline(e):
+            raise HTTPException(409, str(e)) from e
+        raise _err(e) from e
+
+
+@app.get("/api/together")
+def together_get(path: str):
+    """The shared plan's board: who holds what, what is free, what waits, outside work and sync state.
+    `{shared: false}` for a plan that isn't shared; the rest of the board answers with `outside: null`
+    when `outside.scan` fails or is slow."""
+    from . import together
+    return _run(together.board, path)
+
+
+@app.post("/api/take")
+async def take_task(req: Request):
+    """Take task `id` as this person (taking.take). 409 with the plain sentence when it isn't free."""
+    from . import taking
+    b = _body(await req.json(), "path", "id")
+    return await _write_off_loop_if_shared(b["path"], _taking_call, taking.take, b["path"], str(b["id"]))
+
+
+@app.post("/api/hand-back")
+async def hand_back_task(req: Request):
+    """Hand back task `id` (taking.hand_back). 409 with the plain sentence when it isn't yours to hand back."""
+    from . import taking
+    b = _body(await req.json(), "path", "id")
+    return await _write_off_loop_if_shared(b["path"], _taking_call, taking.hand_back, b["path"], str(b["id"]))
+
+
+@app.post("/api/commands-seen")
+async def commands_seen(req: Request):
+    """Mark the commands task `id` runs as seen on this machine (taking.seen); 409 when it isn't yours."""
+    from . import taking
+    b = _body(await req.json(), "path", "id")
+    return await asyncio.to_thread(_taking_call, taking.seen, b["path"], str(b["id"]))
 
 
 # ------------------------------------------------------------------ shared refresh --
