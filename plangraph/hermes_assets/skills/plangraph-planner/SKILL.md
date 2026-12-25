@@ -58,6 +58,14 @@ wrong.
 - Give every task one adversarial case the builder is likely to miss, because
   builders write their own tests.
 
+## What a task must say
+
+A task says what works when it is done: `accept::` lines a machine can check. Say what it
+leaves out in an `Out of scope:` line in the body. Name the files it expects to touch in
+`code::`, and add `new::` for files it creates. Size it to a day or two of one person's
+work: `size:: S` or `size:: M`, not `L` or `XL`. If it is bigger, ask the `plan` tool
+`suggest_split` action for a split. Run `plangraph check <plan>` before dispatch.
+
 ## Accept lines are typed
 
 - `run: <command>`: exits 0 or the task is not done. Name only the task's own

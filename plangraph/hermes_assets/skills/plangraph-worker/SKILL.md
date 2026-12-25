@@ -71,6 +71,19 @@ finish the card yourself. The card goes to a reviewer on the same card.
    the brief says there is no reviewer.
 3. If the hand-off tool returns an error, read it, fix what it asks and call it again.
 
+## When the plan is shared
+
+This section applies only when the plan is shared with another person. On a plan only you
+use, ignore it and work as before.
+
+Work only on the task you were given. When it grows past that:
+
+- Something needed to finish this task: do it.
+- A free task on the plan: finish yours first. `plangraph next <plan>` lists it under Free;
+  `plangraph take <plan> <task>` or the `plan` tool `take` action takes it once yours is done.
+- A task the other person holds: stop and say so in the hand-off.
+- Work that is not on the plan: report it as found work (a `finding:` comment) and carry on.
+
 ## Things you find along the way
 
 Never create cards or edit the plan for something outside your task (a bug next door, a missing check, a
