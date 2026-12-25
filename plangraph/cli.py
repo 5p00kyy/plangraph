@@ -344,6 +344,15 @@ def _main(argv: list[str] | None = None) -> int:
         s = sub.add_parser(name)
         s.add_argument("path")
         s.add_argument("id")
+        if name == "suggest":
+            s.add_argument("person", nargs="?", default="",
+                           help="GitHub name to suggest for the task; omit to ask the planner for a split instead")
+    s = sub.add_parser("take", help="take a task on a shared plan so the other person sees it is yours")
+    s.add_argument("path")
+    s.add_argument("task", help="task id or title")
+    s = sub.add_parser("hand-back", help="hand back a task you hold on a shared plan")
+    s.add_argument("path")
+    s.add_argument("task", help="task id or title")
     s = sub.add_parser("relink", help="Suggest links for a new or merged section; --propose stores them as one proposal")
     s.add_argument("path", help="the plan file (vault-relative)")
     s.add_argument("section", help="the section (node id or title) to suggest links for")
@@ -546,7 +555,11 @@ def _main(argv: list[str] | None = None) -> int:
     elif a.cmd == "brief":
         out = m.plan_brief(a.path, a.id)
     elif a.cmd == "suggest":
-        out = m.plan_suggest_split(a.path, a.id)
+        out = m.plan_suggest(a.path, a.id, a.person) if a.person else m.plan_suggest_split(a.path, a.id)
+    elif a.cmd == "take":
+        out = m.plan_take(a.path, a.task)
+    elif a.cmd == "hand-back":
+        out = m.plan_hand_back(a.path, a.task)
     elif a.cmd == "relink":
         out = _relink_command(a)
     elif a.cmd == "verify":
