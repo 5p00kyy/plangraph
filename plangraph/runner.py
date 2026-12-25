@@ -1,5 +1,7 @@
 """The factory runner: a long-lived loop that ticks every plan whose autonomy is shadow or auto and not paused, and
 every lane-flow plan (`flow: lane`, whatever its autonomy: the reconciler's reassign/raise/round-cap pass is always on).
+A plan that is off or paused is not ticked, but a merged task of it that still owes its plan tick to GitHub is
+retried every pass (`service.retry_owed`).
 
     plangraph factory run [--plans GLOB] [--every 20] [--once]
 
@@ -52,9 +54,9 @@ def tick_plan(rel: str, every: float = DEFAULT_EVERY) -> dict:
         factory = _factory()
         st = factory.autopilot(rel)
         if st["mode"] not in ACTIVE_MODES and st.get("flow") != "lane":   # a lane plan always gets its housekeeping pass
-            return {"plan": rel, "skipped": f"autonomy is {st['mode']}"}
+            return _skipped(rel, f"autonomy is {st['mode']}")
         if st["paused"]:
-            return {"plan": rel, "skipped": "paused"}
+            return _skipped(rel, "paused")
         result = factory.tick(rel)
         if result.get("skipped"):
             return {"plan": rel, "skipped": result["skipped"]}
@@ -67,6 +69,15 @@ def tick_plan(rel: str, every: float = DEFAULT_EVERY) -> dict:
         msg = f"{type(exc).__name__}: {exc}"
         journal.emit("factory.error", rel, "runner", error=msg, traceback=_traceback_tail(exc))
         return {"plan": rel, "error": msg}
+
+
+def _skipped(rel: str, why: str) -> dict:
+    """A plan the loop leaves alone this pass. A merged task still owing its plan tick (`status:: done` that
+    couldn't reach GitHub, see `service.retry_owed`) is retried whatever the autonomy or pause, and nothing
+    else is done for the plan: the actions are reported only when there are any."""
+    res = {"plan": rel, "skipped": why}
+    owed = svc.retry_owed(rel)
+    return {**res, "actions": owed} if owed else res
 
 
 def _recheck(factory, rel: str, result: dict) -> None:

@@ -10,6 +10,9 @@ puts this machine's values in. A `repo::` line on a section or task is left as w
 kept in the notes is left out of the plan, and anything else in the shared text (workspace, land, test,
 setup, rebuild, generated, custom fields) stays shared. A plan that is not registered as shared is never
 changed. Writes are atomic and serialized across processes under the plan's shared lock.
+
+`owed` (kept at the top level as `[{node, status}]`) is a plan tick still owed after merging when GitHub
+couldn't be reached; it is never laid over the plan, and the factory retries it on each tick (`service.retry_owed`).
 """
 from __future__ import annotations
 
@@ -45,8 +48,28 @@ def _value(value) -> str:
     return value.strip() if isinstance(value, str) else str(value).strip()
 
 
+def _owed_list(raw) -> list[dict]:
+    """A clean `owed` list: [{node, status}], in the order recorded, each node once."""
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    if not isinstance(raw, list):
+        return out
+    for x in raw:
+        if not isinstance(x, dict):
+            continue
+        node = _value(x.get("node"))
+        status = _value(x.get("status")) or "done"
+        if node and (node, status) not in seen:
+            seen.add((node, status))
+            out.append({"node": node, "status": status})
+    return out
+
+
 def load(rel: str) -> dict:
-    """The notes kept for `rel`: `{"meta": {...}, "nodes": {id: {...}}}`; empty when none are saved."""
+    """The notes kept for `rel`: `{"meta": {...}, "nodes": {id: {...}}}`; empty when none are saved.
+
+    Ticks still owed are returned under `owed` (`[{node, status}]`) only when there are any.
+    """
     p = notes_path(rel)
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -56,17 +79,24 @@ def load(rel: str) -> dict:
         return {"meta": {}, "nodes": {}}
     meta = data.get("meta")
     nodes = data.get("nodes")
-    return {
+    out = {
         "meta": dict(meta) if isinstance(meta, dict) else {},
         "nodes": {str(k): dict(v) for k, v in nodes.items() if isinstance(v, dict)} if isinstance(nodes, dict) else {},
     }
+    owed = _owed_list(data.get("owed"))
+    if owed:
+        out["owed"] = owed
+    return out
 
 
 def _save(rel: str, data: dict) -> None:
     p = notes_path(rel)
     p.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps({"meta": data.get("meta") or {}, "nodes": data.get("nodes") or {}},
-                      indent=2, sort_keys=True) + "\n"
+    body: dict = {"meta": data.get("meta") or {}, "nodes": data.get("nodes") or {}}
+    owed = _owed_list(data.get("owed"))
+    if owed:
+        body["owed"] = owed
+    text = json.dumps(body, indent=2, sort_keys=True) + "\n"
     ops._write_atomic(p, text)
 
 
@@ -108,6 +138,41 @@ def rename(rel: str, old: str, new: str) -> None:
             return
         data["nodes"][new] = data["nodes"].pop(old)
         _save(rel, data)
+
+
+def owed(rel: str) -> list[dict]:
+    """The ticks still owed for `rel`, each `{node, status}`, in the order they were recorded."""
+    return [dict(x) for x in load(rel).get("owed") or []]
+
+
+def add_owed(rel: str, node: str, status: str = "done") -> bool:
+    """Record that `node`'s `status` tick is still owed; True when it was not already recorded."""
+    node, status = str(node).strip(), (_value(status) or "done")
+    if not node:
+        return False
+    with shared.locked(rel):
+        data = load(rel)
+        cur = _owed_list(data.get("owed"))
+        if any(x["node"] == node and x["status"] == status for x in cur):
+            return False
+        cur = [x for x in cur if x["node"] != node] + [{"node": node, "status": status}]
+        data["owed"] = cur
+        _save(rel, data)
+        return True
+
+
+def drop_owed(rel: str, node: str, status: str | None = None) -> bool:
+    """Drop `node`'s owed tick (only the one with `status` when given); True when one was dropped."""
+    node = str(node).strip()
+    with shared.locked(rel):
+        data = load(rel)
+        cur = _owed_list(data.get("owed"))
+        keep = [x for x in cur if not (x["node"] == node and (status is None or x["status"] == status))]
+        if len(keep) == len(cur):
+            return False
+        data["owed"] = keep
+        _save(rel, data)
+        return True
 
 
 def lay_over(plan: "Plan") -> "Plan":

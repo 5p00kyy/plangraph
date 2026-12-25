@@ -90,6 +90,14 @@ raises what needs the owner. Its journal events (all carry `card`):
   factory.land_failed {error}                             the merge or the plan write failed; never retried, and
                                                           raised for the owner (see factory.raised) once per failed
                                                           worktree state
+  factory.owed       {node, status}                      the work merged but GitHub couldn't be reached for its
+                                                          `status::` tick: the tick is kept in this machine's local
+                                                          notes (`owed: [{node, status}]`) and retried on each tick
+  factory.owed_landed   {node, status, revision, written}  an owed tick landed once GitHub answered
+  factory.owed_dropped  {node, status, reason}          an owed tick was dropped because the task is no longer in
+                                                          the plan (never recreated, never retried again)
+  factory.owed_failed {node, status, error}              an owed tick was refused for another reason; kept for the
+                                                          next tick, journaled once per distinct error
   factory.leftover_ended {card, worktree, ended, workers, in_tree, spared, left, event}   a card reached done (or landed, or
                                                           was held for the owner, or was stopped for it): the
                                                           workers Kanban recorded for it, and any process still
@@ -175,7 +183,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
-from . import billing, journal, overlays as ov
+from . import billing, journal, localnotes, overlays as ov
 from . import roles
 from .model import slugify
 from . import service as svc
@@ -1232,11 +1240,13 @@ def flow_of(meta: dict) -> str:
 
 
 def pipelines(rel: str, plan, nodes: list[dict], kan: dict) -> dict[str, dict]:
-    """Factory state per leaf, for service.view. Old flow: only for plans with autonomy shadow/auto. Lane flow: always
-    (the stage is read off the card, so it needs no autonomy mode)."""
+    """Factory state per leaf, for service.view. Old flow: only for plans with autonomy shadow/auto, and for the
+    leaves whose merged task still owes its plan tick (`owed`) when autonomy is off. Lane flow: always (the stage
+    is read off the card, so it needs no autonomy mode)."""
     if flow_of(plan.meta) == "lane":
         return _lane_pipelines(rel, plan, nodes, kan)
-    if mode_of(plan.meta) == "off":
+    mode = mode_of(plan.meta)
+    if mode == "off" and not any(d.get("owed") for d in nodes):
         return {}
     ix = Index(rel)
     review_cards = [e["card"] for e in list(ix.review_card.values()) + list(ix.owner_lead.values()) if e.get("card")]
@@ -1245,7 +1255,9 @@ def pipelines(rel: str, plan, nodes: list[dict], kan: dict) -> dict[str, dict]:
     for d in nodes:
         if d["children"] or d["id"] == plan.root or d.get("kind") in HUMAN_KINDS:
             continue
-        out[d["id"]] = _stage(d, ix, kan, rk, auto=mode_of(plan.meta) == "auto")
+        if mode == "off" and not d.get("owed"):     # an autonomy-off plan shows only its merged work waiting to be told
+            continue
+        out[d["id"]] = _stage(d, ix, kan, rk, auto=mode == "auto")
     return out
 
 
@@ -1259,6 +1271,10 @@ def _stage(d: dict, ix: Index, kan: dict, rk: dict, auto: bool = False) -> dict:
     if d["status"] in ("done", "dropped"):
         p["stage"] = "landed"
         p["summary"] = (land or {}).get("summary")
+        return p
+    if d.get("owed"):
+        # merged, but the plan tick is owed until GitHub answers (service.retry_owed)
+        p.update(stage="landed", reasons=[svc.OWED_MESSAGE], summary=(land or {}).get("summary"))
         return p
     if not card:
         return p
@@ -1446,6 +1462,11 @@ def _lane_stage(d: dict, ix: Index, kan: dict, ctx: dict) -> dict:
         p.update(commit=land.get("commit"), landed_at=land.get("time"), tier=land.get("tier"))
     if d["status"] in ("done", "dropped"):
         p.update(stage="landed", lane_stage="landed", summary=(land or {}).get("summary"))
+        return p
+    if d.get("owed"):
+        # merged, but the plan tick is owed until GitHub answers (service.retry_owed)
+        p.update(stage="landed", lane_stage="landed", reasons=[svc.OWED_MESSAGE],
+                 summary=(land or {}).get("summary"))
         return p
     if not card:
         return p
@@ -2016,7 +2037,7 @@ def _dollar_hold_card(rel: str, n, card: str, board: str, role, profile: str, sp
             **({} if ok or not err else {"errors": [err]})}
 
 
-def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
+def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False, owed_retry: bool = True) -> dict:
     """The reconciler's pass for a `flow: lane` plan. Idempotent: every step journals what it did and checks
     that journal (and the card's own events) before doing it again.
 
@@ -2045,8 +2066,14 @@ def _tick_lane(rel: str, plan, mode: str, finished_only: bool = False) -> dict:
     reviewer = (plan.meta.get("reviewer") or "").strip()
     cap = policy.meta_int(plan.meta, "max_rounds", int(_plan_default("plans.max_rounds", DEFAULT_MAX_ROUNDS)))
     actions: list[dict] = []
+    if owed_retry:
+        owed = svc.retry_owed(rel)
+        if owed:
+            actions += owed
+            plan = svc.load_plan(svc.VAULT, rel)
+    owed_nodes = _owed_nodes(rel)
     nodes = [n for n in plan.nodes.values() if not n.children and n.id != plan.root and n.kind not in HUMAN_KINDS
-             and n.f("card") and n.status not in ("done", "dropped")]
+             and n.f("card") and n.status not in ("done", "dropped") and n.id not in owed_nodes]
     cards = [n.f("card") for n in nodes]
     kan = ov.kanban_lookup(cards) if cards else {}
     events: dict[str, list[dict]] = {}
@@ -2589,15 +2616,18 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str,
         return fail(commit.get("error") or "the merge failed")
     sha = commit if isinstance(commit, str) else None
     try:
-        svc.apply(rel, [{"op": "status", "node": n.id, "value": "done"}], actor="factory")
+        done = svc.tick_done(rel, n.id, actor="factory")
     except Exception as e:  # noqa: BLE001
         return fail(f"merged{' as ' + sha if sha else ''}, but the plan could not be updated: {e}")
+    owed = bool(done.get("owed"))
     why = safe_word(d)
     ev = journal.emit("factory.landed", rel, "factory", n.id, card=card, commit=sha, tier=d["tier"], why=why,
-                      summary=rep.get("summary"), verdict="approve", event=eid)
+                      summary=rep.get("summary"), verdict="approve", event=eid,
+                      **({"owed": True} if owed else {}))
     _memory().note_landing(ev, card)
     _refresh_after_landing(rel)
-    return {"node": n.id, "did": "landed", "card": card, "commit": sha, "tier": d["tier"], "why": why}
+    out = {"node": n.id, "did": "landed", "card": card, "commit": sha, "tier": d["tier"], "why": why}
+    return {**out, "owed": True, "message": svc.OWED_MESSAGE} if owed else out
 
 
 def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt: str, fail,
@@ -2703,14 +2733,15 @@ def _lane_pr_landed(rel: str, plan, n, card: str, pr: dict, eid: int, st: dict, 
     sync = prland.sync_base(repo, base)
     sha = (st.get("merge_commit") or "")[:7] or None
     try:
-        svc.apply(rel, [{"op": "status", "node": n.id, "value": "done"}], actor="factory")
+        done = svc.tick_done(rel, n.id, actor="factory")
     except Exception as e:  # noqa: BLE001
         msg = f"pull request #{pr.get('pr')} merged, but the plan could not be updated: {e}"
         journal.emit("factory.land_failed", rel, "factory", n.id, card=card, event=eid, pr=pr.get("pr"), error=msg[:300])
         return {"node": n.id, "did": "land failed", "card": card, "errors": [msg[:300]]}
+    owed = bool(done.get("owed"))
     ev = journal.emit("factory.landed", rel, "factory", n.id, card=card, commit=sha, tier=pr.get("tier"),
                       why=pr.get("why"), summary=pr.get("summary"), verdict="approve", event=eid, pr=pr.get("pr"),
-                      url=pr.get("url"), sync=sync or None)
+                      url=pr.get("url"), sync=sync or None, **({"owed": True} if owed else {}))
     if wt and Path(wt).is_dir():   # the work is on origin now: the card worktree and its local branch go
         subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", wt], capture_output=True, text=True, timeout=60)
         subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True, text=True, timeout=60)
@@ -2720,6 +2751,8 @@ def _lane_pr_landed(rel: str, plan, n, card: str, pr: dict, eid: int, st: dict, 
     _refresh_after_landing(rel)
     out = {"node": n.id, "did": "landed", "card": card, "commit": sha, "tier": pr.get("tier"), "why": pr.get("why"),
            "pr": pr.get("pr")}
+    if owed:
+        out.update({"owed": True, "message": svc.OWED_MESSAGE})
     return {**out, "note": sync} if sync else out
 
 
@@ -3587,41 +3620,60 @@ def tick(path: str) -> dict:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
+def _owed_nodes(rel: str) -> set[str]:
+    """Nodes whose merged task still owes its plan tick (see `service.retry_owed`); never sent or landed again."""
+    try:
+        return {str(o.get("node")) for o in localnotes.owed(rel)}
+    except Exception:  # noqa: BLE001 - unreadable notes must not stop a tick
+        return set()
+
+
+def _with_owed(res: dict, owed: list[dict]) -> dict:
+    """Put the owed-tick actions a tick took in front of its own (a tick with work to show is not quiet)."""
+    if owed:
+        res = {**res, "actions": list(owed) + list(res.get("actions") or [])}
+    return res
+
+
 def _tick(path: str) -> dict:
     """Move every finished build one step along. Idempotent; journals what it does."""
     from . import dispatch, policy, risk, shots
     rel = svc._safe_rel(path)
+    owed = svc.retry_owed(rel)      # merged work whose `status:: done` couldn't reach GitHub yet, tried again
     plan = svc.load_plan(svc.VAULT, rel)
     mode = mode_of(plan.meta)
     st = autopilot(rel)
     if st["paused"]:
         if st.get("pause") == "now":
-            return _tick_stop_now(rel, plan, mode)
+            return _with_owed(_tick_stop_now(rel, plan, mode), owed)
         if flow_of(plan.meta) == "lane":
             # Stop sending still finishes finished work: a `done` card goes through the reconciler's
             # finishing step (_lane_done - the review answer recorded, the landing checks, the policy
             # decision, the merge). Nothing new is sent: the send step, the harvest and the housekeeping
             # on open cards all wait for the resume.
-            out = _tick_lane(rel, plan, mode, finished_only=True)
-            return {"mode": mode, "paused": True, "actions": out["actions"]}
-        return {"mode": mode, "paused": True, "actions": []}
+            out = _tick_lane(rel, plan, mode, finished_only=True, owed_retry=False)
+            return _with_owed({"mode": mode, "paused": True, "actions": out["actions"]}, owed)
+        return _with_owed({"mode": mode, "paused": True, "actions": []}, owed)
     if flow_of(plan.meta) == "lane":   # opt-in per plan; the old flow below is untouched
-        out = _tick_lane(rel, plan, mode)
+        out = _tick_lane(rel, plan, mode, owed_retry=False)
         # the dollar limit is housekeeping, not autonomy: a running card that has spent its role's limit is
         # stopped and held in every mode, the way the lane pass blocks for the owner in every mode
         out["actions"] = out["actions"] + _dollar_hold(rel, plan)
         if mode != "off":              # parking a card is an action; with autonomy off the owner is driving
             out["actions"] = out["actions"] + _stall_check(rel, plan)
-        return out
+        return _with_owed(out, owed)
     held = _dollar_hold(rel, plan)   # housekeeping, not autonomy: a card past its role's limit is held in every mode
     if mode == "off":
-        return {"mode": mode, "paused": False, "actions": held, "note": "autonomy is off for this plan"}
+        return _with_owed({"mode": mode, "paused": False, "actions": held,
+                           "note": "autonomy is off for this plan"}, owed)
     board = (plan.meta.get("board") or "").strip()
     reviewer = (plan.meta.get("reviewer") or _plan_default("roles.reviewer", "reviewer") or "reviewer").strip()
     actions: list[dict] = list(held)
     ix = Index(rel)
+    owed_nodes = _owed_nodes(rel)
     leaves = [n for n in plan.nodes.values() if not n.children and n.id != plan.root
               and n.kind not in HUMAN_KINDS and n.status not in ("done", "dropped")
+              and n.id not in owed_nodes
               and (n.f("card") or ix.unread_reviews(n.id))]
     kan = ov.kanban_lookup([n.f("card") for n in leaves if n.f("card")])
     _kanban_blind(rel, ix, kan, [n.f("card") for n in leaves if n.f("card")])
@@ -3759,7 +3811,7 @@ def _tick(path: str) -> dict:
     if mode == "auto" and not actions:
         actions += _send_next(rel, plan, kan)
     actions += _stall_check(rel, plan)   # a running builder that changed nothing is parked (mode is shadow/auto here)
-    return {"mode": mode, "paused": False, "actions": actions}
+    return _with_owed({"mode": mode, "paused": False, "actions": actions}, owed)
 
 
 FIX_OUTPUT_LINES = 40
@@ -4279,7 +4331,9 @@ def _send_next(rel: str, plan, kan: dict) -> list[dict]:
     assignee = (plan.meta.get("assignee") or "").strip()
     if not (board and assignee):
         return []
-    open_nodes = [n for n in plan.nodes.values() if n.f("card") and n.status not in ("done", "dropped")]
+    owed = _owed_nodes(rel)
+    open_nodes = [n for n in plan.nodes.values()
+                  if n.f("card") and n.status not in ("done", "dropped") and n.id not in owed]
     if open_nodes:
         # something is in flight or waiting on the owner. `parallel: N` lets up to N cards run at once, each
         # owning files no open card owns (so two landings never touch the same file); default 1, as before.
@@ -4529,7 +4583,8 @@ def _land(rel: str, nid: str, card: str, d: dict, rep: dict, review: dict) -> di
         journal.emit("factory.land_failed", rel, "factory", nid, card=card, error=str(msg)[:300])
         return {"node": nid, "did": "land failed", "card": card, "errors": [str(msg)[:300]]}
     sha = commit if isinstance(commit, str) else None
-    svc.apply(rel, [{"op": "status", "node": nid, "value": "done"}], actor="factory")
+    done = svc.tick_done(rel, nid, actor="factory")
+    owed = bool(done.get("owed"))
     # The merge is the last thing this card does, so nothing the card left running may stay in the copy it
     # committed - the landing keeps such a copy and journals `factory.kept_copy` for it. Only once the merge has
     # gone through: a failed merge keeps the copy for the rework. Journaled only when it ended (or could not
@@ -4543,10 +4598,12 @@ def _land(rel: str, nid: str, card: str, d: dict, rep: dict, review: dict) -> di
     if out["ended"] or out["left"]:
         _journal_leftover(rel, nid, card, 0, out)
     ev = journal.emit("factory.landed", rel, "factory", nid, card=card, commit=sha, tier=d["tier"],
-                      summary=rep.get("summary"), verdict=review.get("verdict"))
+                      summary=rep.get("summary"), verdict=review.get("verdict"),
+                      **({"owed": True} if owed else {}))
     _memory().note_landing(ev, card)
     _refresh_after_landing(rel)
-    return {"node": nid, "did": "landed", "commit": sha, "tier": d["tier"]}
+    res = {"node": nid, "did": "landed", "commit": sha, "tier": d["tier"]}
+    return {**res, "owed": True, "message": svc.OWED_MESSAGE} if owed else res
 
 
 def _rework(rel: str, nid: str, lines: list[str], reason_by: str, note: str = "", **journal_extra) -> dict:
