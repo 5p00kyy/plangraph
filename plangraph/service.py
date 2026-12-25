@@ -7,6 +7,7 @@ import re
 import shutil
 import time
 from pathlib import Path
+from typing import Callable
 
 from . import journal, localnotes, overlays as ov, paths, shared, system
 from . import context as cpack
@@ -613,14 +614,20 @@ def _push_wait() -> None:
     time.sleep(random.uniform(*PUSH_WAIT))
 
 
-def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str) -> dict:
-    """Pull, edit the newest text, push, and only then journal, draw the canvas and write local notes."""
+def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
+                  guard: Callable[[Plan], None] | None = None) -> dict:
+    """Pull, edit the newest text, push, and only then journal, draw the canvas and write local notes.
+
+    `guard` is called on the freshly pulled plan on every attempt, before anything is applied: a caller that
+    only writes when a task is still free checks the newest text the other person pushed, not a stale read."""
     with shared.locked(rel):
         for attempt in range(SHARED_PUSH_TRIES):
             try:
                 shared.pull(rel)
             except shared.Offline:
                 raise OpError(OFFLINE_MESSAGE) from None
+            if guard is not None:
+                guard(load_plan(VAULT, rel))
             _guard_status_writes(rel, ops)
             before = view(rel, overlays=False)
             try:
@@ -662,7 +669,10 @@ def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str) -> d
 
 
 def apply(path: str, ops: list[dict], base: dict | None = None, dry_run: bool = False,
-          actor: str = "cli") -> dict:
+          actor: str = "cli", guard: Callable[[Plan], None] | None = None) -> dict:
+    """Apply a batch of ops to a plan. On a shared plan `guard(plan)` runs on the freshly pulled text on
+    every retry, before the ops are applied, so a check like "this task is still free" sees the newest plan;
+    it raises to refuse the write (nothing is written then). Without a guard the write behaves as before."""
     rel = _require_plan(path)
     entry = shared.entry(rel)
     rel_shared = _shared_syncable(entry)
@@ -673,7 +683,9 @@ def apply(path: str, ops: list[dict], base: dict | None = None, dry_run: bool = 
     if rel_gone and not dry_run and not _local_notes_only(ops):
         raise OpError(SHARED_CLONE_MISSING_MESSAGE.format(rel=rel))
     if rel_shared and not dry_run and not _local_notes_only(ops):
-        return _apply_shared(rel, ops, base, actor)
+        return _apply_shared(rel, ops, base, actor, guard)
+    if guard is not None:
+        guard(load_plan(VAULT, rel))
     _guard_status_writes(rel, ops)
     before = view(rel, overlays=False)
     others_before = {o: view(o, overlays=False) for o in others} if not dry_run else {}
