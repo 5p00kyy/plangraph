@@ -513,6 +513,8 @@ def _card_skip(n: dict, plan, nid: str, *, is_shared: bool, auto: bool, lane: bo
         return f"is who:: {n['who']}: it is not a builder's task, so it is not sent to a worker"
     if is_shared and auto and not n.get("mine"):
         return "nobody has taken this yet"
+    if is_shared and n.get("mine") and taking.commands_changed(plan, nid):
+        return taking.COMMANDS_CHANGED_SENTENCE
     if not n["accept"]:
         return "has no accept:: lines; a worker couldn't know when it's done"
     if lane:
