@@ -29,7 +29,18 @@ time git does not record. Without a code checkout (`repo::`) only the plan-only 
 which holds no code branches, so branches are not listed there; pull requests still are. The
 base branch is `workspace: worktrees:<base>` when the plan names one, otherwise the remote's
 default branch, never this machine's checked-out branch. The answer is kept for five minutes per
-plan. A non-shared plan returns `[]` without running git or gh.
+plan. A pull request listing that failed is kept for a minute, so a screen that keeps asking while
+GitHub is down does not call gh on every read and asks again once that has passed. A non-shared
+plan returns `[]` without running git or gh.
+
+A task someone may already have built is asked about here too. `candidates(rel)` lists each merged
+outside pull request that changes at least half of an open task's `code::` anchors (an anchor counts
+once when any changed file falls under it) and whose pair has not been answered. `answer(rel, node,
+url, choice)` records one person's Yes, Partly or No on the task's `maybe_done::` line in the shared
+plan, through `service.apply`, so the other machine stops asking. Yes ticks the task done with the
+link added to its text, Partly keeps it open and adds the link, No only records the answer. Nothing
+is ticked off without a person's answer, and of two people answering the same pair at once the
+first answer stands and the second is told what it was.
 """
 from __future__ import annotations
 
@@ -44,7 +55,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from . import analysis, dispatch, model, overlays as ov, shared
+from . import analysis, dispatch, model, overlays as ov, people, shared
 
 WINDOW_DAYS = 14
 WINDOW = WINDOW_DAYS * 24 * 60 * 60
@@ -52,6 +63,7 @@ MAX_FILES = 40                    # a change touching more files than this is wi
 TTL = 300                         # seconds a scan's answer is kept
 PR_LIMIT = 1000                   # the search below keeps this window on open and recently closed PRs
 FETCH_TIMEOUT = 30
+FAIL_TTL = 60                     # seconds a failed `candidates` answer is kept before gh is asked again
 PR_FIELDS = "number,title,url,author,headRefName,baseRefName,files,state,mergedAt"
 
 # Branch names that are a branch of record rather than a piece of work: the plan's own branch, the
@@ -62,6 +74,7 @@ _RELEASE_RE = re.compile(r"^release(?:[/_-]|$)", re.I)
 _GITHUB_RE = re.compile(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.I)
 
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
+_FAILED: dict[str, tuple[float, Exception]] = {}   # rel -> (_now() of the failure, the error)
 
 
 # ---------------------------------------------------------------- cli and clock
@@ -420,5 +433,203 @@ def scan(rel: str) -> list[dict]:
                 item["wide"] = True
             items.append(item)
 
+    _FAILED.pop(rel, None)
     _CACHE[rel] = (now, copy.deepcopy(items))
     return items
+
+
+# ------------------------------------------------- a task someone may already have built
+FIELD = "maybe_done"                 # the task field the answers are kept in, in the shared plan
+CHOICES = {"yes": "Yes", "partly": "Partly", "no": "No"}   # also the order the question offers them
+HALF = 0.5                           # a merge covering at least this much of a task's code:: is asked about
+
+
+class AlreadyAnswered(ValueError):
+    """Someone answered this task and pull request pair first. Nothing was written."""
+
+
+def _record(choice: str, url: str, who: str) -> str:
+    """One answer as kept on the task's `maybe_done::` line: `<choice> <pull request url> [who]`."""
+    return " ".join(x for x in (choice, url, who) if x)
+
+
+def _answers(node) -> dict[str, tuple[str, str]]:
+    """{pull request url: (choice, who)} for the pairs already answered on task `node`."""
+    out: dict[str, tuple[str, str]] = {}
+    for raw in node.fl(FIELD):
+        for part in str(raw).split(","):
+            bits = part.strip().split()
+            if len(bits) < 2 or bits[0].lower() not in CHOICES:
+                continue
+            out[bits[1]] = (bits[0].lower(), bits[2] if len(bits) > 2 else "")
+    return out
+
+
+def answers(node) -> dict[str, str]:
+    """{pull request url: "yes" | "partly" | "no"} for the pairs already answered on task `node`."""
+    return {url: choice for url, (choice, _who) in _answers(node).items()}
+
+
+def _finished_word(plan: model.Plan, nid: str) -> str:
+    """`done` or `dropped` when task `nid` is finished, its own status or the nearest ancestor's, else ''."""
+    n = plan.nodes[nid]
+    if n.f("status"):
+        return n.status if (n.status in analysis.FINISHED and not n.children) else ""
+    for a in plan.ancestors(nid):
+        an = plan.nodes[a]
+        if an.f("status"):
+            return an.status if an.status in analysis.FINISHED else ""
+    return ""
+
+
+def failed_at(rel: str) -> float | None:
+    """`_now()` when the last `candidates(rel)` failed and the failure is still inside FAIL_TTL, else None."""
+    bad = _FAILED.get(rel)
+    if bad is not None and _now() - bad[0] < FAIL_TTL:
+        return bad[0]
+    return None
+
+
+def candidates(rel: str) -> list[dict]:
+    """Merged outside pull requests that cover at least half of an open task's `code::` files.
+
+    One entry per (task, pull request) pair worth asking about: `{node, title, url, pr_title, who,
+    covered, total}` in plan order, where `covered` are the task's anchors the pull request changes
+    and `total` is how many anchors the task has. A pair already answered on the task is left out, as
+    are finished tasks, open pull requests, branches and wide pull requests. A non-shared plan
+    returns []. Raises RuntimeError when `gh` fails, as `scan` does; the failure is kept for FAIL_TTL
+    seconds and raised again without calling gh, so a screen that keeps asking during an outage does
+    not hammer GitHub, and the next call after that tries again.
+    """
+    now = _now()
+    bad = _FAILED.get(rel)
+    if bad is not None:
+        if now - bad[0] < FAIL_TTL:
+            raise bad[1] from None
+        _FAILED.pop(rel, None)
+    try:
+        return _candidates(rel)
+    except Exception as e:  # noqa: BLE001 - remembered and raised again unchanged
+        _FAILED[rel] = (now, e)
+        raise
+
+
+def _candidates(rel: str) -> list[dict]:
+    from . import service as svc
+    if shared.entry(rel) is None:
+        return []
+    plan = model.load_plan(svc.VAULT, rel)
+    tasks = _open_tasks(plan)
+    if not tasks:
+        return []
+    merged = [it for it in scan(rel)
+              if it.get("kind") == "merged" and not it.get("wide") and it.get("files")]
+    if not merged:
+        return []
+    out: list[dict] = []
+    for nid, anchors in tasks:
+        done = answers(plan.nodes[nid])
+        for it in merged:
+            url = str(it.get("url") or "").strip()
+            if not url or url in done:
+                continue
+            covered = [a for a in anchors if any(_covers(a, f) for f in it["files"])]
+            if len(covered) / len(anchors) < HALF:      # fewer than half: the task still has its work
+                continue
+            out.append({"node": nid, "title": plan.nodes[nid].title, "url": url,
+                        "pr_title": str(it.get("title") or ""), "who": str(it.get("who") or ""),
+                        "covered": covered, "total": len(anchors)})
+    return out
+
+
+def _already(title: str, choice: str, who: str) -> str:
+    """What the second person is told when someone else answered this pair first."""
+    word = CHOICES.get(choice, choice)
+    by = f"{who} already answered" if who else "Someone already answered"
+    return f"{by} for {title}: {word}. That answer stands."
+
+
+def _link_line(pick: str, cand: dict, url: str) -> str:
+    """The sentence added to a task's text when the merged pull request that covered it was answered."""
+    who, pt = cand.get("who") or "", cand.get("pr_title") or ""
+    by = f" ({who} merged {pt})" if who and pt else ""
+    return f"{'Done' if pick == 'yes' else 'Partly done'} in {url}{by}."
+
+
+def answer(rel: str, nid: str, url: str, choice: str) -> dict:
+    """Answer the question about one merged pull request and one open task, through `service.apply`.
+
+    `choice` is "yes" (tick the task off, with the pull request's link added to its text as
+    evidence), "partly" (keep the task open, add the link to its text) or "no" (ask no more about
+    this pair). Every choice is written to the shared plan on the task's `maybe_done::` line with
+    which pull request was answered, how and by whom, so the other machine stops asking. The task is
+    only ticked off when someone answers "yes".
+
+    `guard` runs on the freshly pulled plan on every attempt: when this pair was already answered it
+    raises `AlreadyAnswered` with the answer that stands and nothing is written, so of two people
+    answering at once the first answer stands and the second is told what it was. A task someone
+    else has taken since the question went to both is refused too: only its holder answers for it.
+    The ops are built again inside the guard from the freshly pulled task, so an answer for another
+    pull request written meanwhile is kept.
+
+    Returns `{node, title, url, answer, answered, status}`.
+    """
+    pick = str(choice or "").strip().lower()
+    if pick not in CHOICES:
+        raise ValueError("Answer Yes, Partly or No.")
+    url = str(url or "").strip()
+    from . import service as svc
+    rel = svc._require_plan(rel)
+    plan = model.load_plan(svc.VAULT, rel)
+    wanted = str(nid)
+    nid = wanted if wanted in plan.nodes else (model.resolve_need(plan, wanted) or "")
+    if not nid:
+        raise ValueError(f"'{wanted}' is not in the plan.")
+    node = plan.nodes[nid]
+    title = node.title
+    seen = _answers(node)
+    if url in seen:
+        raise AlreadyAnswered(_already(title, *seen[url]))
+    cand = next((c for c in candidates(rel) if c["node"] == nid and c["url"] == url), None)
+    if cand is None:
+        raise ValueError(f"{url or 'That pull request'} is not a merged pull request that covers {title}'s files.")
+    me = people.me().strip()
+    reason = f"{me or 'someone'} answered {url} for {title}: {CHOICES[pick]}"
+
+    def ops_for(node_now) -> list[dict]:
+        prior = [_record(c, u, w) for u, (c, w) in _answers(node_now).items()]
+        new: list[dict] = []
+        if pick in ("yes", "partly"):
+            line = _link_line(pick, cand, url)
+            text = f"{node_now.desc}\n\n{line}" if node_now.desc.strip() else line
+            new.append({"op": "desc", "node": nid, "text": text, "reason": reason})
+        if pick == "yes":
+            new.append({"op": "status", "node": nid, "value": "done", "reason": reason})
+        new.append({"op": "set", "node": nid, "field": FIELD,
+                    "value": prior + [_record(pick, url, me)], "reason": reason})
+        return new
+
+    # built once before the apply so the batch is not empty when service.apply decides whether the
+    # plan is shared (an empty batch is a local-notes-only batch), and built again inside the guard
+    # from the freshly pulled task on every attempt
+    ops = ops_for(node)
+
+    def guard(p: model.Plan) -> None:
+        nf = p.nodes.get(nid)
+        if nf is None:
+            raise ValueError(f"'{title}' is no longer in the plan.")
+        now = _answers(nf)
+        if url in now:
+            raise AlreadyAnswered(_already(title, *now[url]))
+        finished = _finished_word(p, nid)
+        if finished:
+            raise ValueError(f"'{title}' is already {finished}.")
+        holder = str(nf.f("taken") or "").strip()
+        if holder and not people.same(holder, me):
+            raise ValueError(f"{title} is held by {holder} now, so only they can answer this.")
+        ops[:] = ops_for(nf)
+
+    svc.apply(rel, ops, actor=me or "cli", guard=guard)
+    after = model.load_plan(svc.VAULT, rel)
+    return {"node": nid, "title": title, "url": url, "answer": pick, "answered": me,
+            "status": after.nodes[nid].status}

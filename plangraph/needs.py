@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from urllib.parse import quote
 
-from . import journal
+from . import journal, outside, shared
 from . import service as svc
 from .model import find_plans
 from .verify import legacy_manual
@@ -189,10 +189,48 @@ def open_items(rel: str) -> list[dict]:
         out.append({"kind": kind, "plan": rel, "plan_title": v["title"], "node": n["id"], "title": n["title"],
                     "reason": reason, "since": since,
                     "url": _url(rel, n["id"])})
+    out += maybe_done_items(rel, v)
     out += split_items(rel, v)
     stall = stall_item(rel, v)
     if stall:
         out.append(stall)
+    return out
+
+
+def maybe_done_items(rel: str, v: dict) -> list[dict]:
+    """Ask once about each merged outside pull request that covers at least half of an open task's files.
+
+    An item of kind `maybe_done` saying "{who} merged {title}, which changes the files {task} was going
+    to. Is {task} done?", with the pull request (`pr_url`, `pr_title`, `pr_who`) and the `choices`
+    ("yes", "partly", "no" - see `outside.answer`). It goes to the person who holds the task, or to
+    both people when the task is free: a task held by someone else is skipped here, because that
+    person's own plangraph asks them. Reading only - the task is never ticked off here - and when the
+    outside work cannot be read the list says nothing about it rather than failing.
+    """
+    try:
+        cands = outside.candidates(rel)
+    except Exception:  # noqa: BLE001 - an unreachable or broken outside scan must not hide the other items
+        return []
+    if not cands:
+        return []
+    by = {n["id"]: n for n in v["nodes"]}
+    out: list[dict] = []
+    for c in cands:
+        n = by.get(c["node"])
+        if n is None or n.get("children") or n["id"] == v["root"]:
+            continue
+        holder = str(n.get("taken") or "").strip()
+        if holder and not n.get("mine"):
+            continue                     # the other person holds it: their machine asks them
+        title = n["title"]
+        who = c.get("who") or "Someone"
+        pt = c.get("pr_title") or ""
+        what = f"{who} merged {pt}" if pt else f"{who} merged a pull request"
+        reason = f"{what}, which changes the files {title} was going to. Is {title} done?"
+        out.append({"kind": "maybe_done", "plan": rel, "plan_title": v["title"], "node": n["id"],
+                    "title": title, "reason": reason, "since": _since(n), "url": _url(rel, n["id"]),
+                    "pr_url": c["url"], "pr_title": pt, "pr_who": c.get("who") or "",
+                    "choices": list(outside.CHOICES)})
     return out
 
 
@@ -387,6 +425,35 @@ _NEEDS_CACHE: dict[str, dict] = {}
 _NEEDS_CACHE_MAX = 160         # one entry per plan: room for a whole vault
 
 
+def _outside_stamp(rel: str) -> str:
+    """What the maybe_done items were built from: the outside scan kept for this plan, '' when not shared.
+
+    A non-shared plan has no outside work, so its stamp never changes and the cache stays warm. The
+    outside scan's kept answer lives for five minutes, so a shared plan's stamp names the kept
+    answer's time while it is fresh and turns "stale" (one bucket per minute) once it has aged out:
+    the cache entry is then rebuilt, and the build asks `outside.scan` again, so a newly merged pull
+    request shows up in the list without the plan file changing. A scan that failed leaves no kept
+    answer; its stamp names the failure's time while it is inside `outside.FAIL_TTL`, so the cache
+    stays warm and gh is not asked again at once, and turns "miss" once that has passed so the next
+    read tries again even when no file has moved.
+    """
+    try:
+        if shared.entry(rel) is None:
+            return ""
+        now = outside._now()
+        hit = outside._CACHE.get(rel)
+        if hit is not None and now - hit[0] < outside.TTL:
+            return f"kept:{hit[0]:.3f}"
+        failed = outside.failed_at(rel)
+        if failed is not None:
+            return f"failed:{failed:.3f}"
+        if hit is not None:
+            return f"stale:{int(now // 60)}"
+        return "miss"
+    except Exception:  # noqa: BLE001 - an unreadable shared list is simply not a stamp
+        return ""
+
+
 def _plan_items(p: dict) -> list[dict]:
     """One plan's items (open owner items, then a quiet-factory item when the factory has gone quiet).
     A plan that cannot be read says nothing - and, as before, skips the quiet item too - and is not
@@ -395,7 +462,8 @@ def _plan_items(p: dict) -> list[dict]:
     rel = p["path"]
     title = p.get("title") or rel
     hit = _NEEDS_CACHE.get(rel) if svc.CACHE_VIEWS else None
-    if hit is not None and svc._view_key(rel, hit["files"], hit["repo"]) == hit["key"]:
+    if (hit is not None and svc._view_key(rel, hit["files"], hit["repo"]) == hit["key"]
+            and hit.get("outside") == _outside_stamp(rel)):
         # nothing the items read has changed, however old the entry: the quiet item is the one line the
         # clock moves, so it is recomputed from the cached facts instead of re-reading the plan
         hit["at"] = time.monotonic()
@@ -446,7 +514,7 @@ def _plan_items(p: dict) -> list[dict]:
             _NEEDS_CACHE[rel] = {"at": time.monotonic(), "items": copy.deepcopy(base), "files": files,
                                  "repo": repo, "key": key,
                                  "mode": facts[0] if facts else None, "paused": facts[1] if facts else None,
-                                 "beat": facts[2] if facts else None}
+                                 "beat": facts[2] if facts else None, "outside": _outside_stamp(rel)}
             if len(_NEEDS_CACHE) > _NEEDS_CACHE_MAX:
                 _NEEDS_CACHE.pop(min(_NEEDS_CACHE, key=lambda k: _NEEDS_CACHE[k]["at"]))
         except Exception:  # noqa: BLE001 - an unreadable plan is simply not cached
