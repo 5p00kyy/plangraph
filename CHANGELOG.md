@@ -6,15 +6,21 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+Fixes for plans that run by themselves: a stopped task now reaches you, finished work lands in more cases, and a check or chat that runs out of time stops everything it started. Plans from 0.4 need no edits and open unchanged.
+
 ### Fixed
 - A task with the same name as one of its own files is no longer stopped for writing that name. A task called `sign-in` that owns `src/sign-in/route.ts` failed its checks for importing the file or routing to it, however good the work was.
-- You now get a message when a task stops and needs you on any plan that runs by itself. Before, only plans with `flow: lane` sent one; on every other plan a stopped task waited without a word. If you never picked a place for these messages, the first one from each plan says why it came to that chat and where to change it.
+- You now get a message when a task stops and needs you on any plan that runs by itself. Before, only plans with `flow: lane` sent one; on every other plan a stopped task waited without a word.
+- When you haven't picked a place for these messages, the first one a plan sends says why it came to that chat and where to change it.
 - A check stopped for running too long now takes everything it started with it. A web server left behind by a stopped browser test kept running, and the next check then failed because the server was already there. The same now holds when a builder's checks run out of time at hand-off, and when you stop the agent in the chat panel or it reaches its time limit.
 - Work a reviewer had approved after running the tests no longer waits for you because its summary didn't mention the command. On plans with `flow: lane`, plangraph now also looks at what the reviewer ran.
 - Finished work now lands when the branch a plan builds on isn't checked out anywhere. Before, the first task that finished after another one had landed was refused, and everything waiting on it stopped.
 - Two plans that build on different branches of one project each keep their own code map. They used to replace each other's, so the map was rebuilt over and over and kept showing as out of date.
 - When finished work can't land because of uncommitted changes, the message now says so first. With a long folder path that part used to be cut off.
 - A task that changes an existing JavaScript or TypeScript test can now be handed over. Before, it was always refused, even with `changes_tests::`, because only Python tests were run at hand-off. The plan's whole `test:` suite now runs for those tasks.
+
+### Upgrading
+Plans from 0.4 open unchanged. Run `plangraph update` to install 0.4.1. On a pipx install it also re-runs `plangraph hermes setup` with your last choices, which refreshes the builder profile's own copy of the check that runs at hand-off; the fix for stopping everything a timed-out hand-off check started is in that copy. If `plangraph update` gives you commands to run by hand (a source checkout or a plain `pip` install), run `plangraph hermes setup --preset <same preset> --apply` after reinstalling, because that path does not run setup for you. `plangraph hermes doctor` warns when that copy is older than the plangraph you run.
 
 ## [0.4.0] - 2026-12-14
 
