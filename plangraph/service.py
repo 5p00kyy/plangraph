@@ -310,6 +310,10 @@ def _view(path: str, overlays: bool = True) -> dict:
         is_shared = False
     # who this machine's person is, asked once and only when a task is taken on a shared plan
     me = people.me() if is_shared and any(str(x.f("taken") or "").strip() for x in plan.nodes.values()) else ""
+    try:
+        owed_here = {o["node"]: o.get("status") or "done" for o in localnotes.owed(rel)}
+    except Exception:  # noqa: BLE001 - unreadable notes must not stop the view from drawing
+        owed_here = {}
     other_held = 0  # shared plan: ready tasks the other person holds, no longer ready for this one
     for n in plan.walk():
         d = {
@@ -360,9 +364,16 @@ def _view(path: str, overlays: bool = True) -> dict:
                 del live["drift"]
         elif d["card"] and overlays:
             live["kanban"] = {"missing": True}
+        if n.id in owed_here:
+            # the work is merged and its plan tick is owed until GitHub answers (factory.retry_owed):
+            # not ready, never sent again, and drawn as done
+            d["owed"] = owed_here[n.id]
+            d["eff"] = "done"
+            d["ready"] = False
+            d["held"] = None
         if repo and gv and d["branch"]:
             live["git"] = ov.git_branch_state(repo, d["branch"], gv["main"])
-            if live["git"].get("merged") and n.status not in ("done", "dropped"):
+            if live["git"].get("merged") and n.status not in ("done", "dropped") and n.id not in owed_here:
                 live["drift"] = (live.get("drift", "") + "; " if live.get("drift") else "") + "Branch merged but task not done"
         if repo and d["code"] and overlays:
             # An absent anchor is expected, not a problem, two ways: the node has not started
@@ -424,8 +435,10 @@ def _view(path: str, overlays: bool = True) -> dict:
             "done": sum(1 for x in leaves if x["eff"] in ("done", "dropped")),
             "active": sum(1 for x in leaves if x["eff"] in ("active", "review")),
             # `len(an.ready)` as it always was; on a shared plan the ready tasks someone else holds are not
-            # ready for this person and come off the count
-            "ready": len(an.ready) - other_held, "errors": errors, "warnings": warnings,
+            # ready for this person and come off the count (an owed tick is not ready either)
+            "ready": len(an.ready) - other_held - sum(1 for x in nodes_out
+                                                       if x.get("owed") and x["id"] in an.ready),
+            "errors": errors, "warnings": warnings,
             "waves": len(an.waves), "conflicts": len([c for c in an.conflicts if c["kind"] == "hard"]),
         },
         "who_counts": who_counts,
@@ -526,8 +539,92 @@ def _guard_status_writes(rel: str, ops: list[dict]) -> None:
 SHARED_PUSH_TRIES = 8
 PUSH_WAIT = (0.05, 0.2)          # seconds, chosen at random between retries
 OFFLINE_MESSAGE = "GitHub can't be reached, so this change wasn't made. The plan is as it was."
+OWED_MESSAGE = "Merged. Telling the plan as soon as GitHub answers."
 SHARED_CROSS_PLAN_MESSAGE = "the other file would skip pull and push."
 SHARED_CLONE_MISSING_MESSAGE = "The shared copy of {rel} is missing from this computer, so this change wasn't made."
+
+
+class _OwedGone(Exception):
+    """The task an owed tick names is no longer in the freshly pulled plan."""
+
+
+def is_offline(err: BaseException) -> bool:
+    """True when `err` is the refusal this module gives a shared write because GitHub can't be reached."""
+    return isinstance(err, OpError) and bool(getattr(err, "offline", False))
+
+
+def _offline_error() -> OpError:
+    """The plain refusal for a shared write that couldn't reach GitHub, marked so callers can tell it apart."""
+    err = OpError(OFFLINE_MESSAGE)
+    setattr(err, "offline", True)
+    return err
+
+
+def tick_done(rel: str, nid: str, actor: str = "factory", status: str = "done") -> dict:
+    """Write `status` into the plan for work that has already merged.
+
+    For a shared plan whose GitHub can't be reached this is an owed tick, not a failure: the unfinished tick
+    goes into this machine's local notes (`owed: [{node, status}]`) and `retry_owed` tries it again on each
+    factory tick. Returns `{"owed": False, "result": <apply result>}` when the plan was written, or
+    `{"owed": True, "node": nid, "status": status, "message": OWED_MESSAGE}` when it is owed. Any other
+    failure is raised as it came.
+    """
+    try:
+        res = apply(rel, [{"op": "status", "node": nid, "value": status}], actor=actor)
+    except OpError as e:
+        if not is_offline(e):
+            raise
+        if localnotes.add_owed(rel, nid, status):
+            journal.emit("factory.owed", rel, actor, nid, status=status, reason=OFFLINE_MESSAGE)
+        return {"owed": True, "node": nid, "status": status, "message": OWED_MESSAGE}
+    return {"owed": False, "result": res}
+
+
+def _owed_failed_journaled(rel: str, nid: str, error: str) -> bool:
+    prev = [e for e in journal.read_entries(rel, kinds=["factory.owed_failed"]) if e.get("node") == nid]
+    return bool(prev) and prev[-1].get("error") == error
+
+
+def retry_owed(rel: str, actor: str = "factory") -> list[dict]:
+    """Try every tick owed in the local notes for `rel`; returns one action per owed entry.
+
+    A tick lands when GitHub answers: the status is written through `apply` (pull, edit, push) and the entry
+    is dropped with `factory.owed_landed`. When the plan was edited meanwhile and the task is gone, the entry
+    is dropped and `factory.owed_dropped` says why; the task is never recreated and not retried again. A
+    remote still unreachable stays owed for the next tick. Any other refusal is journaled
+    (`factory.owed_failed`, once per distinct error) and the entry kept for the next tick.
+    """
+    out: list[dict] = []
+    for item in localnotes.owed(rel):
+        nid, status = item["node"], item.get("status") or "done"
+
+        def guard(p, nid=nid):
+            if nid not in p.nodes:
+                raise _OwedGone(nid)
+
+        try:
+            res = apply(rel, [{"op": "status", "node": nid, "value": status}], actor=actor, guard=guard)
+        except _OwedGone:
+            localnotes.drop_owed(rel, nid)
+            why = "the task is no longer in the plan"
+            journal.emit("factory.owed_dropped", rel, actor, nid, status=status, reason=why)
+            out.append({"node": nid, "did": "owed dropped", "status": status, "reason": why})
+            continue
+        except Exception as e:
+            # Git refusals can escape apply as RuntimeError. A retry must not block Stop now or spending limits.
+            if is_offline(e):
+                out.append({"node": nid, "did": "owed", "status": status, "message": OWED_MESSAGE})
+                continue
+            msg = str(e)[:300]
+            if not _owed_failed_journaled(rel, nid, msg):
+                journal.emit("factory.owed_failed", rel, actor, nid, status=status, error=msg)
+            out.append({"node": nid, "did": "owed failed", "status": status, "errors": [msg]})
+            continue
+        localnotes.drop_owed(rel, nid)
+        journal.emit("factory.owed_landed", rel, actor, nid, status=status,
+                     revision=res.get("revision"), written=res.get("written") or [])
+        out.append({"node": nid, "did": "owed landed", "status": status})
+    return out
 
 
 def _local_notes_only(ops: list[dict]) -> bool:
@@ -645,7 +742,7 @@ def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
             try:
                 shared.pull(rel)
             except shared.Offline:
-                raise OpError(OFFLINE_MESSAGE) from None
+                raise _offline_error() from None
             if guard is not None:
                 guard(load_plan(VAULT, rel))
             _guard_status_writes(rel, ops)
@@ -653,7 +750,7 @@ def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
             try:
                 res, ed = apply_ops_holding_notes(VAULT, rel, ops, base=base)
             except shared.Offline:
-                raise OpError(OFFLINE_MESSAGE) from None
+                raise _offline_error() from None
             if not res.get("written"):
                 # Nothing in the shared file changed; the local notes (if any) are all this batch does.
                 ed.commit_notes()
@@ -668,7 +765,7 @@ def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
                 landed = shared.push(rel, text, _shared_commit_message(ops))
             except shared.Offline:
                 ed.restore_files()
-                raise OpError(OFFLINE_MESSAGE) from None
+                raise _offline_error() from None
             except BaseException:
                 ed.restore_files()
                 raise
@@ -1280,7 +1377,8 @@ def accept(path: str, nid: str, actor: str = "web") -> dict:
             f"Not accepted: the work for {nid} is on branch {left['branch']} ({left['ahead']} commit(s) not yet on "
             f"{left['base']}) and this plan does not land it for you. Merge that branch into {left['base']} first, "
             f"or set commit_on_accept: true on the plan, then accept again.")
-    res = apply(rel, [{"op": "status", "node": nid, "value": "done"}], actor=actor)
+    done = tick_done(rel, nid, actor=actor)
+    res = {} if done.get("owed") else (done.get("result") or {})
     ev = journal.owner_action(rel, nid, "accept", actor=actor,
                               latency_s=(time.time() - run_end) if run_end else None,
                               commit=commit if isinstance(commit, str) else None, card=card or None)
@@ -1294,7 +1392,11 @@ def accept(path: str, nid: str, actor: str = "web") -> dict:
             import subprocess
             subprocess.run(["hermes", "kanban", "--board", k["board"], "complete", card, "--result", "accepted in plangraph"],
                            capture_output=True, text=True, timeout=60)
-    return {**res, "commit": commit}
+    out = {**res, "commit": commit}
+    if done.get("owed"):
+        # the work is landed; the plan tick is owed until GitHub answers (factory.retry_owed)
+        out.update({"owed": True, "message": OWED_MESSAGE, "node": nid})
+    return out
 
 
 def _remove_card_worktree(repo: str, wt: str, base: str | None = None,
