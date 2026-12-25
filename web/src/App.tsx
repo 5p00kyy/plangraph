@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ChevronDown, MessageSquare, Pause, Play, Plus, Search } from 'lucide-react'
 import { api, ApiError, type GettingStarted as GettingStartedDoc } from './api'
+import { clashToast } from './clash'
 import { buildIndex, type Index } from './graph'
 import { warmUp } from './layout'
 import { isHeld } from './types'
@@ -251,7 +252,7 @@ export default function App() {
       const done = opts.closeSheet
       if (done) setSelected((s) => sheetAfterAnswer(s, done))
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) { toast({ kind: 'warn', title: 'Changed on disk, reloaded', body: 'Someone else edited the plan. Your change was not written; try again.' }); await loadPlan(path) }
+      if (e instanceof ApiError && e.status === 409) { toast({ kind: 'warn', ...clashToast(e.message) }); await loadPlan(path) }
       else toast({ kind: 'error', title: 'Edit failed', body: (e as Error).message })
     }
   }, [plan, path, ix, toast, loadPlan])
