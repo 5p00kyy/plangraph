@@ -243,7 +243,10 @@ def test_how_installed_says_unknown_when_nothing_is_known(monkeypatch):
     ("v0.3.0", True, "0.2.1", False),                   # the payload's own prerelease flag
     ("summer-sale", False, "0.2.1", False),             # not a version at all
     ("v0.3", False, "0.3.0", False),                    # 0.3 and 0.3.0 are the same version
-    ("v0.3.0", False, "0.3.0rc1", False),               # running a pre-release: the stable is the same version
+    ("v0.3.0", False, "0.3.0rc1", True),                # running a test version: its release is newer
+    ("v0.3.0", False, "0.3.0rc1+g0a1b2c3", True),       # ... also when it was built from main
+    ("v0.3.0", False, "0.3.0+g0a1b2c3", False),         # main after the release: nothing to offer
+    ("v0.2.9", False, "0.3.0rc1", False),               # an older release is never offered to it
     ("v0.4.0", False, "0.3.0rc1", True),                # ... but a newer stable is offered
 ])
 def test_is_newer(tag, flag, current, expected):

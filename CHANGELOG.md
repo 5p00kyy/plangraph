@@ -18,6 +18,7 @@ All notable changes to plangraph are recorded here. The format follows
 - Two plans that build on different branches of one project each keep their own code map. They used to replace each other's, so the map was rebuilt over and over and kept showing as out of date.
 - When finished work can't land because of uncommitted changes, the message now says so first. With a long folder path that part used to be cut off.
 - A task can add to an existing web test in a project whose suite is Python. The checks at hand-off only ran the Python tests, so the edit was always refused. plangraph now also runs that package's own `npm test`, before and after the change, and an edit that drops web tests is no longer let through because the Python tests passed. Plans with `test: npm test` had the same refusal, and it is gone there too.
+- Someone running a test version, such as 0.5.0rc1, is offered the finished 0.5.0. `plangraph update` used to treat the two as the same.
 
 ## [0.4.0] - 2026-12-14
 

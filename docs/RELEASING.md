@@ -2,6 +2,21 @@
 
 plangraph uses [Semantic Versioning](https://semver.org). The version lives in one place: `version` in `pyproject.toml`. `plangraph --version`, `plangraph.__version__`, `GET /api/version` and the built wheel all read it from there.
 
+## The flow
+
+| Version | What it holds | Cut from |
+|---|---|---|
+| Patch, `0.4.1` | bug fixes only | `main`, while it still holds nothing but fixes |
+| Test version, `0.5.0rc1` | the next minor, for people who agreed to try it | `main`, once that minor's work is merged |
+| Minor, `0.5.0` | the last test version that held up, plus nothing new | `main` |
+
+1. Fixes go to `main` as they are ready. A minor is built on a branch named after it (`0.5`) until the patch before it is out.
+2. Merge that branch into `main` with one pull request, then cut `0.5.0rc1`. From here `main` takes only fixes for 0.5.
+3. What a tester trips over becomes an issue. Fix it on `main` and cut `rc2`, `rc3` as needed.
+4. When the rules under [When to release](#when-to-release) hold for the newest test version, cut `0.5.0`.
+
+An urgent fix for the released minor while `main` already holds the next one: branch `release/0.4` from the last 0.4 tag, push it, bring the fix in with a pull request to that branch, and cut the patch there. Pass `--no-run-check` when tagging, because that branch never runs on the maintainer's machine. Put the same fix on `main`.
+
 ## Run main before releasing it
 
 The maintainer's own machine runs the newest `main`, so a release is a commit that has already done real work. `scripts/run_main.sh` installs `origin/main` when it is newer than what runs, restarts the service, checks that the version names the commit and the app answers, and puts the previous build back if not. It waits while a landing check is running. Run it from a timer; `scripts/run_main.sh --status` says what runs. Each run adds a line to `~/.local/share/plangraph/channel/channel.jsonl`. Everyone else stays on releases through `plangraph update`.
@@ -37,14 +52,22 @@ The maintainer's own machine runs the newest `main`, so a release is a commit th
 
    It waits for the tag's workflow, downloads the files it built, and creates the GitHub Release titled `v0.2.0` with that version's CHANGELOG section as the notes and both files attached.
 
+### A test version
+
+The same steps with `0.5.0rc1` as the version. The notes stay under `## [Unreleased]` and are published from there, so they must be ready; they get their date and number when `0.5.0` is cut. The README keeps naming the last release, and GitHub marks the test version as a pre-release. `plangraph update` never offers one. Testers install it by name:
+
+    pipx install --force git+https://github.com/5p00kyy/plangraph@v0.5.0rc1
+
+They have to be told about `rc2`. The finished `0.5.0` is offered to them like any other update.
+
 ## Where releases go
 
 Releases are on GitHub only. The name `plangraph` on PyPI belongs to an unrelated project, so plangraph is not published there and the workflow has no PyPI step. Users install from a clone checked out at the release tag (the README's install steps) or from the wheel attached to the GitHub Release. Cloning `main` gets unreleased work; that is for contributors.
 
 ## If something goes wrong
 
-- Wrong tag pushed before the workflow ran: delete the tag locally and on the remote (`git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`), fix, and tag again.
-- The workflow refuses with "tag does not match pyproject": the tag and `version` disagree. Delete the tag and use `scripts/release.sh`, which keeps them together.
+- Wrong tag pushed: it stays, because the repository does not allow a `v*` tag to be moved or deleted. Don't publish it; fix the problem and cut the next patch or test version.
+- The workflow refuses with "tag does not match pyproject": the tag and `version` disagree. Cut the next version with `scripts/release.sh`, which keeps them together.
 - A release is bad after publishing: don't reuse the version. Fix forward with the next patch release.
 
 ## When to release

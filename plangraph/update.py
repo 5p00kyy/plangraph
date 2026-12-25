@@ -144,7 +144,8 @@ def _parse(version: str) -> tuple[tuple[int, ...], str] | None:
 def is_newer(release: dict | None, current: str) -> bool:
     """True only when `release` is a stable version strictly newer than `current`. A pre-release (a tag
     like 0.3.0rc1, or the payload's own prerelease flag) and a tag older than — or equal to — the
-    running version are never offered."""
+    running version are never offered. A test version (0.3.0rc1) is older than its own release (0.3.0),
+    while a build of main (0.3.0+gabc) is not."""
     if not release:
         return False
     if release.get("prerelease"):
@@ -154,13 +155,13 @@ def is_newer(release: dict | None, current: str) -> bool:
     if lat is None or cur is None:
         return False
     lat_num, lat_rest = lat
-    cur_num, _cur_rest = cur
+    cur_num, cur_rest = cur
     if lat_rest.strip():
         return False                                   # a pre-release tag: never offered
     n = max(len(lat_num), len(cur_num))
     lat_num = lat_num + (0,) * (n - len(lat_num))     # 0.3 and 0.3.0 are the same version
     cur_num = cur_num + (0,) * (n - len(cur_num))
-    return lat_num > cur_num
+    return lat_num > cur_num or (lat_num == cur_num and re.match(r"(?:a|b|rc)\d", cur_rest) is not None)
 
 
 def how_installed() -> str:

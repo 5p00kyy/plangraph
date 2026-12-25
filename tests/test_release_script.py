@@ -18,7 +18,9 @@ def _version():
 
 
 def test_install_docs_name_the_current_release():
-    v = _version()
+    # a test version (0.5.0rc1) leaves them on the last release, the newest dated section of the changelog
+    v = re.search(r"(?m)^## \[(\d+\.\d+\.\d+)\]", (ROOT / "CHANGELOG.md").read_text()).group(1)
+    assert _version() == v or re.search(r"rc\d+$", _version())
     assert f"git clone --branch v{v} https://github.com/5p00kyy/plangraph.git" in (ROOT / "README.md").read_text()
     assert f"git checkout v{v} && pipx install --force ." in (ROOT / "docs/hermes.md").read_text()
 
@@ -203,3 +205,67 @@ def test_tag_refuses_when_gh_is_missing(repo, tmp_path):
     assert r.returncode != 0
     assert "gh is not installed" in r.stderr
     assert git("tag").strip() == ""
+
+
+def test_a_test_version_leaves_the_notes_and_install_docs_for_the_release(repo):
+    path, git = repo
+    before = {f: (path / f).read_text() for f in ("CHANGELOG.md", "README.md", "docs/hermes.md")}
+    last = re.search(r"compare/v(.*)\.\.\.HEAD", before["CHANGELOG.md"]).group(1)
+    r = _run(path, "9.9.0rc1")
+    assert r.returncode == 0, r.stderr
+    assert 'version = "9.9.0rc1"' in (path / "pyproject.toml").read_text()
+    assert "\nversion: 9.9.0rc1\n" in (path / GATE).read_text()
+    assert before == {f: (path / f).read_text() for f in before}
+    t = _run(path, "--tag", "9.9.0rc1")
+    assert t.returncode == 0, t.stderr
+    # the release after it: dated, and compared with the last release rather than the test version
+    r = _run(path, "9.9.0")
+    assert r.returncode == 0, r.stderr
+    log = (path / "CHANGELOG.md").read_text()
+    assert re.search(r"(?m)^## \[9\.9\.0\] - \d{4}-\d{2}-\d{2}$", log)
+    assert f"compare/v{last}...v9.9.0\n" in log and "rc1" not in log
+    assert _run(path, "--tag", "9.9.0").returncode == 0
+    assert git("tag").split() == ["v9.9.0", "v9.9.0rc1"]
+
+
+@pytest.mark.parametrize("bad", ["9.9.0rc", "9.9.0rc0", "9.9.0-rc1", "9.9.0beta1"])
+def test_other_spellings_of_a_test_version_are_refused(repo, bad):
+    assert _run(repo[0], bad).returncode == 2
+
+
+@pytest.mark.parametrize("version,flag", [("9.9.0rc1", True), ("9.9.0", False)])
+def test_only_a_test_version_is_published_as_a_pre_release(repo, tmp_path, version, flag):
+    path, git = repo
+    assert _run(path, version).returncode == 0
+    git("tag", f"v{version}")
+    git("init", "-q", "--bare", "origin.git")
+    git("remote", "add", "origin", str(path / "origin.git"))
+    git("push", "-q", "origin", f"v{version}")
+    bin_dir = tmp_path / "gh-bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(f"""#!/usr/bin/env bash
+case "$1 $2" in
+  "release view") [[ -f "{tmp_path}/made" ]] && echo url || exit 1 ;;
+  "run list") echo "1 success" ;;
+  "run download") touch "${{@: -1}}/a.whl" "${{@: -1}}/a.tar.gz" ;;
+  "release create") echo "$*" > "{tmp_path}/made" ;;
+esac
+""")
+    gh.chmod(0o755)
+    r = _run_with_env(path, {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}, "--publish", version)
+    assert r.returncode == 0, r.stderr
+    assert ("--prerelease" in (tmp_path / "made").read_text()) is flag
+
+
+def test_an_urgent_patch_is_tagged_on_its_own_release_branch(repo):
+    path, git = repo
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    assert _run(path, "9.8.1").returncode == 0
+    refused = _run(path, "--tag", "9.8.1", "--no-run-check")
+    assert refused.returncode != 0 and "not on origin/main" in refused.stderr
+    git("update-ref", "refs/remotes/origin/release/9.7", "HEAD")      # another minor's branch does not count
+    assert _run(path, "--tag", "9.8.1", "--no-run-check").returncode != 0
+    git("update-ref", "refs/remotes/origin/release/9.8", "HEAD")
+    r = _run(path, "--tag", "9.8.1", "--no-run-check")
+    assert r.returncode == 0, r.stderr

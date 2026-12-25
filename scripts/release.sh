@@ -7,6 +7,8 @@
 #                                    already run on this machine (scripts/run_main.sh).
 #   scripts/release.sh --publish X.Y.Z  after pushing the tag: wait for its workflow to build the files and
 #                                    create the GitHub Release from this account, notes from CHANGELOG.md.
+# X.Y.ZrcN is a test version of X.Y.Z: same steps, but the notes stay under [Unreleased], the install docs keep
+# naming the last release, and it is published as a pre-release, which `plangraph update` never offers.
 # Never pushes.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,10 +29,11 @@ for arg in "$@"; do
   esac
 done
 new="${positional[0]:-}"
-if [[ ! "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "usage: scripts/release.sh X.Y.Z | --tag X.Y.Z [--no-ci-check] [--no-run-check] | --publish X.Y.Z   (semantic version, no leading v)" >&2; exit 2
+if [[ ! "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(rc[1-9][0-9]*)?$ ]]; then
+  echo "usage: scripts/release.sh X.Y.Z[rcN] | --tag X.Y.Z [--no-ci-check] [--no-run-check] | --publish X.Y.Z   (semantic version, no leading v)" >&2; exit 2
 fi
 tag="v$new"
+rc=0; [[ "$new" == *rc* ]] && rc=1
 
 if [[ "$mode" == publish ]]; then
   # The tag's workflow builds the files; the Release is created here, under the maintainer's own account,
@@ -52,7 +55,7 @@ if [[ "$mode" == publish ]]; then
   dist="$(mktemp -d)"; trap 'rm -rf "$dist"' EXIT
   gh run download "${run%% *}" -n dist -D "$dist" || die "could not download the built files from run ${run%% *}"
   "$py" scripts/release_notes.py "$new" > "$dist/notes.md"
-  gh release create "$tag" "$dist"/*.whl "$dist"/*.tar.gz --verify-tag --title "$tag" --notes-file "$dist/notes.md" \
+  gh release create "$tag" "$dist"/*.whl "$dist"/*.tar.gz --verify-tag --title "$tag" --notes-file "$dist/notes.md" $( ((rc)) && echo --prerelease ) \
     || die "gh could not create the release"
   echo "Published $tag: $(gh release view "$tag" --json url --jq .url)"
   exit 0
@@ -117,12 +120,15 @@ ran_here() {  # sha: the 12-char short sha of the commit being tagged
 
 if [[ "$mode" == tag ]]; then
   [[ "$cur" == "$new" ]] || die "pyproject.toml is at $cur, not $new: merge the release pull request first, then run this on main"
-  grep -q "^## \[$new\]" CHANGELOG.md || die "CHANGELOG.md has no '## [$new]' section"
+  ((rc)) || grep -q "^## \[$new\]" CHANGELOG.md || die "CHANGELOG.md has no '## [$new]' section"
   # The section is the release notes: a summary, the changes, and an Upgrading section (scripts/release_notes.py).
   py="python3"; [[ -x .venv/bin/python ]] && py=".venv/bin/python"
   "$py" scripts/release_notes.py --check "$new" || die "the release notes for $new are not ready (see above)"
   if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+    # an urgent fix for the last minor, while main already holds the next one, is tagged on its own branch
+    line="refs/remotes/origin/release/${new%.*}"
     git merge-base --is-ancestor HEAD origin/main \
+      || { ((!rc)) && git rev-parse -q --verify "$line" >/dev/null && git merge-base --is-ancestor HEAD "$line"; } \
       || die "HEAD is not on origin/main: tag the merged release commit on main, not the release branch"
   fi
   # The commit being tagged must have a green CI run, unless --no-ci-check skips the check.
@@ -168,7 +174,10 @@ body="$(awk '/^## \[Unreleased\]/{f=1;next} /^## \[/{f=0} f' CHANGELOG.md | grep
 [[ -n "$body" ]] || die "the [Unreleased] section of CHANGELOG.md is empty; write what changed first"
 
 today="$(date +%F)"
-python3 - "$cur" "$new" "$today" <<'PY'
+# The last release, which is not $cur when a test version came in between.
+last="$(sed -n 's|^\[Unreleased\]: .*/compare/v\(.*\)\.\.\.HEAD$|\1|p' CHANGELOG.md | head -1)"
+last="${last:-$cur}"
+python3 - "$last" "$new" "$today" "$rc" <<'PY'
 import re, sys
 old, new, today = sys.argv[1:4]
 
@@ -181,6 +190,8 @@ def edit(path, pattern, repl, want=1):
 edit("pyproject.toml", r'(?m)^version\s*=\s*"[^"]+"', f'version = "{new}"')
 # The Hermes gate plugin carries the plangraph version too.
 edit("plangraph/hermes_assets/plugins/plangraph-gate/plugin.yaml", r"(?m)^version: .+$", f"version: {new}")
+if sys.argv[4] == "1":
+    sys.exit(0)   # a test version: the notes and the install steps wait for the release itself
 # The install and update steps name the release to check out.
 edit("README.md", r"git clone --branch v\d+\.\d+\.\d+ ", f"git clone --branch v{new} ")
 edit("docs/hermes.md", r"git checkout v\d+\.\d+\.\d+ ", f"git checkout v{new} ")
@@ -195,10 +206,10 @@ PY
 git add pyproject.toml CHANGELOG.md README.md docs/hermes.md plangraph/hermes_assets/plugins/plangraph-gate/plugin.yaml
 git commit -q -m "Release $tag"
 
-echo "Merged since v$cur, for the release notes (each change a user would notice belongs in them):"
-git log --format='  %s' "v$cur..HEAD^" 2>/dev/null || true
+echo "Merged since v$last, for the release notes (each change a user would notice belongs in them):"
+git log --format='  %s' "v$last..HEAD^" 2>/dev/null || true
 py="python3"; [[ -x .venv/bin/python ]] && py=".venv/bin/python"
-"$py" scripts/release_notes.py --check "$new" || echo "Edit the $new section of CHANGELOG.md until the check above passes, and amend the commit."
+"$py" scripts/release_notes.py --check "$new" || echo "Edit the $( ((rc)) && echo Unreleased || echo "$new" ) section of CHANGELOG.md until the check above passes, and amend the commit."
 echo "Committed the $new release on $(git rev-parse --abbrev-ref HEAD). Nothing was pushed or tagged. Next:"
 echo "  push this branch, open a pull request and merge it once the checks pass, then on the updated main:"
 echo "  scripts/release.sh --tag $new && git push origin $tag && scripts/release.sh --publish $new"

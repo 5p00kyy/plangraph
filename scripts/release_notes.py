@@ -22,6 +22,8 @@ KINDS = ("Added", "Changed", "Fixed", "Removed", "Security", "Deprecated")
 def section(version: str, text: str | None = None) -> str:
     """The body under `## [version]`, up to the next version or the link list, trimmed."""
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8") if text is None else text
+    if re.fullmatch(r"\d+\.\d+\.\d+rc\d+", version):
+        version = "Unreleased"      # a test version: its notes are dated when the release itself is cut
     m = re.search(rf"(?m)^## \[{re.escape(version)}\][^\n]*\n", text)
     if not m:
         return ""
@@ -62,7 +64,7 @@ def main(argv: list[str]) -> int:
     check = "--check" in argv
     args = [a for a in argv if a != "--check"]
     if len(args) != 1:
-        print("usage: release_notes.py [--check] X.Y.Z", file=sys.stderr)
+        print("usage: release_notes.py [--check] X.Y.Z[rcN]", file=sys.stderr)
         return 2
     body = section(args[0])
     if check:
