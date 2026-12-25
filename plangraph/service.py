@@ -1804,16 +1804,21 @@ def commit_owned(rel: str, nid: str, ci_gate: bool = False, land: bool = True, m
 
     `ci_gate=True` (the factory's landing, not an owner's hand accept) refuses the merge while the plan's
     `ci_check:` is red on the card merged onto the current integration branch (see `_land_card_branch`).
+    Raises `verify.CommandsChanged` before anything runs when this machine holds the task and a command it
+    runs changed since it was seen.
 
     `land=False` (a `land: pr` plan, see prland.py): commit in the card worktree and stop there; nothing is merged
     and the worktree is kept, the pull request carries the work. Returns the worktree's short HEAD then."""
     import subprocess
     plan = load_plan(VAULT, rel)
+    from . import verify
     from .verify import owned_and_checkout
     n = plan.nodes[nid]
     repo = _repo(plan)
     if not (repo and plan.meta.get("commit_on_accept", "").strip().lower() in ("true", "yes", "1")):
         return None
+    # before anything runs (the landing's ci_check and merge): a held task whose commands changed is refused
+    verify.refuse_commands_changed(plan, nid, rel)
     wt = n.f("worktree").strip()
     per_card = bool(wt) and (plan.meta.get("workspace") or "").strip().startswith("worktrees:")
     # commit where the workers built it: the card's own worktree, the plan's `workspace:` (a worktree),
@@ -1889,7 +1894,10 @@ def _land_card_branch(repo: str, wt: str, plan, ci_gate: bool = False, node: str
     Nothing is merged, the worktree and branch stay for the rework."""
     if not Path(wt).is_dir():   # the worktree is gone: whatever branch is left is judged by unmerged_branch
         return None
-    from . import cigate
+    from . import cigate, verify
+    nid = str(node or "").strip() or verify.node_at_worktree(plan, wt)
+    if nid:                     # before ci_check and the merge: the same refusal as dispatch and verify
+        verify.refuse_commands_changed(plan, nid, str(getattr(plan, "path", "") or ""))
     if ci_gate and cigate.declared(plan.meta):
         b = _git_out(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         base = _plan_base(plan)

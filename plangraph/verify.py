@@ -1637,6 +1637,54 @@ def _rerun_flaky(ws: str, cmd: str, now: dict, base: dict | None, timeout: float
     return {"now": again, "regression": _regression(cmd, base, again), "files": failing, "rerun": rerun}
 
 
+# ---- commands changed since the task was taken (shared plans) -----------------------------------------
+# `taking.commands_changed` compares the commands a held task runs with the ones this machine kept when it
+# took the task. `dispatch.dispatch` refuses such a task before it cuts a working copy; every other place a
+# plan's commands run (`verify.run`, the factory's rebuild and landing checks, `ci_check:` at landing) uses
+# the same refusal, so nothing runs until the person who holds the task has looked (`taking.seen`).
+
+class CommandsChanged(ValueError):
+    """A held task's commands changed since this machine saw them: nothing runs until `taking.seen`."""
+
+
+def node_at_worktree(plan, wt: str) -> str:
+    """The id of the task whose `worktree::` is `wt`, '' when none or several match."""
+    wt = str(wt or "").strip()
+    if not wt:
+        return ""
+    hits = [n.id for n in (getattr(plan, "nodes", None) or {}).values()
+            if str(n.f("worktree") or "").strip() == wt]
+    return hits[0] if len(hits) == 1 else ""
+
+
+def commands_changed(plan, nid: str, rel: str = "") -> list[dict]:
+    """The commands task `nid` runs that differ from the ones this machine saw when it took the task, on a
+    shared plan. [] on an unshared plan (the two-person rules apply only on shared plans, as in `dispatch`),
+    for a task this machine does not hold, or when this machine kept no command texts for it."""
+    from . import shared, taking
+    rel = str(rel or getattr(plan, "path", "") or "")
+    if not rel or not nid or shared.entry(rel) is None:
+        return []
+    try:
+        return taking.commands_changed(plan, nid)
+    except KeyError:
+        return []
+
+
+def commands_refusal(plan, nid: str, rel: str = "") -> str:
+    """The refusal sentence when task `nid` is held on this machine and a command it runs changed since it
+    was seen, else ''. The same rule and wording dispatch uses (`taking.commands_changed`)."""
+    from . import taking
+    return taking.COMMANDS_CHANGED_SENTENCE if commands_changed(plan, nid, rel) else ""
+
+
+def refuse_commands_changed(plan, nid: str, rel: str = "") -> None:
+    """Raise CommandsChanged (the refusal dispatch gives) when task `nid`'s commands changed since seen."""
+    why = commands_refusal(plan, nid, rel)
+    if why:
+        raise CommandsChanged(why)
+
+
 def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: float = DEFAULT_TIMEOUT,
         test_timeout: float = DEFAULT_TEST_TIMEOUT, journal_result: bool = True,
         handoff: bool = False, typecheck: bool = False, ci: bool = False, ci_deadline: float | None = None) -> dict:
@@ -1680,6 +1728,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
         raise KeyError(nid)
     if node.children:
         raise ValueError("Verify works on a single task, not a group")
+    # before anything runs: a held task whose commands changed since they were seen is refused (shared plan)
+    refuse_commands_changed(plan, nid, rel)
     if test_timeout == DEFAULT_TEST_TIMEOUT:   # a plan whose suite takes longer says so: `test_timeout: <seconds>`
         test_timeout = plan_test_timeout(plan.meta)
     # under `land: pr` CI is the full gate — every local run (the
@@ -2148,6 +2198,9 @@ def gate(plan_path: str, nid: str, workspace: str | None = None, summary: str | 
             budget = None
         report = run(plan_path, nid, workspace or None, handoff=True, ci=True,
                      ci_deadline=None if budget is None else time.monotonic() + budget - 15.0)
+    except CommandsChanged as e:
+        # a refusal, not a red check: nothing ran, so the hand-off is held with the refusal sentence
+        return {"lane": True, "reviewer": info["reviewer"], "error": str(e)}
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as e:
         return {"lane": True, "reviewer": info["reviewer"], "error": f"{type(e).__name__}: {e}"}
     text = format_report(report)
