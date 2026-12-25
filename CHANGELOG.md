@@ -6,6 +6,9 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Two people on one plan.** `plangraph share <plan>` puts a plan on a new `plan` branch of its repository holding only `PLAN.md`, and the other person runs `plangraph open owner/repo` to get it as `Shared/<repo>.md`. `plangraph take` writes who has a task, shows the commands it will run, and keeps the other person's plangraph from offering or starting it. Settings and cards that belong to one machine stay there, and every change goes to the shared plan as one commit. See docs/shared-plans.md.
+
 ### Fixed
 - A task with the same name as one of its own files is no longer stopped for writing that name. A task called `sign-in` that owns `src/sign-in/route.ts` failed its checks for importing the file or routing to it, however good the work was.
 - You now get a message when a task stops and needs you on any plan that runs by itself. Before, only plans with `flow: lane` sent one; on every other plan a stopped task waited without a word. If you never picked a place for these messages, the first one from each plan says why it came to that chat and where to change it.

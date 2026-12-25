@@ -182,6 +182,10 @@ The agent runs the command with your user's rights, so it can do anything that c
 
 `plangraph serve` listens on `127.0.0.1` only. To bind anything else (`PLANGRAPH_HOST=0.0.0.0`) you must also set `PLANGRAPH_TOKEN`; without a token the server refuses to start and writes stay off. Send the token as `X-Plangraph-Token`.
 
+### Working on one plan with someone else
+
+Two people who can both push to a repository can work from one plan. Each runs their own plangraph, with their own agent and budget; the plan lives as one file, `PLAN.md`, on a `plan` branch of the repository. `plangraph share <plan>` puts it there, the other person runs `plangraph open owner/repo` to get it as `Shared/<repo>.md`, and each of you takes tasks with `plangraph take` so the other person's plangraph won't offer or start yours. Settings, cards and checkouts that belong to one machine stay there, and opening someone else's plan starts with autonomy off. See [docs/shared-plans.md](docs/shared-plans.md).
+
 ## Configuration
 
 Everything has a default; change only what you need.
@@ -241,6 +245,7 @@ Everything has a default; change only what you need.
 - [The plan format and what plangraph computes](docs/plan-format.md)
 - [Roles: the roles a task can be built by, and the fixed ones](docs/roles.md)
 - [Delegation: briefs, dispatch, checks, the factory and the lane flow](docs/delegation.md)
+- [Working on one plan together](docs/shared-plans.md)
 - [Hermes: setup and what needs it](docs/hermes.md)
 - [Surfaces, safety and environment](docs/surfaces.md)
 - [Releasing](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
