@@ -269,3 +269,30 @@ def test_an_urgent_patch_is_tagged_on_its_own_release_branch(repo):
     git("update-ref", "refs/remotes/origin/release/9.8", "HEAD")
     r = _run(path, "--tag", "9.8.1", "--no-run-check")
     assert r.returncode == 0, r.stderr
+
+
+def test_a_test_version_is_tagged_from_its_own_version_branch(repo):
+    path, git = repo
+    base = git("rev-parse", "HEAD").strip()
+    assert _run(path, "9.5.0rc1").returncode == 0
+    git("update-ref", "refs/remotes/origin/main", base)                # main does not hold the unreleased minor
+    refused = _run(path, "--tag", "9.5.0rc1", "--no-run-check")
+    assert refused.returncode != 0
+    assert "not on origin/main or origin/9.5" in refused.stderr
+    git("update-ref", "refs/remotes/origin/9.6", "HEAD")               # another minor's branch does not count
+    assert _run(path, "--tag", "9.5.0rc1", "--no-run-check").returncode != 0
+    git("update-ref", "refs/remotes/origin/9.5", "HEAD")
+    r = _run(path, "--tag", "9.5.0rc1", "--no-run-check")
+    assert r.returncode == 0, r.stderr
+    assert git("tag").split() == ["v9.5.0rc1"]
+
+
+def test_a_final_version_is_not_tagged_from_the_version_branch(repo):
+    path, git = repo
+    base = git("rev-parse", "HEAD").strip()
+    assert _run(path, "9.5.0").returncode == 0
+    git("update-ref", "refs/remotes/origin/main", base)
+    git("update-ref", "refs/remotes/origin/9.5", "HEAD")
+    refused = _run(path, "--tag", "9.5.0", "--no-run-check")
+    assert refused.returncode != 0 and "not on origin/main" in refused.stderr
+    assert git("tag").strip() == ""
