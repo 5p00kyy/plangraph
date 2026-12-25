@@ -1543,7 +1543,8 @@ def scoped_test_files(ws: str, changed: list[str]) -> tuple[list[str], list[str]
 
     Returns ``(selection, broad)``: the selection is the changed test files themselves plus the
     test files that import a changed Python module (only ``.py`` tests — pytest selects them;
-    any other test kind the card changed runs with the whole suite at landing). ``broad`` names
+    any other test kind runs with the whole suite at landing, and at hand-off too when the card
+    changed an existing test file). ``broad`` names
     changed files that can touch every test (pytest config, conftest, setup): when it is non-empty
     no scoping is possible and the caller runs the whole suite as written.
     """
@@ -1622,6 +1623,24 @@ def js_packages(ws: str, prefix: str, ref: str, tests: list[str]) -> list[str]:
                 out.append(rel)
             break
     return out
+
+
+def _js_test_script_changed(ws: str, prefix: str, ref: str, tests: list[str]) -> bool:
+    """True when an edited JS/TS test's nearest package has a `test` script the task changed from `ref`."""
+    for t in tests:
+        if not t.endswith(_JS_SUFFIXES):
+            continue
+        for d in PurePosixPath(t).parents:
+            rel = "" if str(d) == "." else str(d)
+            manifest = f"{rel}/package.json" if rel else "package.json"
+            script = _package_test(_file_text(ws, manifest))
+            if not script:
+                continue
+            base = _git(ws, "show", f"{ref}:{prefix.rstrip('/') + '/' if prefix else ''}{manifest}")
+            if base.returncode != 0 or _package_test(base.stdout) != script:
+                return True
+            break
+    return False
 
 
 def _measure_package(ws: str, prefix: str, ref: str, pkg: str, timeout: float) -> dict:
@@ -1952,6 +1971,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     base_at = base_ref["ref"] if base_ref else "HEAD"
     packages = [_measure_package(ws, prefix, base_at, p, test_timeout)
                 for p in (js_packages(ws, prefix, base_at, edited) if is_pytest and is_git and not host else [])]
+    script_changed = (is_pytest and is_git and not host
+                      and _js_test_script_changed(ws, prefix, base_at, edited))
     if cmd:
         run_cmd, scoped_sel = cmd, None
         if (handoff or land_pr) and is_git:
@@ -1960,6 +1981,8 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
                 pass                                   # config/conftest/setup: the whole suite must run
             elif not selection and edited and not is_pytest:
                 pass                                   # an edited test only this suite can run: as written
+            elif not selection and not packages and not script_changed and (tamper.get("declared") or not tamper["ok"]):
+                pass                                   # no package test measured it: only the whole suite as written proves it held
             elif not selection:
                 run_cmd = None                         # nothing tests the changed files: the full suite runs at landing / in CI
             else:

@@ -109,3 +109,13 @@ def test_the_nearest_package_with_a_test_script_is_used(env):
     commit(env.repo)
     assert verify.js_packages(str(env.repo), "", "HEAD", ["web/test/a.test.mjs"]) == ["web"]
     assert verify.js_packages(str(env.repo), "", "HEAD", ["tests/test_old.py"]) == []
+
+
+def test_a_web_package_without_a_test_script_falls_back_to_the_plan_suite(env):
+    plan(env, extra="changes_tests:: web/test/a.test.mjs")
+    (env.repo / "web" / "package.json").write_text(json.dumps({"type": "module"}))
+    env.web.write_text(ONE)
+    r = env.verify(handoff=True)
+    assert r["ok"] is True, r["summary"]
+    assert "packages" not in r["regression"]
+    assert r["regression"]["cmd"] == SUITE and r["regression"]["now"]["passed"] == 3

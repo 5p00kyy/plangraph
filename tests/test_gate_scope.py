@@ -3,6 +3,7 @@ that touch the card's changed files; the full suite runs once at landing.
 
 ``run(..., handoff=True)`` — used by ``gate`` only — scopes the regression section. Every other
 caller of ``run`` (landing, the CLI) keeps the full suite."""
+import shutil
 import subprocess
 import sys
 import uuid
@@ -204,3 +205,55 @@ def test_handoff_allows_extending_its_own_tests(tmp_path, monkeypatch):
     assert "scoped run green" in r["tamper"]["note"]
     assert r["regression"]["scoped"] == ["tests/test_old.py"]
     assert r["regression"]["now"]["passed"] == 3
+
+
+# ---- a changed test that is not pytest cannot be scoped: the whole suite proves it held ----
+
+JS_SUITE = "node --test tests/ship.test.js"
+JS_TEST = ('const t = require("node:test"), a = require("node:assert");\n'
+           't("x", () => a.equal(require("../src/ship.js"), %s));\n')
+
+
+def js_card(env, meta="", field=""):
+    (env.repo / "src" / "ship.js").write_text("module.exports = 1;\n")
+    (env.repo / "tests" / "ship.test.js").write_text(JS_TEST % 1)
+    commit(env.repo, "js")
+    env.write_plan(ship_code="src/ship.js, tests/ship.test.js", meta=f"test: {JS_SUITE}\n{meta}")
+    if field:
+        p = env.vault / env.plan
+        p.write_text(p.read_text().replace("id:: ship\n", f"id:: ship\n{field}\n"))
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_declared_js_test_change_is_proved_by_the_suite_at_handoff(env):
+    js_card(env, field="changes_tests:: tests/ship.test.js")
+    (env.repo / "src" / "ship.js").write_text("module.exports = 2;\n")
+    (env.repo / "tests" / "ship.test.js").write_text(JS_TEST % 2)
+    r = env.verify(handoff=True)
+    assert r["tamper"]["ok"], r["tamper"]
+    assert r["regression"]["now"]["passed"] == 1
+    assert r["ok"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_declared_js_test_change_that_fails_is_refused_at_handoff(env):
+    js_card(env, field="changes_tests:: tests/ship.test.js")
+    (env.repo / "tests" / "ship.test.js").write_text(JS_TEST % 2)      # the code still says 1
+    r = env.verify(handoff=True)
+    assert not r["ok"] and r["regression"]["ok"] is False
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_an_undeclared_js_test_rewrite_is_still_tamper_at_handoff(env):
+    js_card(env)
+    (env.repo / "tests" / "ship.test.js").write_text('require("node:test")("y", () => {});\n')
+    env.write_plan(ship_code="src/ship.js", meta=f"test: {JS_SUITE}\n")      # the test is not the task's
+    assert not env.verify(handoff=True)["tamper"]["ok"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_js_source_change_alone_still_leaves_the_suite_to_landing(env):
+    js_card(env)
+    (env.repo / "src" / "ship.js").write_text("module.exports = 1; // same\n")
+    r = env.verify(handoff=True)
+    assert r["ok"] and r["regression"]["now"] is None
