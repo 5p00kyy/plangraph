@@ -8,6 +8,7 @@ All notable changes to plangraph are recorded here. The format follows
 
 ### Fixed
 - The plan check no longer warns that a task has more files than a builder handles when the plan or the task raises `max_files`, and the warning names the limit that applies.
+- A new plan whose draft is left with only a warning is now kept as a proposal with the warning on it. Before, a warning was treated like an error, and the draft was deleted with nothing kept.
 
 ## [0.4.1] - 2026-12-26
 
