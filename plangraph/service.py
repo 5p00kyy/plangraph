@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import journal, localnotes, overlays as ov, paths, shared, system
+from . import journal, localnotes, overlays as ov, paths, people, shared, system
 from . import context as cpack
 from .analysis import analyse, downstream
 from .model import WHOS, Plan, find_plans, load_plan, resolve_link, resolve_need, superseded_by
@@ -304,6 +304,13 @@ def _view(path: str, overlays: bool = True) -> dict:
     wave_of = {x: w["index"] for w in an.waves for x in w["nodes"]}
     nodes_out = []
     has_repo = bool(repo)
+    try:
+        is_shared = shared.entry(rel) is not None
+    except Exception:  # noqa: BLE001 - a damaged list of shared plans must not stop the view from drawing
+        is_shared = False
+    # who this machine's person is, asked once and only when a task is taken on a shared plan
+    me = people.me() if is_shared and any(str(x.f("taken") or "").strip() for x in plan.nodes.values()) else ""
+    other_held = 0  # shared plan: ready tasks the other person holds, no longer ready for this one
     for n in plan.walk():
         d = {
             "id": n.id, "title": n.title, "parent": n.parent, "children": n.children,
@@ -323,6 +330,17 @@ def _view(path: str, overlays: bool = True) -> dict:
             "wave": wave_of.get(n.id), "held": held.get(n.id) if n.id in an.ready else None,
             "checks": [c for c in an.checks if c.get("node") == n.id],
         }
+        holder = str(n.f("taken") or "").strip() if is_shared else ""
+        mine = bool(holder) and people.same(holder, me)
+        d["taken"], d["taken_at"] = holder, str(n.f("taken_at") or "").strip() if is_shared else ""
+        d["suggested"], d["mine"] = (str(n.f("suggested") or "").strip() if is_shared else ""), mine
+        if holder and not mine:
+            # some other person holds this task: not ready for me, and in progress (someone is on it)
+            if n.id in an.ready:
+                other_held += 1
+            d["ready"] = False
+            if d["eff"] not in ("done", "dropped"):
+                d["eff"] = "active"
         live: dict = {}
         if d["card"] and d["card"] in kan:
             k = kan[d["card"]]
@@ -405,7 +423,9 @@ def _view(path: str, overlays: bool = True) -> dict:
             "leaves": len(leaves),
             "done": sum(1 for x in leaves if x["eff"] in ("done", "dropped")),
             "active": sum(1 for x in leaves if x["eff"] in ("active", "review")),
-            "ready": len(an.ready), "errors": errors, "warnings": warnings,
+            # `len(an.ready)` as it always was; on a shared plan the ready tasks someone else holds are not
+            # ready for this person and come off the count
+            "ready": len(an.ready) - other_held, "errors": errors, "warnings": warnings,
             "waves": len(an.waves), "conflicts": len([c for c in an.conflicts if c["kind"] == "hard"]),
         },
         "who_counts": who_counts,

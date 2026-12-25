@@ -33,9 +33,11 @@ import threading
 import time
 from pathlib import Path
 
-from . import journal, shots, overlays, prland, registry
+from . import journal, shots, overlays, people, prland, registry, shared, taking
 from . import service as svc
 from .analysis import owner_held
+from .model import load_plan
+from .ops import OpError
 from .roles import BUILDER, carrier_profile, role_for
 
 # A dir: workspace more than this many commits behind repo HEAD refuses dispatch: the shared
@@ -428,13 +430,104 @@ def _lane_clash(by: dict, hard: dict[str, set[str]], nid: str, taken: set[str]) 
     return None
 
 
-def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = None) -> dict:
+LOCAL_FOLDER_MESSAGE = ("This part of the plan names a folder on someone's computer, "
+                        "so it can't be built from a shared plan.")
+
+
+def _shared_plan(rel: str) -> bool:
+    """True when `rel` is a shared plan; the two-person rules apply only on shared plans."""
+    return shared.entry(rel) is not None
+
+
+def _own_folder_repo(plan, nid: str) -> bool:
+    """True when node `nid`, or a section above it, has its own `repo::` line naming a folder on this machine.
+    The plan-level `repo:` frontmatter is this machine's own setting and does not count."""
+    n = plan.nodes.get(nid)
+    if n is None:
+        return False
+    if str(n.f("repo") or "").strip():
+        return True
+    return any(str(plan.nodes[a].f("repo") or "").strip()
+               for a in plan.ancestors(nid) if a in plan.nodes)
+
+
+_STARTED_TAILS = (
+    ", so this started from the code already on this machine",
+    "; this started from the code already on this machine",
+)
+
+
+def _shared_stale_why(why: str) -> str:
+    """`prland.freshen`'s reason without its "so this started from the code already on this machine" tail:
+    on a shared plan that reason is a refusal and nothing was started."""
+    out = str(why or "").strip()
+    for tail in _STARTED_TAILS:
+        if out.endswith(tail):
+            return out[:-len(tail)].rstrip()
+    return out
+
+
+def _note_stuck(err: BaseException, held: str) -> None:
+    """Name the tasks that are still held in an error leaving a send (a note and in its message when it has one)."""
+    note = f"No card was created for the task taken for this send, and it is still held: {held}"
+    try:
+        err.add_note(note)
+    except Exception:  # noqa: BLE001 - an old exception without notes still gets the message below
+        pass
+    if err.args and isinstance(err.args[0], str):
+        err.args = (f"{err.args[0]} [{note}]",) + tuple(err.args[1:])
+
+
+def _hard_conflicts(v: dict) -> dict[str, set[str]]:
+    """Hard file-overlap conflicts from a view, as node -> the nodes it clashes with."""
+    hard: dict[str, set[str]] = {}
+    for c in v.get("conflicts") or []:
+        if c.get("kind") == "hard":
+            hard.setdefault(c["a"], set()).add(c["b"])
+            hard.setdefault(c["b"], set()).add(c["a"])
+    return hard
+
+
+def _card_skip(n: dict, plan, nid: str, *, is_shared: bool, auto: bool, lane: bool,
+               by: dict, hard: dict[str, set[str]], taken: set[str]) -> str | None:
+    """The plain sentence saying why node `nid` is not sent, from its view entry `n`, or None when it is sent.
+    `plan_cards` calls this on this machine's copy of the plan; `dispatch` calls it again on the freshly
+    pulled plan for a send a person asked for, so both apply the very same rules. `taken` is lane flow's
+    set of nodes already chosen for sending in this batch."""
+    holder = str(n.get("taken") or "").strip()
+    if n["card"]:
+        return f"already has card {n['card']}"
+    if n["eff"] in ("done", "dropped"):
+        return f"is {n['eff']}"
+    if is_shared and holder and not n.get("mine"):
+        return f"{holder} has this one"
+    if n["eff"] in ("active", "review"):
+        return f"already {n['eff']} outside Kanban"
+    if is_shared and _own_folder_repo(plan, nid):
+        return LOCAL_FOLDER_MESSAGE
+    if n["kind"] in ("decision", "gate", "milestone"):
+        return f"is a {n['kind']} (human-owned), not worker work"
+    if owner_held(n["owner"]):
+        return f"is owner:: {owner_held(n['owner'])}: the owner does this one, not a worker"
+    if n.get("who_explicit") and n.get("who") in ("you", "agent", "researcher"):
+        return f"is who:: {n['who']}: it is not a builder's task, so it is not sent to a worker"
+    if is_shared and auto and not n.get("mine"):
+        return "nobody has taken this yet"
+    if not n["accept"]:
+        return "has no accept:: lines; a worker couldn't know when it's done"
+    if lane:
+        return _lane_clash(by, hard, nid, taken)
+    return None
+
+
+def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = None,
+               auto: bool = False) -> dict:
+    """`auto` is the factory sending by itself: on a shared plan it only proposes tasks this person has taken."""
     v = svc.view(path)
     by = {n["id"]: n for n in v["nodes"]}
+    plan = load_plan(svc.VAULT, v["path"])
     if nodes:
         chosen = []
-        from .model import load_plan
-        plan = load_plan(svc.VAULT, v["path"])
         for nid in nodes:
             if nid not in by:
                 raise KeyError(nid)
@@ -443,33 +536,14 @@ def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = Non
         w = v["waves"][(wave or 1) - 1] if v["waves"] and len(v["waves"]) >= (wave or 1) else None
         chosen = list(w["nodes"]) if w else []
     out = []
-    from .model import load_plan as _lp
-    lane = _is_lane(_lp(svc.VAULT, v["path"]).meta)
-    hard: dict[str, set[str]] = {}
-    for c in v.get("conflicts") or []:
-        if c.get("kind") == "hard":
-            hard.setdefault(c["a"], set()).add(c["b"])
-            hard.setdefault(c["b"], set()).add(c["a"])
+    lane = _is_lane(plan.meta)
+    is_shared = _shared_plan(v["path"])
+    hard = _hard_conflicts(v)
     taken: set[str] = set()  # lane flow: nodes already chosen for sending in this batch
     for nid in chosen:
         n = by[nid]
-        skip = None
-        if n["card"]:
-            skip = f"already has card {n['card']}"
-        elif n["eff"] in ("done", "dropped"):
-            skip = f"is {n['eff']}"
-        elif n["eff"] in ("active", "review"):
-            skip = f"already {n['eff']} outside Kanban"
-        elif n["kind"] in ("decision", "gate", "milestone"):
-            skip = f"is a {n['kind']} (human-owned), not worker work"
-        elif owner_held(n["owner"]):
-            skip = f"is owner:: {owner_held(n['owner'])}: the owner does this one, not a worker"
-        elif n.get("who_explicit") and n.get("who") in ("you", "agent", "researcher"):
-            skip = f"is who:: {n['who']}: it is not a builder's task, so it is not sent to a worker"
-        elif not n["accept"]:
-            skip = "has no accept:: lines; a worker couldn't know when it's done"
-        elif lane and (why := _lane_clash(by, hard, nid, taken)):
-            skip = why
+        skip = _card_skip(n, plan, nid, is_shared=is_shared, auto=auto, lane=lane,
+                          by=by, hard=hard, taken=taken)
         if lane and not skip:
             taken.add(nid)
         parents = [by[d]["card"] for d in v["leaf_deps"].get(nid, []) if by[d]["card"] and by[d]["eff"] not in ("done", "dropped")]
@@ -798,7 +872,7 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
     """`auto` is the factory/runner sending; a plan with `autonomy: auto` counts too. In auto mode a leaf a builder
     cannot finish (size over max_size, more than max_files owned files, no machine-checkable accept line) is
     refused like a bad accept line: {node, error} in errors, no card. `force` (the lead agent, by hand) sends anyway."""
-    proposal = plan_cards(path, wave, nodes)
+    proposal = plan_cards(path, wave, nodes, auto=auto)
     # A red wave integration holds every dispatch that sends work beyond it: no new work on
     # top of a combined tree a check says is broken. The hold is keyed on the red record's node
     # set (wave numbers restart once a wave lands, so the next open wave is wave 1 again): a
@@ -925,138 +999,232 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
     test_cmd = str(plan.meta.get("test") or "").strip()
     baseline_tail: str | None = None  # the plan's test command, run ONCE for this whole dispatch
     written = False  # card::/worktree:: have been written back for at least one created card
+    is_shared = _shared_plan(proposal["plan"])
     todo = [c for c in proposal["cards"] if not c["skip"] and not c.get("accept_problems")]
-    deps = {c["node"]: set(c["upstream"]) for c in todo}
-    ordered: list[dict] = []
-    while todo:  # topological: upstream cards first so children can name them as parents
-        nxt = [c for c in todo if not (deps[c["node"]] & {x["node"] for x in todo})]
-        if not nxt:
-            nxt = todo[:1]
-        ordered += nxt
-        todo = [c for c in todo if c not in nxt]
-    if ordered:
-        # Calibration log (conflict section below): the wave's record carries the file overlaps the
-        # analysis flagged at dispatch; the post-merge acceptance later attaches the observed
-        # outcome to the SAME record. Written even when the predictor flags nothing: a log that
-        # only kept flagged waves would bias the calibration exactly on the missed predictions,
-        # the cases that would tell us whether overlap predicts conflict at all.
-        log_wave(proposal["plan"], wave, nodes,
-                 predicted_clashes(svc.view(proposal["plan"], overlays=False), {c["node"] for c in ordered}),
-                 sent=[c["node"] for c in ordered])
     stale_base = ""
-    if base and ordered:
+    if base and todo:
         # Bring `base` up to date with GitHub once for the whole batch, before the first card worktree is
-        # cut: a task must not start from whatever this machine last fetched. When that fails the batch
-        # still goes out from the local tip and the caller is told why in plain words (`stale_base`).
+        # cut and before a shared task is taken: a task must not start from whatever this machine last
+        # fetched. On a plan that isn't shared, when that fails the batch still goes out from the local
+        # tip and the caller is told why in plain words (`stale_base`); a shared plan refuses instead:
+        # nothing goes out on a shared plan from old code.
         fresh, why = prland.freshen(repo, base)
         if not fresh:
+            if is_shared:
+                # `prland.freshen`'s sentence ends "so this started from the code already on this
+                # machine", which is false for a refusal: nothing started. Say what went wrong only.
+                plain = _shared_stale_why(why)
+                return {"dry_run": dry_run, "board": board, "held": hold, "cards": [], "created": [],
+                        "skipped": [], "plan_written": False, "refused": True, "stale_base": plain,
+                        "errors": [{"node": "(preflight)",
+                                    "error": f"A shared plan can't send work from old code: {plain}."}]}
             stale_base = why
-    for c in ordered:
-        c_ws = workspace
-        if base is not None:  # worktrees:<base>: this card gets its own worktree off the current tip
-            # The branch is named the way a person names one (`branch_for`); a rework reuses the name
-            # the task already had (`branch_of`), so a pull request keeps its branch name for good.
-            node = plan.nodes.get(c["node"])
-            br = branch_of(proposal["plan"], c["node"]) or (
-                branch_for(node, repo, used_branches) if node is not None else "")
-            if br:
-                used_branches.add(br)
+    taken_here: set[str] = set()  # tasks taken only for this send; handed back if no card is created
+
+    def hand_back_unused() -> list[tuple[str, str]]:
+        """Hand back tasks taken only for this send that got no card; returns the ones that couldn't be."""
+        stuck: list[tuple[str, str]] = []
+        for nid in sorted(taken_here - set(batch)):
             try:
-                w = _card_worktree(repo, base, proposal["plan"], c["node"], str(plan.meta.get("setup") or ""), br)
-            except (RuntimeError, OSError) as e:
-                errors.append({"node": c["node"], "error": f"could not create card worktree: {e}"})
+                taking.hand_back(proposal["plan"], nid)
+            except Exception as e:  # noqa: BLE001 - the send already failed; report the stuck hold plainly
+                stuck.append((nid, str(e)))
+                errors.append({"node": nid, "error": "no card was created for this task, which was taken for "
+                                                      f"this send, and it couldn't be handed back: {e}"})
+        return stuck
+
+    try:
+        if is_shared and not auto:
+            # A send a person asked for takes each task first and sends it only if that worked: the "still
+            # free" check and the hold limit run on the freshly pulled plan inside `taking.take`, and a task
+            # another person took meanwhile (or one over the hold limit) is skipped with its plain sentence.
+            me = people.me()
+            for c in todo:
+                # Pull under the plan lock so "did this person already hold it" is read from the newest
+                # plan, not this machine's last copy: a hold taken elsewhere before this send is theirs
+                # already and must not be handed back if the send fails. `take`'s own pull re-checks.
+                with shared.locked(proposal["plan"]):
+                    try:
+                        shared.pull(proposal["plan"])
+                    except shared.Offline:
+                        raise OpError(svc.OFFLINE_MESSAGE) from None
+                    fresh = load_plan(svc.VAULT, proposal["plan"])
+                    h = taking.holder(fresh.nodes.get(c["node"]))
+                    was_mine = bool(h) and people.same(h, me)
+                    try:
+                        taking.take(proposal["plan"], c["node"])
+                    except (taking.NotFree, ValueError) as e:
+                        c["skip"] = str(e)
+                        continue
+                    if not was_mine:
+                        taken_here.add(c["node"])
+            todo = [c for c in todo if not c["skip"]]
+            if todo:
+                # The take pulled a newer plan than the one the skip rules were first read from: apply
+                # the same rules (and the accept-line checks) to the freshly pulled plan before any
+                # worktree or card. A repo:: line, an owner, a who:: or a card that arrived on the pull
+                # is skipped with the same sentence, and a hold taken only for this send goes back.
+                fv = svc.view(proposal["plan"])
+                fby = {n["id"]: n for n in fv["nodes"]}
+                fplan = load_plan(svc.VAULT, proposal["plan"])
+                fhard = _hard_conflicts(fv)
+                ftaken: set[str] = set()
+                for c in todo:
+                    nid = c["node"]
+                    n = fby.get(nid)
+                    if n is None:
+                        c["skip"] = f"'{nid}' is no longer in the plan"
+                        continue
+                    why = _card_skip(n, fplan, nid, is_shared=True, auto=False, lane=lane,
+                                     by=fby, hard=fhard, taken=ftaken)
+                    if why:
+                        c["skip"] = why
+                        continue
+                    if lane:
+                        ftaken.add(nid)
+                    probs = validate_accept(fplan.nodes[nid].fl("accept"))
+                    if refuse_big and not force:
+                        refused = send_problems(fplan, nid)
+                        c["refused"] = bool(refused)
+                        probs += [{"msg": m} for m in refused]
+                    if probs:
+                        c["accept_problems"] = probs
+                        errors += [{"node": nid, "error": p["msg"]} for p in probs]
+                todo = [c for c in todo if not c["skip"] and not c.get("accept_problems")]
+        deps = {c["node"]: set(c["upstream"]) for c in todo}
+        ordered: list[dict] = []
+        pending = list(todo)
+        while pending:  # topological: upstream cards first so children can name them as parents
+            nxt = [c for c in pending if not (deps[c["node"]] & {x["node"] for x in pending})]
+            if not nxt:
+                nxt = pending[:1]
+            ordered += nxt
+            pending = [c for c in pending if c not in nxt]
+        if ordered:
+            # Calibration log (conflict section below): the wave's record carries the file overlaps the
+            # analysis flagged at dispatch; the post-merge acceptance later attaches the observed
+            # outcome to the SAME record. Written even when the predictor flags nothing: a log that
+            # only kept flagged waves would bias the calibration exactly on the missed predictions,
+            # the cases that would tell us whether overlap predicts conflict at all.
+            log_wave(proposal["plan"], wave, nodes,
+                     predicted_clashes(svc.view(proposal["plan"], overlays=False), {c["node"] for c in ordered}),
+                     sent=[c["node"] for c in ordered])
+        for c in ordered:
+            c_ws = workspace
+            if base is not None:  # worktrees:<base>: this card gets its own worktree off the current tip
+                # The branch is named the way a person names one (`branch_for`); a rework reuses the name
+                # the task already had (`branch_of`), so a pull request keeps its branch name for good.
+                node = plan.nodes.get(c["node"])
+                br = branch_of(proposal["plan"], c["node"]) or (
+                    branch_for(node, repo, used_branches) if node is not None else "")
+                if br:
+                    used_branches.add(br)
+                try:
+                    w = _card_worktree(repo, base, proposal["plan"], c["node"], str(plan.meta.get("setup") or ""), br)
+                except (RuntimeError, OSError) as e:
+                    errors.append({"node": c["node"], "error": f"could not create card worktree: {e}"})
+                    continue
+                wt_of[c["node"]] = w
+                c_ws = w["path"]
+            if base is not None:
+                c["brief"] = svc.brief(proposal["plan"], c["node"], probe=False, ws=c_ws)  # the worktree is the editing root
+            else:
+                c["brief"] = confine_brief(svc.brief(proposal["plan"], c["node"], probe=False), repo, workspace)
+            # The full test suite takes minutes, so it is measured once per dispatch (first worktree — every card
+            # forks off the same tip — else the repo), and every brief is stamped with the line the probe would
+            # have rendered: same reading, and _baseline() below still parses it.
+            probe_cwd = c_ws if base is not None else repo
+            if test_cmd and probe_cwd:
+                if baseline_tail is None:
+                    baseline_tail = _baseline_tail(test_cmd, probe_cwd)
+                c["brief"] = c["brief"].replace("(baseline is measured when the card is created)", baseline_tail, 1)
+            if lane:
+                # T0 work at hand-off goes to the light reviewer, everything else to the main one; settled with the
+                # guard in the preflight (see `light_reviewer`), so the body names the profile the guard checked.
+                if examples is None:
+                    examples = svc.style_examples(repo, svc._plan_base(plan) or "HEAD") if repo else []
+                c["brief"] = lane_body(c["brief"], c["reviewer"], examples)
+            c["parents"] = sorted(set(c["parents"]) | {batch[u] for u in c["upstream"] if u in batch})
+            args = ["--board", board, "create", f"{c['title']}", "--body-file", "-", "--assignee", c["profile"],
+                    "--idempotency-key", f"plangraph:{proposal['plan']}:{c['node']}", "--created-by", "plangraph", "--json"]
+            for p in c["parents"]:
+                args += ["--parent", p]
+            if hold:
+                args += ["--initial-status", "blocked"]
+            if c_ws:
+                args += ["--workspace", kanban_ws(c_ws)]
+            if c["model"]:
+                args += ["--model", c["model"]] + (["--provider", c["provider"]] if c["provider"] else [])
+            if lane:
+                if lane_cfg["max_runtime"]:
+                    args += ["--max-runtime", lane_cfg["max_runtime"]]
+                if lane_cfg["max_retries"]:
+                    args += ["--max-retries", str(lane_cfg["max_retries"])]
+            elif max_runtime:
+                args += ["--max-runtime", max_runtime]
+            for sk in c["skills"]:
+                args += ["--skill", sk]
+            try:
+                r = _hermes(*args, input=c["brief"])
+            except subprocess.TimeoutExpired:
+                errors.append({"node": c["node"], "error": "hermes kanban create timed out"})
                 continue
-            wt_of[c["node"]] = w
-            c_ws = w["path"]
-        if base is not None:
-            c["brief"] = svc.brief(proposal["plan"], c["node"], probe=False, ws=c_ws)  # the worktree is the editing root
-        else:
-            c["brief"] = confine_brief(svc.brief(proposal["plan"], c["node"], probe=False), repo, workspace)
-        # The full test suite takes minutes, so it is measured once per dispatch (first worktree — every card
-        # forks off the same tip — else the repo), and every brief is stamped with the line the probe would
-        # have rendered: same reading, and _baseline() below still parses it.
-        probe_cwd = c_ws if base is not None else repo
-        if test_cmd and probe_cwd:
-            if baseline_tail is None:
-                baseline_tail = _baseline_tail(test_cmd, probe_cwd)
-            c["brief"] = c["brief"].replace("(baseline is measured when the card is created)", baseline_tail, 1)
-        if lane:
-            # T0 work at hand-off goes to the light reviewer, everything else to the main one; settled with the
-            # guard in the preflight (see `light_reviewer`), so the body names the profile the guard checked.
-            if examples is None:
-                examples = svc.style_examples(repo, svc._plan_base(plan) or "HEAD") if repo else []
-            c["brief"] = lane_body(c["brief"], c["reviewer"], examples)
-        c["parents"] = sorted(set(c["parents"]) | {batch[u] for u in c["upstream"] if u in batch})
-        args = ["--board", board, "create", f"{c['title']}", "--body-file", "-", "--assignee", c["profile"],
-                "--idempotency-key", f"plangraph:{proposal['plan']}:{c['node']}", "--created-by", "plangraph", "--json"]
-        for p in c["parents"]:
-            args += ["--parent", p]
-        if hold:
-            args += ["--initial-status", "blocked"]
-        if c_ws:
-            args += ["--workspace", kanban_ws(c_ws)]
-        if c["model"]:
-            args += ["--model", c["model"]] + (["--provider", c["provider"]] if c["provider"] else [])
-        if lane:
-            if lane_cfg["max_runtime"]:
-                args += ["--max-runtime", lane_cfg["max_runtime"]]
-            if lane_cfg["max_retries"]:
-                args += ["--max-retries", str(lane_cfg["max_retries"])]
-        elif max_runtime:
-            args += ["--max-runtime", max_runtime]
-        for sk in c["skills"]:
-            args += ["--skill", sk]
-        try:
-            r = _hermes(*args, input=c["brief"])
-        except subprocess.TimeoutExpired:
-            errors.append({"node": c["node"], "error": "hermes kanban create timed out"})
-            continue
-        if r.returncode != 0:
-            errors.append({"node": c["node"], "error": (r.stderr or r.stdout).strip()[-400:]})
-            continue
-        try:
-            data = json.loads(r.stdout)
-            tid = data.get("id") or data.get("task", {}).get("id") or data.get("task_id")
-        except json.JSONDecodeError:
-            import re
-            m = re.search(r"\bt_[0-9a-f]{6,}\b", r.stdout)
-            tid = m.group(0) if m else None
-        if not tid:
-            errors.append({"node": c["node"], "error": f"no task id in output: {r.stdout[:200]}"})
-            continue
-        batch[c["node"]] = tid
-        created.append({"node": c["node"], "card": tid, "parents": c["parents"], "profile": c["profile"],
-                        "model": c["model"], "provider": c["provider"]})
-        # The plan learns of the card the moment it exists (card::, and worktree:: for a card worktree):
-        # a run cut short between cards (shell timeout, crash) must never leave a running card the plan
-        # doesn't know about, and the factory must find a usable workspace for a card that was cut short.
-        wb = [{"op": "set", "node": c["node"], "field": "card", "value": tid}]
-        if c["node"] in wt_of:
-            wb.append({"op": "set", "node": c["node"], "field": "worktree", "value": wt_of[c["node"]]["path"]})
-        try:
-            svc.apply(proposal["plan"], wb, actor="dispatch")  # re-reads; lands even if the plan moved meanwhile
-            written = True
-        except Exception as e:  # noqa: BLE001  the card exists on the board; record the failed write-back, keep dispatching
-            errors.append({"node": c["node"], "error": f"card {tid} created but its write-back to the plan failed: {e}"})
-        head, grev = _repo_state(proposal["plan"])
-        # the model that will run: pin or the card's own profile default (the profile this card was sent to)
-        run_m, run_p = run_model(c["model"], c["provider"], c["profile"])
-        rev_m, rev_p = ("", "")
-        if lane:
-            # Lane flow: the reviewer runs this same card later, so its run's model is settled at dispatch too
-            # (a card pin rides the reassignment — else the reviewer profile's own model; see `run_model`).
-            # `c["reviewer"]` is the one this hand-off goes to: the light profile for T0 work, else the main reviewer.
-            rev_m, rev_p = run_model(c["model"], c["provider"], c["reviewer"])
-        journal.card_dispatched(proposal["plan"], c["node"], tid, pack_hash=hashlib.sha256(c["brief"].encode()).hexdigest()[:16],
-                                graph_rev=grev, head=head, profile=c["profile"], model=run_m, provider=run_p,
-                                baseline=_baseline(c["brief"]), board=board, held=hold, parents=c["parents"],
-                                skills=c["skills"],
-                                **({"role_warning": c["role_warning"]} if c.get("role_warning") else {}),
-                                **({"flow": "lane", "reviewer": c["reviewer"], "reviewer_model": rev_m,
-                                    "reviewer_provider": rev_p} if lane else {}),
-                                **({"workspace": c_ws, "base_branch": wt_of[c["node"]]["base_branch"],
-                                    "base_sha": wt_of[c["node"]]["base_sha"],
-                                    "branch": wt_of[c["node"]]["branch"]} if base is not None else {}))
+            if r.returncode != 0:
+                errors.append({"node": c["node"], "error": (r.stderr or r.stdout).strip()[-400:]})
+                continue
+            try:
+                data = json.loads(r.stdout)
+                tid = data.get("id") or data.get("task", {}).get("id") or data.get("task_id")
+            except json.JSONDecodeError:
+                import re
+                m = re.search(r"\bt_[0-9a-f]{6,}\b", r.stdout)
+                tid = m.group(0) if m else None
+            if not tid:
+                errors.append({"node": c["node"], "error": f"no task id in output: {r.stdout[:200]}"})
+                continue
+            batch[c["node"]] = tid
+            created.append({"node": c["node"], "card": tid, "parents": c["parents"], "profile": c["profile"],
+                            "model": c["model"], "provider": c["provider"]})
+            # The plan learns of the card the moment it exists (card::, and worktree:: for a card worktree):
+            # a run cut short between cards (shell timeout, crash) must never leave a running card the plan
+            # doesn't know about, and the factory must find a usable workspace for a card that was cut short.
+            wb = [{"op": "set", "node": c["node"], "field": "card", "value": tid}]
+            if c["node"] in wt_of:
+                wb.append({"op": "set", "node": c["node"], "field": "worktree", "value": wt_of[c["node"]]["path"]})
+            try:
+                svc.apply(proposal["plan"], wb, actor="dispatch")  # re-reads; lands even if the plan moved meanwhile
+                written = True
+            except Exception as e:  # noqa: BLE001  the card exists on the board; record the failed write-back, keep dispatching
+                errors.append({"node": c["node"], "error": f"card {tid} created but its write-back to the plan failed: {e}"})
+            head, grev = _repo_state(proposal["plan"])
+            # the model that will run: pin or the card's own profile default (the profile this card was sent to)
+            run_m, run_p = run_model(c["model"], c["provider"], c["profile"])
+            rev_m, rev_p = ("", "")
+            if lane:
+                # Lane flow: the reviewer runs this same card later, so its run's model is settled at dispatch too
+                # (a card pin rides the reassignment — else the reviewer profile's own model; see `run_model`).
+                # `c["reviewer"]` is the one this hand-off goes to: the light profile for T0 work, else the main reviewer.
+                rev_m, rev_p = run_model(c["model"], c["provider"], c["reviewer"])
+            journal.card_dispatched(proposal["plan"], c["node"], tid, pack_hash=hashlib.sha256(c["brief"].encode()).hexdigest()[:16],
+                                    graph_rev=grev, head=head, profile=c["profile"], model=run_m, provider=run_p,
+                                    baseline=_baseline(c["brief"]), board=board, held=hold, parents=c["parents"],
+                                    skills=c["skills"],
+                                    **({"role_warning": c["role_warning"]} if c.get("role_warning") else {}),
+                                    **({"flow": "lane", "reviewer": c["reviewer"], "reviewer_model": rev_m,
+                                        "reviewer_provider": rev_p} if lane else {}),
+                                    **({"workspace": c_ws, "base_branch": wt_of[c["node"]]["base_branch"],
+                                        "base_sha": wt_of[c["node"]]["base_sha"],
+                                        "branch": wt_of[c["node"]]["branch"]} if base is not None else {}))
+    except BaseException as e:
+        # Whatever went wrong (a failed take, a raising card create, a brief or journal error), the tasks
+        # taken only for this send and left with no card go back to being free before the error leaves.
+        stuck = hand_back_unused()
+        if stuck:
+            _note_stuck(e, ", ".join(f"'{nid}' ({why})" for nid, why in stuck))
+        raise
+    # A task taken just for this send whose card never got created goes back to being free: the send
+    # failed, so the hold must not stay behind.
+    hand_back_unused()
     # The cards went out: a plan with a local repo: whose map is stale (or missing) gets a
     # background refresh — never blocks or fails this dispatch; the journal carries the outcome.
     if created and repo:
