@@ -203,6 +203,14 @@ def _limit(plan: Plan, node, key: str) -> str:
     return (node.f(key) or str(plan.meta.get(key) or "")).strip()
 
 
+def max_files_limit(plan: Plan, node) -> int:
+    """The most owned `code::` files one task may have: the node's `max_files::`, else the plan
+    frontmatter `max_files:`, else DEFAULT_MAX_FILES. A value that is not a positive whole number
+    falls back to the default."""
+    raw = _limit(plan, node, "max_files")
+    return int(raw) if raw.isdigit() and int(raw) > 0 else DEFAULT_MAX_FILES
+
+
 def send_refusals(plan: Plan, nid: str) -> list[dict]:
     """Why a builder cannot finish this leaf in one sitting, as [{code, msg}] (empty: fine to send).
 
@@ -218,8 +226,7 @@ def send_refusals(plan: Plan, nid: str) -> list[dict]:
     cap = cap if cap in SIZE_ORDER else DEFAULT_MAX_SIZE
     if n.size in SIZE_ORDER and SIZE_ORDER.index(n.size) > SIZE_ORDER.index(cap):
         out.append({"code": "too-big", "msg": f"{TOO_BIG} (size {n.size}; the limit is {cap})"})
-    raw = _limit(plan, n, "max_files")
-    max_files = int(raw) if raw.isdigit() and int(raw) > 0 else DEFAULT_MAX_FILES
+    max_files = max_files_limit(plan, n)
     owned = len(n.fl("code"))
     if owned > max_files:
         out.append({"code": "too-many-files", "msg": f"{TOO_BIG} (owns {owned} files; the limit is {max_files})"})
@@ -1516,10 +1523,12 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
                            "msg": "screen: no-stretch measures a canvas or image, and this task only owns page markup/styles "
                                   f"({', '.join(n.fl('code')[:3])}): there is nothing to stretch. Use no-bars, "
                                   "no-page-errors or element-visible <selector> instead."})
-        if n.kind not in NON_BUILDABLE and len(n.fl("code")) > 3:
-            checks.append({"code": "too-big", "severity": "warn", "node": l,
-                           "msg": f"This task touches {len(n.fl('code'))} files. A builder handles 3 at most in one go: "
-                                  "split it into smaller tasks."})
+        if n.kind not in NON_BUILDABLE:
+            max_files = max_files_limit(plan, n)
+            if len(n.fl("code")) > max_files:
+                checks.append({"code": "too-big", "severity": "warn", "node": l,
+                               "msg": f"This task touches {len(n.fl('code'))} files. A builder handles {max_files} at most in one go: "
+                                      "split it into smaller tasks."})
         # A description naming a repo file this task's code:: does not cover is usually a stale
         # task shape (the file left code:: and the prose did not) — but a description may name a
         # file only to read it, so this is a question, never a stop: warn, and dispatch sends the

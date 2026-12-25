@@ -1,7 +1,9 @@
 """Unit tests for the planner health checks: prose-accept, ui-unseen, too-big,
 late-playable, research-unused. Each check gets a failing and a passing inline plan."""
-from plangraph.analysis import analyse
+from plangraph.analysis import analyse, max_files_limit, send_problems
 from plangraph.model import load_plan
+
+import pytest
 
 
 def load(tmp_path, text):
@@ -84,6 +86,61 @@ def test_three_owned_files_pass(tmp_path):
     an = load(tmp_path, "# P\nGoal.\n\n## Trim\n"
                         "code:: a.py, b.py, c.py\naccept:: run: pytest -q\n")
     assert not found(an, "too-big")
+
+
+def test_too_big_message_with_no_limit_set_is_unchanged(tmp_path):
+    an = load(tmp_path, "# P\nGoal.\n\n## Blob\n"
+                        "code:: a.py, b.py, c.py, d.py\naccept:: run: pytest -q\n")
+    hits = found(an, "too-big")
+    assert [h["msg"] for h in hits] == [
+        "This task touches 4 files. A builder handles 3 at most in one go: split it into smaller tasks."]
+
+
+def test_plan_max_files_raises_the_warning_threshold(tmp_path):
+    text = ("---\nmax_files: 4\n---\n# P\nGoal.\n\n## Fits\n"
+            "code:: a.py, b.py, c.py, d.py\naccept:: run: pytest -q\n\n"
+            "## Blob\ncode:: a.py, b.py, c.py, d.py, e.py\naccept:: run: pytest -q\n")
+    hits = found(load(tmp_path, text), "too-big")
+    assert [h["node"] for h in hits] == ["blob"]
+    assert "A builder handles 4 at most in one go" in hits[0]["msg"]
+
+
+def test_plan_max_files_lowers_the_warning_threshold(tmp_path):
+    an = load(tmp_path, "---\nmax_files: 2\n---\n# P\nGoal.\n\n## Trim\n"
+                        "code:: a.py, b.py, c.py\naccept:: run: pytest -q\n")
+    hits = found(an, "too-big")
+    assert len(hits) == 1
+    assert "A builder handles 2 at most in one go" in hits[0]["msg"]
+
+
+def test_node_max_files_overrides_the_plan_limit_in_check_and_send(tmp_path):
+    text = ("---\nmax_files: 5\n---\n# P\nGoal.\n\n## Small\n"
+            "code:: a.py, b.py, c.py\nmax_files:: 2\naccept:: run: pytest -q\n\n"
+            "## Fine\ncode:: a.py, b.py, c.py\naccept:: run: pytest -q\n")
+    hits = found(load(tmp_path, text), "too-big")
+    assert [h["node"] for h in hits] == ["small"]
+    assert "A builder handles 2 at most in one go" in hits[0]["msg"]
+    plan = load_plan(tmp_path / "vault", "Plan.md")
+    assert max_files_limit(plan, plan.nodes["small"]) == 2
+    assert send_problems(plan, "small") == [
+        "Too big for one builder sitting: split it first (owns 3 files; the limit is 2)"]
+    assert send_problems(plan, "fine") == []
+
+
+@pytest.mark.parametrize("value", ["many", "0"])
+def test_bad_max_files_falls_back_to_three_in_check_and_send(tmp_path, value):
+    text = (f"---\nmax_files: {value}\n---\n# P\nGoal.\n\n## Blob\n"
+            "code:: a.py, b.py, c.py, d.py\naccept:: run: pytest -q\n\n"
+            "## Trim\ncode:: a.py, b.py, c.py\naccept:: run: pytest -q\n")
+    an = load(tmp_path, text)
+    hits = found(an, "too-big")
+    assert [h["node"] for h in hits] == ["blob"]
+    assert "A builder handles 3 at most in one go" in hits[0]["msg"]
+    plan = load_plan(tmp_path / "vault", "Plan.md")
+    assert max_files_limit(plan, plan.nodes["blob"]) == 3
+    assert send_problems(plan, "blob") == [
+        "Too big for one builder sitting: split it first (owns 4 files; the limit is 3)"]
+    assert send_problems(plan, "trim") == []
 
 
 # ---- late-playable ------------------------------------------------------------
