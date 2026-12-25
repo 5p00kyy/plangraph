@@ -467,6 +467,10 @@ class Index:
                 self.verdict[card] = e  # a later re-read of the same review card supersedes the earlier one
             elif k == "decision.made" and (e.get("review_card") or card):
                 self.decision[e.get("review_card") or card] = e
+            elif k == "factory.held" and (e.get("review_card") or card):
+                # a decision whose landing or rework was refused for changed commands did not happen: it is
+                # not consumed, and the next tick decides again once the holder has looked (`taking.seen`)
+                self.decision.pop(e.get("review_card") or card, None)
             elif k == "factory.landed" or (k == "owner.action" and e.get("action") == "accept" and e.get("commit")):
                 self.landed[nid] = e
                 if nid:
@@ -1687,14 +1691,26 @@ LANE_HANDOFFS = ("review_requested", "changes_requested", "completed")
 DEFAULT_MAX_ROUNDS = 2
 
 
-def _rebuild_generated(plan, wt: str) -> bool:
+def _rebuild_generated(plan, wt: str, nid: str = "", rel: str = "") -> bool:
     """Run the plan's `rebuild:` in the card worktree before the landing check, so built output (`generated:`,
     e.g. plangraph's web_dist) matches the card's source and lands with it. Without this a card that changed
     the web source landed a stale bundle and the next card's landing failed `test_web_dist`.
-    True when the rebuild ran clean; a failed rebuild is left for the checks to report."""
+    True when the rebuild ran clean; a failed rebuild is left for the checks to report. Raises
+    `verify.CommandsChanged` before running the rebuild when a held task's commands changed since seen
+    (shared plan): `nid` names the task, else the one whose `worktree::` is `wt`."""
+    from . import verify
+    if rel:
+        try:
+            plan = svc.load_plan(svc.VAULT, rel)      # fresh text: a pull may have changed the command mid-tick
+        except Exception:  # noqa: BLE001 - an unreadable plan falls back to the caller's copy, as before
+            pass
     cmd = str(plan.meta.get("rebuild") or "").strip()
     if not cmd or not wt or not os.path.isdir(wt):
         return False
+    if not nid:
+        nid = verify.node_at_worktree(plan, wt)
+    if nid:
+        verify.refuse_commands_changed(plan, nid, rel or str(getattr(plan, "path", "") or ""))
     try:
         r = subprocess.run(cmd, shell=True, cwd=wt, capture_output=True, text=True, errors="replace", timeout=600)
     except subprocess.TimeoutExpired:
@@ -2500,12 +2516,21 @@ def _lane_done(rel: str, plan, n, k: dict, evs: list[dict], ix: Index, mode: str
     if prev.get("landing") and prev.get("event") == eid and prev.get("fingerprint") == fp["id"]:
         rep = ix.report(card) or {}
     else:                                                  # 1. the checks, on the state that was approved
-        if _rebuild_generated(plan, wt):
+        from . import verify
+        try:
+            rebuilt = _rebuild_generated(plan, wt, nid=n.id, rel=rel)
+        except verify.CommandsChanged as e:
+            # a refused check, not a red one: nothing ran, the work stays, and the task waits for its holder
+            # to look (`taking.seen`); the next tick carries on from here
+            return [{"node": n.id, "did": "held", "card": card, "reason": str(e)}]
+        if rebuilt:
             fp = _tree_fingerprint(wt)                     # built output is part of what lands
         waited = 0.0                                       # seconds this check spent waiting for the repo's lock
         try:
             rep, lock = _landing_check(rel, n.id)
             waited = lock.wait_seconds
+        except verify.CommandsChanged as e:
+            return [{"node": n.id, "did": "held", "card": card, "reason": str(e)}]
         except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as e:
             rep = {"ok": False, "summary": f"could not verify: {e}", "criteria": [], "manual": [],
                    "scope": {"ok": True}, "tamper": {"ok": True}, "regression": {"ok": None}}
@@ -2610,6 +2635,9 @@ def _lane_land(rel: str, n, card: str, d: dict, rep: dict, eid: int, wt: str,
         return _lane_open_pr(rel, plan, n, card, d, rep, eid, wt, fail, message, (full or {}).get("testing") or "")
     # the runner's own dirty generated output in the landing checkout is committed, then the landing tried once more
     commit = _commit_owned_retry(rel, n.id, card, message=message)
+    if isinstance(commit, dict) and commit.get("commands_changed"):
+        # a refused check, not a failed landing: the work is kept and the task stays with its holder until a look
+        return {"node": n.id, "did": "held", "card": card, "reason": commit["commands_changed"]}
     if isinstance(commit, dict) and commit.get("ci"):
         return _ci_refused(rel, n, card, commit, fail)
     if isinstance(commit, dict):
@@ -2639,7 +2667,7 @@ def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt
     commit later gets the subject and body only (`_lane_pr`). The task is not done yet: `_lane_pr`
     follows the pull request on later ticks and lands it once GitHub has merged it. A failure is journaled
     against the committed state, so it is not retried in a loop."""
-    from . import prland
+    from . import prland, verify
     repo, base = svc._repo(plan), svc._plan_base(plan)
     if not repo or not base or not wt:
         return fail("land: pr needs repo: and workspace: worktrees:<base> in the plan")
@@ -2649,6 +2677,8 @@ def _lane_open_pr(rel: str, plan, n, card: str, d: dict, rep: dict, eid: int, wt
         pass
     try:
         commit = svc.commit_owned(rel, n.id, land=False, message=message)
+    except verify.CommandsChanged as e:
+        return {"node": n.id, "did": "held", "card": card, "reason": str(e)}
     except Exception as e:  # noqa: BLE001
         return fail(f"{type(e).__name__}: {e}")
     if isinstance(commit, dict):
@@ -3637,7 +3667,7 @@ def _with_owed(res: dict, owed: list[dict]) -> dict:
 
 def _tick(path: str) -> dict:
     """Move every finished build one step along. Idempotent; journals what it does."""
-    from . import dispatch, policy, risk, shots
+    from . import dispatch, policy, risk, shots, verify
     rel = svc._safe_rel(path)
     owed = svc.retry_owed(rel)      # merged work whose `status:: done` couldn't reach GitHub yet, tried again
     plan = svc.load_plan(svc.VAULT, rel)
@@ -3695,6 +3725,11 @@ def _tick(path: str) -> dict:
             try:
                 rep, lock = _landing_check(rel, n.id)
                 waited = lock.wait_seconds
+            except verify.CommandsChanged as e:
+                # a refused check, not a red one: nothing ran, the work stays and the task waits for its
+                # holder to look (`taking.seen`); the next tick runs the check again
+                actions.append({"node": n.id, "did": "held", "card": card, "reason": str(e)})
+                continue
             except (ValueError, KeyError) as e:
                 rep = {"ok": False, "summary": f"could not verify: {e}", "criteria": [], "manual": [],
                        "scope": {"ok": True}, "tamper": {"ok": True}, "regression": {"ok": None}}
@@ -3706,6 +3741,12 @@ def _tick(path: str) -> dict:
                                   shots=shots.png_paths(card_text(card), plan.meta.get("repo", "")),
                                   wait_seconds=waited)
             actions.append({"node": n.id, "did": "verified", "ok": rep["ok"], "summary": rep.get("summary")})
+        why = verify.commands_refusal(plan, n.id, rel)
+        if why:
+            # a refused check: no red result, decision, rework or landing while the commands wait for their
+            # holder to look; the next tick decides again on the same evidence after `taking.seen`
+            actions.append({"node": n.id, "did": "held", "card": card, "reason": why})
+            continue
         if rep.get("ok") is False and not (ix.review_card.get(card) or {}).get("diagnose"):
             # red: never spend a review on broken work, except one diagnose request for a repeated failure.
             # A verify newer than the stop (a recheck) is decided again: still red goes back to the builder or
@@ -3766,6 +3807,15 @@ def _tick(path: str) -> dict:
             continue
         if dec and dec.get("action") == "escalate":
             continue   # already handed to a stronger step: its own review card answers next
+        try:
+            fresh = svc.load_plan(svc.VAULT, rel)  # a pull may have changed a command since this tick read it
+        except Exception:  # noqa: BLE001 - an unreadable plan is judged on the copy this tick loaded
+            fresh = plan
+        why = verify.commands_refusal(fresh, n.id, rel)
+        if why:
+            # refused before the decision is journaled: the next tick decides again after `taking.seen`
+            actions.append({"node": n.id, "did": "held", "card": card, "reason": why})
+            continue
         v = ix.verdict[rc]
         review = {"verdict": v.get("verdict"), "lines": v.get("lines") or [], "probes": v.get("probes"), "card": rc,
                   "fixes": v.get("fixes") or [], "add_checks": v.get("add_checks") or [],
@@ -3803,9 +3853,18 @@ def _tick(path: str) -> dict:
                               verdict=review["verdict"], actor="factory", **_finding_fields(d))
         actions.append({"node": n.id, "did": "decided", "tier": d["tier"], "action": d["action"], "would": d["would"]})
         if d["action"] in ("land", "digest"):  # 4. auto mode only (decide returns "you" otherwise)
-            actions.append(_land(rel, n.id, card, d, rep, review))
+            done = [_land(rel, n.id, card, d, rep, review)]
         elif d["action"] == "rework":
-            actions += _lead_rework(rel, n.id, review)
+            done = _lead_rework(rel, n.id, review)
+        else:
+            done = []
+        if any(isinstance(a, dict) and a.get("did") == "held" for a in done):
+            # the commands changed after this tick read them: the decision did not happen, so it is not
+            # consumed; the next tick decides again and lands or reworks after `taking.seen`
+            journal.emit("factory.held", rel, "factory", n.id, card=card, review_card=rc,
+                         reason=next(str(a.get("reason") or "") for a in done
+                                     if isinstance(a, dict) and a.get("did") == "held"))
+        actions += done
     if mode == "auto":
         _tell_stopped(rel, plan, actions)
     if mode == "auto" and not actions:
@@ -3907,6 +3966,10 @@ def add_checks(rel: str, nid: str, specs: list[str], card: str = "") -> dict | N
 def _lead_rework(rel: str, nid: str, review: dict) -> list[dict]:
     """The lead said `changes`: its ADD-CHECK lines become accept:: lines, its numbered fixes go to a builder
     (or, when it wrote none, its plain lines)."""
+    from . import verify
+    why = verify.commands_refusal(svc.load_plan(svc.VAULT, rel), nid, rel)
+    if why:                        # refused before the accept:: edit and the brief probe: the fix waits for a look
+        return [{"node": nid, "did": "held", "card": review.get("card") or "", "reason": why}]
     out: list[dict] = []
     added = add_checks(rel, nid, review.get("add_checks") or [], card=review.get("card") or "")
     if added:
@@ -4555,13 +4618,26 @@ def _commit_owned_retry(rel: str, nid: str, card: str, ci_gate: bool = True,
     """`svc.commit_owned`, and when the landing failed only because the checkout it merges into has the runner's
     own generated output dirty, commit that output there (`_commit_own_dirt`) and land once more. Exactly one
     retry: a second failure is returned as it comes. `message` is the builder's own (subject, body), when it
-    wrote one. Same return as `svc.commit_owned` (a sha, None, or a dict with `error` / `ci`)."""
+    wrote one. Same return as `svc.commit_owned` (a sha, None, or a dict with `error` / `ci`); a held task
+    whose commands changed returns `{"commands_changed": <sentence>}` before anything runs."""
+    from . import verify
+    try:
+        plan_now = svc.load_plan(svc.VAULT, rel)
+    except Exception:  # noqa: BLE001 - commit_owned reports an unreadable plan as before
+        plan_now = None
+    if plan_now is not None:
+        try:
+            verify.refuse_commands_changed(plan_now, nid, rel)
+        except verify.CommandsChanged as e:
+            return {"commands_changed": str(e)}
     try:
         _restore_stale_leftovers(rel, nid, card)
     except Exception:  # noqa: BLE001; a guard that cannot read the state must not fail the landing
         pass
     try:
         commit = svc.commit_owned(rel, nid, ci_gate=ci_gate, message=message)
+    except verify.CommandsChanged as e:
+        return {"commands_changed": str(e)}
     except Exception as e:  # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}"}
     if not isinstance(commit, dict) or commit.get("ci") or not _dirt_blocked(str(commit.get("error") or "")):
@@ -4570,6 +4646,8 @@ def _commit_owned_retry(rel: str, nid: str, card: str, ci_gate: bool = True,
         return commit
     try:
         return svc.commit_owned(rel, nid, ci_gate=ci_gate, message=message)
+    except verify.CommandsChanged as e:
+        return {"commands_changed": str(e)}
     except Exception as e:  # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}"}
 
@@ -4578,6 +4656,8 @@ def _land(rel: str, nid: str, card: str, d: dict, rep: dict, review: dict) -> di
     """Merge the node's work, and only then write `status:: done`. When the merge fails the node stays as it was
     (a task marked done while its branch is unmerged looks finished and is not)."""
     commit = _commit_owned_retry(rel, nid, card)
+    if isinstance(commit, dict) and commit.get("commands_changed"):
+        return {"node": nid, "did": "held", "card": card, "reason": commit["commands_changed"]}
     if isinstance(commit, dict):
         msg = commit.get("error") or "the merge failed"
         journal.emit("factory.land_failed", rel, "factory", nid, card=card, error=str(msg)[:300])
@@ -4609,10 +4689,15 @@ def _land(rel: str, nid: str, card: str, d: dict, rep: dict, review: dict) -> di
 def _rework(rel: str, nid: str, lines: list[str], reason_by: str, note: str = "", **journal_extra) -> dict:
     """One new builder card for the node: the normal brief plus what the reviewer (or owner) asked for.
     `note` is shown first (the lead's restated problem); `journal_extra` goes on the factory.rework entry."""
-    from . import dispatch, registry
+    from . import dispatch, registry, verify
     plan = svc.load_plan(svc.VAULT, rel)
     n = plan.nodes[nid]
     old = n.f("card")
+    why = verify.commands_refusal(plan, nid, rel)
+    if why:
+        # a refused rework, not a failed one: the brief probe (`test:`) does not run, no card is created and
+        # no round is used while the commands wait for the holder to look (`taking.seen`)
+        return {"node": nid, "did": "held", "card": old, "reason": why}
     ix = Index(rel)
     prev = ix.builder_of.get(old) or {}
     frozen = card_role(rel, old)   # the role this task was sent on, as it was then: a rework continues it
@@ -4749,6 +4834,7 @@ def recheck_held(path: str, nid: str = "", actor: str = "factory", force: bool =
     rel = svc._safe_rel(path)
     plan = svc.load_plan(svc.VAULT, rel)
     ix = Index(rel)
+    from . import verify
     cards = [c for c in held_for_recheck(rel, plan, ix) if not nid or c["node"] == nid]
     out = []
     for c in cards:
@@ -4758,7 +4844,12 @@ def recheck_held(path: str, nid: str = "", actor: str = "factory", force: bool =
         if not force and last.get("recheck") and (last.get("fingerprint") == fp["id"] if fp["id"]
                                                   else float(last.get("ts") or 0) >= c["dec_ts"]):
             continue                                       # already rechecked on exactly this state (no worktree: since the hold)
-        r = recheck(rel, c["node"], actor=actor)
+        try:
+            r = recheck(rel, c["node"], actor=actor)
+        except verify.CommandsChanged:
+            if force:
+                raise                                      # an explicit recheck gets the refusal; the runner skips
+            continue
         journal.emit("factory.rechecked", rel, actor, c["node"], card=c["card"], ok=r["ok"], was=c["why"],
                      findings=[f["code"] for f in r["findings"]])
         out.append({"node": c["node"], "did": "rechecked", "card": c["card"], "ok": r["ok"], "was": c["why"],
@@ -4889,12 +4980,16 @@ def send_back(path: str, nid: str, reason: str) -> dict:
     if flow_of(plan.meta) == "lane":     # same card, same builder: no lead card, no rework card
         return _lane_send_back(rel, plan, nid, reason)
     reason = (reason or "").strip()
+    from . import verify
+    why = verify.commands_refusal(plan, nid, rel)
+    if why:                        # refused before the lead card or the rework brief: nothing sent, nothing run
+        return {"node": nid, "did": "held", "ok": False, "reason": why}
     journal.owner_action(rel, nid, "changes", actor="web", reason=reason[:500])
     lines = [x.strip() for x in reason.splitlines() if x.strip()] or ["(no reason given)"]
     board = (plan.meta.get("board") or "").strip()
     if mode_of(plan.meta) == "off" or not board or not plan.nodes[nid].f("card"):
         out = _rework(rel, nid, lines, reason_by="owner", owner_note=reason[:500])
-        out["ok"] = not out.get("errors")
+        out["ok"] = not out.get("errors") and out.get("did") != "held"
         return out
     from . import dispatch
     reviewer = (plan.meta.get("reviewer") or _plan_default("roles.reviewer", "reviewer") or "reviewer").strip()
@@ -4915,6 +5010,12 @@ def _owner_lead(rel: str, plan, n, card: str, ix: Index) -> list[dict]:
     rk = ov.kanban_lookup([rc]).get(rc) or {}
     if rk.get("status") not in FINISHED_CARD:
         return []
+    from . import verify
+    why = verify.commands_refusal(plan, n.id, rel)
+    if why:
+        # a refused rework, not a failed lead: the lead card stays pending and a later tick sends its fixes
+        # once the holder has looked (`taking.seen`)
+        return [{"node": n.id, "did": "held", "card": card, "reason": why}]
     note = next((str(e.get("reason") or "") for e in reversed(journal.read_entries(rel, kinds=["owner.action"]))
                  if e.get("node") == n.id and e.get("action") == "changes"), "")
     rtxt = card_text(rc)
