@@ -6,6 +6,9 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The plan check no longer warns that a task has more files than a builder handles when the plan or the task raises `max_files`, and the warning names the limit that applies.
+
 ## [0.4.1] - 2026-12-26
 
 Fixes for plans that run by themselves: a stopped task now reaches you, finished work lands in more cases, and a check or chat that runs out of time stops everything it started. Plans from 0.4 need no edits and open unchanged.
