@@ -13,6 +13,7 @@ import qrcode from 'qrcode-generator'
 import { Diff, type ToastItem } from './Toasts'
 import { Modal } from './Modals'
 import { Section } from './ui'
+import { TogetherPanel } from './Together'
 import { isCodePlan, unlocksWord } from '../vocab'
 import { APPROVED_WAIT, APPROVED_WHY, approvedHold, bottleneck, friendlySummary, legacyManual, manualLines, manualText, plainReasons, needsYou, needWord, nothingNeedsYou, ownerCount, NEED_CLASS_WORD, NEED_CLASS_NOTE, isOwnerAct, progress, sendable, sentenceCase, unlocks, whoGroups, whoLine, ownerNeed, tryUrl, type Need } from '../plan-text'
 export { legacyManual, manualLines, plainReasons, tryUrl }
@@ -97,9 +98,21 @@ export function DigestStrip({ items, onSelect, onUndo, onSeen }: { items: Digest
   )
 }
 
+/** The top of Home for one plan: the shared plan's board (when the plan is shared) and then the factory's last
+ *  look. Both the desktop Home column and the phone's plan screen render this one export, so the board reaches
+ *  both; the panel is its own element so it still shows when the liveness line has nothing to say. */
+export function FactoryChecked({ path, stamp, name }: { path: string; stamp?: number; name?: string }) {
+  return (
+    <>
+      <TogetherPanel path={path} stamp={stamp} />
+      <FactoryCheckedLine path={path} stamp={stamp} name={name} />
+    </>
+  )
+}
+
 /** "Factory checked 2 min ago": the factory's last look at this plan, from GET /api/liveness. Calm when it is recent;
  *  a different wording and colour when it has gone quiet, never run, or its last check failed. Silence is never calm. */
-export function FactoryChecked({ path, stamp, name }: { path: string; stamp?: number; name?: string }) {
+function FactoryCheckedLine({ path, stamp, name }: { path: string; stamp?: number; name?: string }) {
   const [l, setL] = useState<{ at: number; v: Liveness | null } | null>(null)
   const [, tick] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -189,6 +202,8 @@ export function WhoReady({ ix, onSelect, onSend, previewing = false, paused = fa
   )
 }
 
+// `plan` and `onChanged` stay in the props so desktop Home keeps its call unchanged; the shared board is
+// mounted higher up, from FactoryChecked, so it shows on the phone too.
 export function NeedsHome({ ix, items, digest, onSelect, onUndo, props: propsIn }: {
   plan?: PlanView; ix: Index; items: FItem[]; digest: Digest | null
   onSelect: (id: string) => void; onUndo: (i: DigestItem) => void; toast?: Toast; onChanged?: () => void; props?: number
