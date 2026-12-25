@@ -3,8 +3,9 @@
 # the release branch's own commit:
 #   scripts/release.sh X.Y.Z         on a release branch: bump pyproject.toml, date the CHANGELOG,
 #                                    point the install docs at vX.Y.Z, commit. Then PR and merge it.
-#   scripts/release.sh --tag X.Y.Z   on main after the merge: tag the merged commit, which must have
-#                                    already run on this machine (scripts/run_main.sh).
+#   scripts/release.sh --tag X.Y.Z   on main after the merge (a test version: on its version branch X.Y):
+#                                    tag the commit, which must have already run on this machine
+#                                    (scripts/run_main.sh).
 #   scripts/release.sh --publish X.Y.Z  after pushing the tag: wait for its workflow to build the files and
 #                                    create the GitHub Release from this account, notes from CHANGELOG.md.
 # X.Y.ZrcN is a test version of X.Y.Z: same steps, but the notes stay under [Unreleased], the install docs keep
@@ -125,11 +126,16 @@ if [[ "$mode" == tag ]]; then
   py="python3"; [[ -x .venv/bin/python ]] && py=".venv/bin/python"
   "$py" scripts/release_notes.py --check "$new" || die "the release notes for $new are not ready (see above)"
   if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
-    # an urgent fix for the last minor, while main already holds the next one, is tagged on its own branch
-    line="refs/remotes/origin/release/${new%.*}"
-    git merge-base --is-ancestor HEAD origin/main \
-      || { ((!rc)) && git rev-parse -q --verify "$line" >/dev/null && git merge-base --is-ancestor HEAD "$line"; } \
-      || die "HEAD is not on origin/main: tag the merged release commit on main, not the release branch"
+    # a test version is cut from the version's own branch (X.Y); a finished one must be on main, or on
+    # the release branch of an urgent fix for the last minor while main already holds the next one.
+    on_branch() { git rev-parse -q --verify "$1" >/dev/null && git merge-base --is-ancestor HEAD "$1"; }
+    if ((rc)); then
+      on_branch origin/main || on_branch "refs/remotes/origin/${new%.*}" \
+        || die "HEAD is not on origin/main or origin/${new%.*}: tag the commit that was pushed to one of them"
+    else
+      on_branch origin/main || on_branch "refs/remotes/origin/release/${new%.*}" \
+        || die "HEAD is not on origin/main: tag the merged release commit on main, not the release branch"
+    fi
   fi
   # The commit being tagged must have a green CI run, unless --no-ci-check skips the check.
   if [[ "$ci_check" == 0 ]]; then
@@ -211,5 +217,9 @@ git log --format='  %s' "v$last..HEAD^" 2>/dev/null || true
 py="python3"; [[ -x .venv/bin/python ]] && py=".venv/bin/python"
 "$py" scripts/release_notes.py --check "$new" || echo "Edit the $( ((rc)) && echo Unreleased || echo "$new" ) section of CHANGELOG.md until the check above passes, and amend the commit."
 echo "Committed the $new release on $(git rev-parse --abbrev-ref HEAD). Nothing was pushed or tagged. Next:"
-echo "  push this branch, open a pull request and merge it once the checks pass, then on the updated main:"
+if ((rc)); then
+  echo "  push this version branch, then tag that commit there once its checks pass:"
+else
+  echo "  push this branch, open a pull request and merge it once the checks pass, then on the updated main:"
+fi
 echo "  scripts/release.sh --tag $new && git push origin $tag && scripts/release.sh --publish $new"

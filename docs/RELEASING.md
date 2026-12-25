@@ -6,20 +6,22 @@ plangraph uses [Semantic Versioning](https://semver.org). The version lives in o
 
 | Version | What it holds | Cut from |
 |---|---|---|
-| Patch, `0.4.1` | bug fixes only | `main`, while it still holds nothing but fixes |
-| Test version, `0.5.0rc1` | the next minor, for people who agreed to try it | `main`, once that minor's work is merged |
-| Minor, `0.5.0` | the last test version that held up, plus nothing new | `main` |
+| Patch, `0.4.1` | bug fixes only | `main` |
+| Test version, `0.5.0rc1` | the next minor, for people who agreed to try it | `0.5` |
+| Minor, `0.5.0` | the last test version that held up, plus nothing new | `main`, after `0.5` is merged into it |
 
-1. Fixes go to `main` as they are ready. A minor is built on a branch named after it (`0.5`) until the patch before it is out.
-2. Merge that branch into `main` with one pull request, then cut `0.5.0rc1`. From here `main` takes only fixes for 0.5.
-3. What a tester trips over becomes an issue. Fix it on `main` and cut `rc2`, `rc3` as needed.
-4. When the rules under [When to release](#when-to-release) hold for the newest test version, cut `0.5.0`.
+1. Fixes go to `main` as they are ready, and ship as patches the whole time. A minor is built on a branch named after it (`0.5`).
+2. After each fix, merge `main` into `0.5`, so the version branch has every fix that has shipped. Do this before tagging the patch: while the machine follows `0.5`, the patch passes the run check only after `main` has been merged into `0.5`, installed there and soaked.
+3. Cut test versions from `0.5`: bump on the branch, push the branch, and tag that commit there once its checks pass. CI runs on pushes to `0.5` as it does on `main`. `main` stays the released version plus fixes, so a patch can still be cut from it while the minor is being tried.
+4. The maintainer's machine follows the test version: set `PLANGRAPH_REF=origin/0.5` in the environment of the timer that runs `scripts/run_main.sh`. A one-off setting on the command line is undone by the next timer run, which installs `main` again, so put it where the timer reads it.
+5. What a tester trips over becomes an issue. If the released version does it too, fix it on `main` and merge `main` into `0.5`. If only the unreleased one does, fix it on `0.5`, and it reaches `main` when the branch is merged. Cut `rc2`, `rc3` as needed.
+6. When the rules under [When to release](#when-to-release) hold for the newest test version, merge `0.5` into `main` with one pull request. Then remove `PLANGRAPH_REF` from the timer's environment so the machine follows `origin/main` again, let the merged commit install and soak, and only then cut `0.5.0` from `main`.
 
 An urgent fix for the released minor while `main` already holds the next one: branch `release/0.4` from the last 0.4 tag, push it, bring the fix in with a pull request to that branch, and cut the patch there. Pass `--no-run-check` when tagging, because that branch never runs on the maintainer's machine. Put the same fix on `main`.
 
 ## Run main before releasing it
 
-The maintainer's own machine runs the newest `main`, so a release is a commit that has already done real work. `scripts/run_main.sh` installs `origin/main` when it is newer than what runs, restarts the service, checks that the version names the commit and the app answers, and puts the previous build back if not. It waits while a landing check is running. Run it from a timer; `scripts/run_main.sh --status` says what runs. Each run adds a line to `~/.local/share/plangraph/channel/channel.jsonl`. Everyone else stays on releases through `plangraph update`.
+The maintainer's own machine runs the newest `main`, so a release is a commit that has already done real work. While a minor is being tried it follows that version's branch instead, with `PLANGRAPH_REF=origin/0.5` in the timer's environment. `scripts/run_main.sh` installs what `PLANGRAPH_REF` names (`origin/main` unless it is set) when it is newer than what runs, restarts the service, checks that the version names the commit and the app answers, and puts the previous build back if not. It waits while a landing check is running. Run it from a timer; `scripts/run_main.sh --status` says what runs. Each run adds a line to `~/.local/share/plangraph/channel/channel.jsonl`. Everyone else stays on releases through `plangraph update`.
 
 `scripts/release.sh --tag` enforces this: it refuses a commit that `scripts/run_main.sh` never recorded as installed here (a later installed commit that contains it counts), one that has run for less than two hours, and one that was rolled back. Two hours is about how long faults have taken to show up under real work; `PLANGRAPH_RELEASE_SOAK_HOURS` changes it. A contributor without a machine running `main` passes `--no-run-check`, and the script says so in its output.
 
@@ -54,7 +56,7 @@ The maintainer's own machine runs the newest `main`, so a release is a commit th
 
 ### A test version
 
-The same steps with `0.5.0rc1` as the version. The notes stay under `## [Unreleased]` and are published from there, so they must be ready; they get their date and number when `0.5.0` is cut. The README keeps naming the last release, and GitHub marks the test version as a pre-release. `plangraph update` never offers one. Testers install it by name:
+The same steps on the version branch `0.5` (see [The flow](#the-flow)), with `0.5.0rc1` as the version: bump on the branch, push the branch, tag the pushed commit there, publish. No pull request; the branch reaches `main` only when `0.5.0` is about to be released. The notes stay under `## [Unreleased]` and are published from there, so they must be ready; they get their date and number when `0.5.0` is cut. The README keeps naming the last release, and GitHub marks the test version as a pre-release. `plangraph update` never offers one. Testers install it by name:
 
     pipx install --force git+https://github.com/5p00kyy/plangraph@v0.5.0rc1
 
@@ -72,7 +74,7 @@ Releases are on GitHub only. The name `plangraph` on PyPI belongs to an unrelate
 
 ## When to release
 
-A release is a decision, not something that follows every merge. Fixes and finished work collect on `main`; the README installs the latest tag, so `main` can sit ahead of it for weeks.
+A release is a decision, not something that follows every merge. `main` holds the released version plus fixes; the next minor's finished work collects on its version branch (`0.5`). The README installs the latest tag, so fixes can sit on `main` for weeks before they ship as a patch.
 
 - **Minor (0.x.0):** one per theme. It ships when its milestone is done or explicitly cut, at least two weeks after the last minor, and only after a real project other than plangraph has been built on it.
 - **Patch (0.x.y):** bug fixes only, never a new option or a change in how something works. Ordinary fixes are batched, at most one patch a week, and they have run on the maintainer's machine through real work first. These ship the same day instead: a regression in the current minor, lost or corrupted plan files, a Hermes update that breaks plangraph, or a documented install or `plangraph update` that fails. A small improvement waits for the next minor.
