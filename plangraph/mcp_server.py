@@ -246,13 +246,62 @@ def _safe(fn):
     return functools.wraps(fn)(wrap)
 
 
+SHARED_GROUP_SHOW = 5   # items shown per group on a shared plan before pointing at the tree
+
+
+def _shared_groups(v: dict) -> list[str] | None:
+    """On a shared plan, the three short groups `plan_next` leads with: tasks this person has taken,
+    ready tasks nobody has taken that `take` would accept, and tasks the other person has, plus any
+    ready decision. None when the plan is not shared."""
+    from . import shared
+    try:
+        if shared.entry(v["path"]) is None:
+            return None
+    except Exception:  # noqa: BLE001 - a damaged list of shared plans must not break plan_next
+        return None
+    leaves = [n for n in v["nodes"] if not n["children"] and n["id"] != v["root"]
+              and n["eff"] not in ("done", "dropped")]
+    mine = [n for n in leaves if n["mine"]]
+    # only what `take` would accept on readiness grounds: ready, not a decision, and nobody's
+    free = [n for n in leaves if not n["taken"] and n["ready"] and n["kind"] != "decision"]
+    # a ready decision is answered rather than taken, so it stays visible without counting as free work
+    decisions = [n for n in leaves if not n["taken"] and n["ready"] and n["kind"] == "decision"]
+    others: dict[str, list] = {}
+    for n in leaves:
+        if n["taken"] and not n["mine"]:
+            others.setdefault(n["taken"], []).append(n)
+
+    def group(head: str, rows: list) -> list[str]:
+        out = [f"{head} ({len(rows)}):"]
+        if not rows:
+            return out + ["- nothing"]
+        out += [f"- {n['title']} [{n['id']}]" + (f" {n['size']}" if n["size"] else "")
+                for n in rows[:SHARED_GROUP_SHOW]]
+        if len(rows) > SHARED_GROUP_SHOW:
+            out.append(f"- ... {len(rows) - SHARED_GROUP_SHOW} more; plan_show for the tree")
+        return out
+
+    lines = group("Yours", mine) + group("Free", free)
+    for name, rows in others.items():
+        lines += group(f"{name} has", rows)
+    if decisions:
+        lines += group("Decisions", decisions)
+    return lines
+
+
 def _next_lines(v: dict) -> list[str]:
-    """Ready-now counts plus the top items with ids, then the waves and code clashes (all fetchable)."""
+    """Ready-now counts plus the top items with ids, then the waves and code clashes (all fetchable).
+    On a shared plan the three groups (yours, free, what the other person has) lead instead of the
+    ready list, which would repeat the first two."""
     by = {n["id"]: n for n in v["nodes"]}
-    ready = [n for n in v["nodes"] if n["ready"]]
-    lines = [f"Ready now ({len(ready)}):"]
-    lines += [f"- {n['title']} [{n['id']}] {n['size'] or ''}" + (" (critical)" if n["critical"] else "")
-              for n in ready] or ["- nothing"]
+    groups = _shared_groups(v)
+    if groups is not None:
+        lines = groups
+    else:
+        ready = [n for n in v["nodes"] if n["ready"]]
+        lines = [f"Ready now ({len(ready)}):"]
+        lines += [f"- {n['title']} [{n['id']}] {n['size'] or ''}" + (" (critical)" if n["critical"] else "")
+                  for n in ready] or ["- nothing"]
     lines += ["", f"Waves ({len(v['waves'])}):"]
     lines += _waves_lines(v)
     hard = [c for c in v["conflicts"] if c["kind"] == "hard"]
@@ -288,7 +337,7 @@ def plan_next(path: str, cap: int | None = None) -> str:
 @mcp.tool(name="plan_next")
 @_safe
 def plan_next_tool(path: str) -> str:
-    """What can start now plus clash-free dispatch waves."""
+    """What can start now plus clash-free waves."""
     return plan_next(path, cap=NEXT_CAP)
 
 
@@ -618,7 +667,7 @@ def plan_add_tool(path: str, parent: str, title: str, fields: dict = {}, dry_run
 @mcp.tool()
 @_safe
 def plan_brief(path: str, id: str) -> str:
-    """Brief for a node and its leaves: goal, acceptance, files, decisions, stop rules."""
+    """Brief for a node: goal, acceptance, files, decisions, stop rules."""
     return svc.brief(path, id)
 
 
@@ -717,7 +766,7 @@ def plan_retro(path: str) -> str:
 @mcp.tool(name="plan_retro")
 @_safe
 def plan_retro_tool(path: str) -> str:
-    """Retro from journal: elapsed by size, splits, checks, clashes."""
+    """Retro: elapsed by size, splits, checks, clashes."""
     from .retro import report
     return _fit(report(path).split("\n"), RETRO_CAP,
                 f"... {{hidden}} more lines: plangraph retro {path} for the full report")
@@ -767,12 +816,122 @@ def plan_dispatch(path: str, board: str, assignee: str, wave: int = 1, nodes: li
     return "\n".join(out)
 
 
-_ACTIONS = ("list", "node", "create", "export", "refresh_code_graph", "verify", "suggest_split", "dispatch")
+def resolve_task(plan, token: str) -> str:
+    """The one node `token` names: an id (the one it has now, or the id a rename pinned from the old
+    title), a slug of a title, or the title. The whole token is matched as an id, a slug or a title,
+    `#` and all, so a title such as 'Fix crash #12' is found as written and 'Port the C# client' does
+    not fall back to 'Client'. Only reference forms (`#id`, `[[#id]]`, `[[file#id]]`) cut at `#` and
+    look up the part after it. Every node whose title is the token, and every id form that lands on
+    one, counts too. A bare `[id]` names that id and nothing else, so an id that is also another
+    task's title stays reachable. Raises ValueError naming every candidate, with its `[id]` token,
+    when two nodes match, so neither is taken, and ValueError when nothing matches."""
+    from . import model
+    raw = str(token or "").strip()
+
+    def lookup(t: str, *, literal: str = "") -> list[str]:
+        hits: list[str] = []
+
+        def add(nid: str | None) -> None:
+            if nid and nid in plan.nodes and nid not in hits:
+                hits.append(nid)
+
+        if t:
+            # resolve_need treats embedded hashes as anchors, even in plain titles.
+            add(t if "#" in t else model.resolve_need(plan, t))
+            add(model.slugify(t))
+        titles = {s.lower() for s in (t, literal) if s}
+        for nid, n in plan.nodes.items():
+            if n.title.strip().lower() in titles:
+                add(nid)
+        return hits
+
+    m = model.WIKILINK_RE.match(raw)
+    if m:
+        inner = m.group(1).strip()
+        if inner.startswith("#"):                # [[#id]]: an anchor in this note
+            hits = lookup(inner.rsplit("#", 1)[-1].strip())
+        else:
+            hits = lookup(inner)
+            if not hits and "#" in inner:        # [[file#id]]: the link points at an anchor
+                hits = lookup(inner.rsplit("#", 1)[-1].strip())
+    elif raw.startswith("[") and raw.endswith("]"):
+        nid = raw[1:-1].strip()
+        if nid in plan.nodes:
+            return nid
+        raise ValueError(f"no task '{token}' in this plan; give the id in [brackets] or the task's title.")
+    elif raw.startswith("#"):
+        # A leading hash can be part of an issue title as well as a reference.
+        hits = lookup(raw[1:].strip(), literal=raw)
+    else:
+        hits = lookup(raw)
+    if not hits:
+        raise ValueError(f"no task '{token}' in this plan; give the id in [brackets] or the task's title.")
+    if len(hits) > 1:
+        names = ", ".join(f"'{plan.nodes[h].title}' [{h}]" for h in hits)
+        ids = " or ".join(f"[{h}]" for h in hits)
+        raise ValueError(f"'{token}' matches more than one task: {names}. Use the id in brackets: {ids}.")
+    return hits[0]
+
+
+def _resolved(path: str, task: str) -> tuple[str, str]:
+    """The vault-relative plan `path` and the one node id `task` names on it (see resolve_task)."""
+    from .model import load_plan
+    rel = svc._require_plan(path)
+    return rel, resolve_task(load_plan(svc.VAULT, rel), task)
+
+
+def plan_take(path: str, id: str) -> str:
+    """Take a task on a shared plan as this machine's person: writes `taken::` and `taken_at::` and
+    clears `suggested::`, then shows the commands the task runs. `id` is a task id or title; a token
+    that matches two tasks is refused and neither is taken. (reached through the plan tool, action 'take')"""
+    from . import taking
+    rel, nid = _resolved(path, id)
+    try:
+        r = taking.take(rel, nid)
+    except KeyError:
+        raise taking.NotFree(f"'{id}' is no longer in the plan.") from None
+    when = taking._when(r.get("taken_at", ""))
+    lines = [f"Took {r['title']} [{r['node']}] as {r['taken']}" + (f", {when}" if when else "") + "."]
+    if r["commands"]:
+        lines.append("It runs:")
+        lines += [f"- {c}" for c in r["commands"]]
+    else:
+        lines.append("It runs no commands.")
+    return "\n".join(lines)
+
+
+def plan_hand_back(path: str, id: str) -> str:
+    """Hand a task this machine's person holds back: clears `taken::` and `taken_at::`. Refused while
+    someone else holds it, while it is finished, or while a builder here is on it.
+    (reached through the plan tool, action 'hand_back')"""
+    from . import taking
+    rel, nid = _resolved(path, id)
+    try:
+        r = taking.hand_back(rel, nid)
+    except KeyError:
+        raise taking.NotFree(f"'{id}' is no longer in the plan.") from None
+    return f"Handed back {r['title']} [{r['node']}]."
+
+
+def plan_suggest(path: str, id: str, person: str) -> str:
+    """Suggest `person` for a free task: writes `suggested:: <person>`, which holds nothing and is
+    cleared when anyone takes the task. (reached through the plan tool, action 'suggest')"""
+    from . import taking
+    rel, nid = _resolved(path, id)
+    try:
+        r = taking.suggest(rel, nid, person)
+    except KeyError:
+        raise taking.NotFree(f"'{id}' is no longer in the plan.") from None
+    return f"Suggested {r['suggested']} for {r['title']} [{r['node']}]."
+
+
+_ACTIONS = ("list", "node", "create", "export", "refresh_code_graph", "verify", "suggest_split", "dispatch",
+            "take", "hand_back", "suggest")
 
 
 @mcp.tool()
 def plan(action: str, args: dict = {}) -> str:
-    """Via args: list, node, create, export, refresh_code_graph, verify, suggest_split, dispatch. Keys: path, id, board, assignee, dry_run."""
+    """Actions: list, node, create, export, refresh_code_graph, verify, suggest_split, dispatch, take, hand_back, suggest. Keys: path, id, person, board, assignee, dry_run."""
     try:
         a = dict(args or {})
     except (TypeError, ValueError):
@@ -799,6 +958,12 @@ def plan(action: str, args: dict = {}) -> str:
                                  model=a.get("model", ""), provider=a.get("provider", ""),
                                  max_runtime=a.get("max_runtime", ""), skills=a.get("skills"),
                                  force=a.get("force", False))
+        if action == "take":
+            return plan_take(a["path"], a["id"])
+        if action == "hand_back":
+            return plan_hand_back(a["path"], a["id"])
+        if action == "suggest":
+            return plan_suggest(a["path"], a["id"], a["person"])
     except KeyError as e:
         return f"ERROR: plan({action}) needs args: {e.args[0] if e.args else '?'}"
     except (ValueError, Conflict, OpError, FileNotFoundError, FileExistsError) as e:
