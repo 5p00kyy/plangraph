@@ -1237,18 +1237,36 @@ def parse_counts(text: str) -> tuple[int | None, int | None]:
     return (int(passed.group(1)) if passed else 0), failed
 
 
-def failing_files(text: str, root: str | None = None) -> list[str]:
-    """Test files that failed, from node --test (`test at tests/x.test.js:1:1`, `✖ tests/x.test.js`)
-    or pytest (`FAILED tests/test_x.py::name`, `ERROR tests/test_x.py`). Sorted, unique."""
+def _failing_lines(text: str, root: str | None = None) -> list[str]:
+    """Each failure line in the output resolved to its test file, repeats kept (one per failing test), from
+    node --test (`test at tests/x.test.js:1:1`, `✖ tests/x.test.js`), pytest (`FAILED tests/test_x.py::name`,
+    `ERROR tests/test_x.py`), vitest / jest (` FAIL  src/x.test.ts > suite > name`) and unittest."""
     text = text or ""
-    found = set(re.findall(r"(?m)^\s*test at ([^\s:]+):\d+", text))
-    found |= set(re.findall(r"(?m)^\s*✖ ([^\s(]+\.(?:m?js|ts|cjs))\b", text))
-    found |= set(re.findall(r"(?m)^(?:FAILED|ERROR) ([^\s:]+\.py)", text))
-    # vitest / jest: ` FAIL  src/x.test.ts > suite > name`
-    found |= set(re.findall(r"(?m)^\s*FAIL\s+([^\s>]+\.(?:m?[jt]sx?|cjs))\b", text))
-    found |= {_unittest_file(m) for m in re.findall(r"(?m)^(?:FAIL|ERROR): \S+ \(([\w.]+)\)", text)} - {""}
-    found = {_resolve_test_file(f, root) for f in found}
-    return sorted(f.lstrip("./") for f in found if "/" in f or f.endswith((".py", ".js", ".mjs", ".ts")))
+    found = re.findall(r"(?m)^(?:FAILED|ERROR) ([^\s:]+\.py)", text)
+    found += re.findall(r"(?m)^\s*FAIL\s+([^\s>]+\.(?:m?[jt]sx?|cjs))\b", text)
+    found += [u for u in (_unittest_file(m) for m in re.findall(r"(?m)^(?:FAIL|ERROR): \S+ \(([\w.]+)\)", text)) if u]
+    # node --test prints `test at file:line` once per failing test and `✖ file (ms)` for a file-level failure:
+    # count a summary line only when the file has no `test at` line of its own
+    at = [_resolve_test_file(f, root).lstrip("./") for f in re.findall(r"(?m)^\s*test at ([^\s:]+):\d+", text)]
+    found += re.findall(r"(?m)^\s*test at ([^\s:]+):\d+", text)
+    found += [f for f in re.findall(r"(?m)^\s*✖ ([^\s(]+\.(?:m?js|ts|cjs))\b", text)
+              if _resolve_test_file(f, root).lstrip("./") not in at]
+    resolved = [_resolve_test_file(f, root).lstrip("./") for f in found]
+    return [f for f in resolved if "/" in f or f.endswith((".py", ".js", ".mjs", ".ts"))]
+
+
+def failing_files(text: str, root: str | None = None) -> list[str]:
+    """Test files that failed. Sorted, unique."""
+    return sorted(set(_failing_lines(text, root)))
+
+
+def failing_counts(text: str, root: str | None = None) -> dict[str, int]:
+    """Test files that failed and how many failure lines named each, so a file whose failures cleared on a
+    rerun can be taken off the failure count. A file named only by a summary line counts once."""
+    counts: dict[str, int] = {}
+    for f in _failing_lines(text, root):
+        counts[f] = counts.get(f, 0) + 1
+    return counts
 
 
 def _unittest_file(ident: str) -> str:
@@ -1280,8 +1298,9 @@ def _resolve_test_file(path: str, root: str | None) -> str:
 def _measure(cmd: str, cwd: str, timeout: float) -> dict:
     code, dur, out = _sh(cmd, cwd, timeout)
     passed, failed = parse_counts(out)
+    per = failing_counts(out, cwd)
     m = {"exit": code if code is not None else 124, "passed": passed, "failed": failed,
-         "failing": failing_files(out, cwd), "dur_s": round(dur, 2), "out_tail": out[-OUT_TAIL:]}
+         "failing": sorted(per), "failing_counts": per, "dur_s": round(dur, 2), "out_tail": out[-OUT_TAIL:]}
     return {**m, "timed_out": round(timeout)} if code is None else m
 
 
@@ -1339,14 +1358,54 @@ def _dispatched_baseline(rel: str, nid: str) -> dict | None:
         return None
 
 
+def _new_failing(now: dict | None, base: dict | None) -> list[str]:
+    """Test files that fail in `now` and did not fail in the baseline, sorted. Empty when the baseline does not
+    name its failing files (a baseline sent with the card carries counts only) or is not a measurement worth
+    reading names from (a run that timed out or could not start counts and names nothing). Files are compared,
+    not tests: a different test failing in a file that already failed is not named here."""
+    names = (base or {}).get("failing")
+    if names is None or not _measured_baseline(base):
+        return []
+    before = set(names)
+    return sorted(f for f in ((now or {}).get("failing") or []) if f not in before)
+
+
+def _no_higher_failures(base: dict | None, now: dict | None) -> bool:
+    """Both runs carry a failure count and the run added none: the count rule alone would pass it."""
+    b, n = (base or {}).get("failed"), (now or {}).get("failed")
+    return b is not None and n is not None and n <= b
+
+
+def _measured_baseline(m: dict | None) -> bool:
+    """A baseline worth reading failure names from, and so worth replacing a baseline sent with the card:
+    green, or red with a failure count and the files that failed. A run that timed out or could not start
+    has neither, so it says nothing about the base and the sent baseline keeps deciding."""
+    if not m or m.get("exit") is None:
+        return False
+    return m["exit"] == 0 or (m.get("failed") is not None and bool(m.get("failing")))
+
+
 def _regression(cmd: str | None, base: dict | None, now: dict | None) -> dict:
+    """Compare the run with its baseline. Red now is a regression when there is no baseline, when the baseline
+    does not name its failing files and the failure count got worse, or when a test file fails now that did not
+    fail in the baseline, even if the count is no higher; `new_failing` names those files. Files are compared,
+    not tests: a different test failing in a file that already failed is still not seen."""
     if not cmd:
         return {"ok": None, "cmd": None, "baseline": None, "now": None}
-    pick = lambda d: None if d is None else {k: d.get(k) for k in ("exit", "passed", "failed")}  # noqa: E731
-    # keep which test files failed in the journal, so a held card says where the red is without a rerun
-    pick_now = lambda d: None if d is None else {**pick(d), "failing": d.get("failing") or [],  # noqa: E731
-                                                 **({"timed_out": d["timed_out"]} if d.get("timed_out") else {})}
-    base_o, now_o = pick(base), pick_now(now)
+    def picked(d: dict | None, now_side: bool) -> dict | None:
+        if d is None:
+            return None
+        out: dict = {k: d.get(k) for k in ("exit", "passed", "failed")}
+        if now_side:
+            # keep which test files failed in the journal, so a held card says where the red is without a rerun
+            out["failing"] = d.get("failing") or []
+            if d.get("timed_out"):
+                out["timed_out"] = d["timed_out"]
+        elif d.get("failing") is not None:
+            out["failing"] = d["failing"]   # a baseline sent with the card has counts only: no names here
+        return out
+    base_o, now_o = picked(base, False), picked(now, True)
+    new_files = _new_failing(now, base)
     ok: bool | None
     if now_o is None:
         ok = None
@@ -1354,11 +1413,16 @@ def _regression(cmd: str | None, base: dict | None, now: dict | None) -> dict:
         ok = True
     elif base_o is None:
         ok = False   # red now and nothing to compare with
+    elif new_files:
+        ok = False   # a file that did not fail before fails now, whatever the count
     elif now_o["failed"] is not None and base_o["failed"] is not None:
         ok = now_o["failed"] <= base_o["failed"]
     else:
         ok = False   # red now, counts unavailable: cannot show it did not get worse
-    return {"ok": ok, "cmd": cmd, "baseline": base_o, "now": now_o, **_unstarted_note(now_o, now)}
+    out = {"ok": ok, "cmd": cmd, "baseline": base_o, "now": now_o, **_unstarted_note(now_o, now)}
+    if new_files:
+        out["new_failing"] = new_files
+    return out
 
 
 def _unstarted_note(now_o: dict | None, now: dict | None) -> dict:
@@ -1372,11 +1436,15 @@ def _unstarted_note(now_o: dict | None, now: dict | None) -> dict:
 
 def _no_new_failures(now: dict | None, base: dict | None, regression: dict, owned: list) -> bool:
     """True when the run's failures are not this task's doing: none at all, all in other open tasks' tests,
-    or pre-existing - no more failures than the baseline and none in a test file the task owns."""
+    or pre-existing - no more failures than the baseline, no test file the baseline did not name and none in a
+    test file the task owns. Files are compared, not tests: a different test failing in a file the baseline
+    already failed is not seen as new here."""
     if not now or not now.get("failed"):
         return True
     if regression.get("others_failing"):
         return True
+    if regression.get("new_failing") or _new_failing(now, base):
+        return False
     bf = (base or {}).get("failed")
     if bf is None or now["failed"] > bf:
         return False
@@ -1441,6 +1509,9 @@ def _summary(criteria: list[dict], scope: dict, tamper: dict, regression: dict, 
                 txt += f" (was {_fmt_counts(r['baseline'])})"
             if r["ok"] is False:
                 txt += " REGRESSION"
+            if r.get("new_failing"):
+                more = len(r["new_failing"]) - 3
+                txt += ": new failing " + ", ".join(r["new_failing"][:3]) + (f" (+{more} more)" if more > 0 else "")
             parts.append(txt)
     if r.get("scoped") is not None:
         pk = [p["now"] for p in r.get("packages") or []]
@@ -1699,13 +1770,21 @@ def file_command(cmd: str, files: list[str], ws: str) -> str | None:
     return " ".join(shlex.quote(t) for t in head + kept + files)
 
 
-def _rerun_flaky(ws: str, cmd: str, now: dict, base: dict | None, timeout: float) -> dict:
-    """A red run with no failure in the task's own tests: rerun the failing files up to `flaky.RERUNS` times on
-    the same commit (the whole suite once when the command cannot be narrowed to files). -> {now, regression,
-    files, rerun}; `now` is None when the rerun stayed red. Every failing file is recorded in the flaky
-    registry: `passed_on_rerun` when it cleared, a plain red when it did not."""
+def _rerun_flaky(ws: str, cmd: str, now: dict, base: dict | None, timeout: float,
+                 files: list[str] | None = None) -> dict:
+    """Rerun `files` (default: every failing file) up to `flaky.RERUNS` times on the same commit (the whole
+    suite once when the command cannot be narrowed to files). -> {now, regression, files, rerun}; `now` is
+    None when the rerun stayed red. A file that passes is dropped from the failing files and its failing tests
+    come off the count, so files the rerun did not include still compare with the baseline; when `files` was
+    every failing file the suite reads green. When per-file failure counts do not add up to the failure count
+    (jest prints one ` FAIL ` line per file however many tests in it fail) the files left out of the rerun
+    are measured again for the count they leave. On a whole-suite rerun that cannot be narrowed, a file
+    counts as cleared when the rerun, which has a failure count and names, no longer lists it; the rerun is
+    then judged with `_regression`, so persisting old failures stay under the count rule. Every rerun file is
+    recorded in the flaky registry: `passed_on_rerun` when it cleared, a plain red when it did not."""
     from . import flaky
-    failing = list(now.get("failing") or [])
+    all_failing = list(now.get("failing") or [])
+    failing = list(all_failing if files is None else files)
     commit = _commit(ws, "HEAD") or ""
     fcmd = file_command(cmd, failing, ws) if failing else None
     again: dict = {}
@@ -1716,19 +1795,53 @@ def _rerun_flaky(ws: str, cmd: str, now: dict, base: dict | None, timeout: float
             break
     rerun = {**{k: again.get(k) for k in ("exit", "passed", "failed", "failing")}, "runs": runs,
              **({"files": failing, "cmd": fcmd} if fcmd else {})}
-    cleared = again.get("exit") == 0
-    for f in failing:
-        flaky.record(ws, f, passed_on_rerun=cleared, commit=commit)
-    if not cleared:
+    if again.get("exit") == 0:
+        cleared_files = list(failing)
+        for f in failing:
+            flaky.record(ws, f, passed_on_rerun=True, commit=commit)
+    elif not fcmd and again.get("failed") is not None and again.get("failing"):
+        # the whole suite ran again and reports a failure count and names: an old failure keeps it red, so
+        # judge the rerun against the baseline and count a file as cleared when the rerun no longer lists it
+        still = set(again["failing"])
+        cleared_files = [f for f in failing if f not in still]
+        for f in failing:
+            flaky.record(ws, f, passed_on_rerun=f in set(cleared_files), commit=commit)
+        if len(cleared_files) == len(failing):
+            return {"now": again, "regression": _regression(cmd, base, again), "files": cleared_files,
+                    "rerun": rerun}
+        return {"now": None, "regression": None, "files": [], "rerun": rerun}
+    else:
+        for f in failing:
+            flaky.record(ws, f, passed_on_rerun=False, commit=commit)
         return {"now": None, "regression": None, "files": [], "rerun": rerun}
     if fcmd:
-        # only the failing files were rerun and they are green: the first run was red only in them, so the suite
-        # reads green with its own counts (the failed tests now count as passed)
+        # only the listed files were rerun and they are green: their first-run failures are gone, so the suite
+        # reads green when they were every failing file, and the rest compares with the baseline by count
+        left = [f for f in all_failing if f not in set(failing)]
+        total = now.get("failed") or 0
         passed = now.get("passed")
-        merged = {**now, "exit": 0, "failed": 0, "failing": [],
-                  "passed": None if passed is None else passed + (now.get("failed") or 0)}
+        per = now.get("failing_counts") or {}
+        known = sum(per.get(f, 0) for f in all_failing)
+        if not left:
+            failed, lfailing, lexit, dropped = 0, [], 0, total
+        elif known == total:
+            dropped = min(total, sum(per.get(f, 1) for f in failing))
+            failed, lfailing, lexit = total - dropped, left, now.get("exit")
+        else:
+            # the failure lines do not add up to the failure count (jest prints one line per file however
+            # many tests in it fail): measure the files the rerun left out to learn the count they leave
+            lcmd = file_command(cmd, left, ws)
+            lm = _measure(lcmd, ws, timeout) if lcmd else None
+            if lm and lm.get("failed") is not None:
+                failed, lfailing, lexit = lm["failed"], lm.get("failing") or left, lm.get("exit")
+                dropped = max(0, total - failed)
+            else:
+                dropped = min(total, sum(per.get(f, 1) for f in failing))
+                failed, lfailing, lexit = total - dropped, left, now.get("exit")
+        merged = {**now, "exit": lexit, "failed": failed, "failing": lfailing,
+                  "passed": None if passed is None else passed + dropped}
         return {"now": merged, "regression": _regression(cmd, base, merged), "files": failing, "rerun": rerun}
-    return {"now": again, "regression": _regression(cmd, base, again), "files": failing, "rerun": rerun}
+    return {"now": again, "regression": _regression(cmd, base, again), "files": cleared_files, "rerun": rerun}
 
 
 def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: float = DEFAULT_TIMEOUT,
@@ -1972,25 +2085,39 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
             base = _dispatched_baseline(rel, nid)
             if base is not None and base.get("passed") is None and now.get("passed") is not None:
                 base = None  # recorded before its counts could be read: measure HEAD so counts compare like for like
-            if base is None and is_git and run_cmd == cmd:
-                # a measured baseline only compares like for like; a scoped subset's counts do not
-                base = _baseline_on_head(ws, prefix, run_cmd, test_timeout, base_at, share=("node_modules",))
+            if is_git and run_cmd == cmd:
+                # a measured baseline only compares like for like; a scoped subset's counts do not. A baseline
+                # sent with the card has counts but no failing files: when the suite is red and the count is no
+                # higher, measure the base commit so a new failing file is still seen; when that cannot be
+                # measured, the count rule stands on the sent baseline.
+                unnamed = base is not None and base.get("failing") is None
+                if base is None or (unnamed and now.get("exit") != 0 and _no_higher_failures(base, now)):
+                    measured = _baseline_on_head(ws, prefix, run_cmd, test_timeout, base_at, share=("node_modules",))
+                    if base is None or _measured_baseline(measured):
+                        base = measured
             regression = _regression(run_cmd, base, now)
-            if regression["ok"] is False and not any(_owns(owned, f) for f in (now.get("failing") or [])):
-                # A red suite whose failures are not in this task's own tests may be a flaky test (a timeout
-                # under load) rather than this work: rerun the failing files (up to `flaky.RERUNS` times, same
-                # commit) and keep the result when they pass. A file that stays red on every rerun is a real
-                # failure. Flaky files are recorded in the registry (flaky.py).
-                cleared = _rerun_flaky(ws, run_cmd, now, base, test_timeout)
+            # A red suite whose failures are not in this task's own tests may be a flaky test (a timeout
+            # under load) rather than this work: rerun the files that fail now and that the baseline did not
+            # name (or every failing file when the baseline carries no names) up to `flaky.RERUNS` times on
+            # the same commit, and drop the ones that pass. Old failures the baseline already named stay under
+            # the count rule. A file that stays red on every rerun is a real failure. Flaky files are recorded
+            # in the registry (flaky.py).
+            named = regression.get("new_failing") or []
+            todo = [f for f in named if not _owns(owned, f)] if named else (
+                [] if any(_owns(owned, f) for f in (now.get("failing") or [])) else list(now.get("failing") or []))
+            if regression["ok"] is False and todo:
+                cleared = _rerun_flaky(ws, run_cmd, now, base, test_timeout, files=todo)
                 regression["rerun"] = cleared["rerun"]
                 if cleared["now"] is not None:
-                    first = {k: now.get(k) for k in ("exit", "passed", "failed", "failing")}
+                    first = {**{k: now.get(k) for k in ("exit", "passed", "failed")},
+                             "failing": list(cleared["files"])}
                     now, regression = cleared["now"], cleared["regression"]
                     regression["rerun"] = cleared["rerun"]
-                    regression["flaky"] = first
-                    regression["flaky_files"] = cleared["files"]
-                    regression["note"] = ("first run red (" + _fmt_counts(first) + "), passed on a rerun: "
-                                          "a flaky test outside this task, not a regression")
+                    if regression["ok"] is not False:
+                        regression["flaky"] = first
+                        regression["flaky_files"] = cleared["files"]
+                        regression["note"] = ("first run red (" + _fmt_counts(first) + "), passed on a rerun: "
+                                              "a flaky test outside this task, not a regression")
             if scoped_sel:
                 regression["scoped"] = scoped_sel
     else:
@@ -2193,6 +2320,8 @@ def format_report(r: dict) -> str:
     if g["ok"] is False:
         was = f", was {_fmt_counts(g['baseline'])}" if g.get("scoped") is None else ""
         lines.append(f"  regression: `{g['cmd']}` now {_fmt_counts(g['now'])}{was}")
+        if g.get("new_failing"):
+            lines.append("  new failing test file(s): " + ", ".join(g["new_failing"]))
         if g.get("scoped"):
             files = ", ".join(g["scoped"][:6]) + (f" (+{len(g['scoped']) - 6} more)" if len(g["scoped"]) > 6 else "")
             lines.append(f"  scope: only the {len(g['scoped'])} test file(s) that touch the changed files ran: {files}")
