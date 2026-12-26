@@ -403,16 +403,38 @@ def _screen(plan, rel: str, ops: list[dict], needs: bool = True) -> list[str]:
 def _check(plan, rel: str, ops: list[dict], ignore: tuple = ()) -> tuple[list[str], dict | None]:
     """Every problem with `ops` as the plan stands, and the dry-run result when they applied. `ignore` lists
     check codes that are not problems for this caller (intake drops the code-shaped ones for a non-code plan)."""
-    problems = _forbidden(plan, ops)
+    problems, _errors, _warnings, res = _check_parts(plan, rel, ops, ignore)
+    return problems, res
+
+
+def _check_parts(plan, rel: str, ops: list[dict], ignore: tuple = ()) \
+        -> tuple[list[str], list[str], list[str], dict | None]:
+    """Every problem with `ops` as the plan stands, plus the errors and the warnings apart, and the dry-run
+    result when they applied. Errors are forbidden fields, ops that do not apply, the screen, and checks
+    reported as errors; warnings are checks reported as warnings."""
+    problems: list[str] = []
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    def add(text: str, severity: str = "error") -> None:
+        problems.append(text)
+        (warnings if severity == "warn" else errors).append(text)
+
+    for p in _forbidden(plan, ops):
+        add(p)
     if problems:
-        return problems, None            # don't dry-run what must not be written at all
+        return problems, errors, warnings, None            # don't dry-run what must not be written at all
     res, err = _dry_run(rel, ops)
     if err or res is None:
-        return [err or "the ops do not apply"], None
+        add(err or "the ops do not apply")
+        return problems, errors, warnings, None
     for c in (res.get("effects") or {}).get("new_check_details") or []:
         if c.get("severity") in ("error", "warn") and c.get("code") not in ignore:
-            problems.append(f"New check [{c['severity']}] {c.get('code')} on {c.get('node') or 'the plan'}: {c.get('msg')}")
-    return problems + _screen(plan, rel, ops, needs="empty-needs" not in ignore), res
+            add(f"New check [{c['severity']}] {c.get('code')} on {c.get('node') or 'the plan'}: {c.get('msg')}",
+                "warn" if c.get("severity") == "warn" else "error")
+    for p in _screen(plan, rel, ops, needs="empty-needs" not in ignore):
+        add(p)
+    return problems, errors, warnings, res
 
 
 def _repair_prompt(prompt: str, raw: str, problems: list[str]) -> str:
