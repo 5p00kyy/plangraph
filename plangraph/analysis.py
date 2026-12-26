@@ -177,16 +177,39 @@ def _covers(anchor: str, f: str) -> bool:
     return f == anchor or f.startswith(anchor + "/")
 
 
+def _run_file_counts(plan: Plan, nid: str, f: str) -> bool:
+    """Whether a file named on a `run:` line counts as a file a task works: only a test file,
+    or a file that does not exist in the plan's repository (running a script is not changing
+    it). When the repository cannot be read, every run file counts as it did before."""
+    repo = effective_repo(plan, nid)
+    if not repo or not _is_local_path(repo) or not os.path.isdir(repo):
+        return True
+    from .risk import is_test_path
+
+    if is_test_path(f):
+        return True
+    return not os.path.isfile(os.path.join(repo, f))
+
+
 def accept_foreign_files(plan: Plan, nid: str, owned: list[str] | None = None,
                          kinds: tuple[str, ...] = ("run", "test", "file")) -> list[str]:
     """The files a node's accept:: lines name that no open task owns (empty: nothing
-    foreign). ``owned`` may be precomputed once per plan (see open_owned_files)."""
+    foreign). ``owned`` may be precomputed once per plan (see open_owned_files).
+
+    A file named on a `run:` line counts only when it is a test file or does not exist in
+    the plan's repository; a script a task merely runs is not changed by it. `test:` and
+    `file:` lines keep counting as they are. When the repository cannot be read, every run
+    file counts as before.
+    """
     n = plan.nodes.get(nid)
     if n is None:
         return []
     if owned is None:
         owned = open_owned_files(plan)
-    refs = _accept_file_refs(n.fl("accept"), kinds)
+    lines = n.fl("accept")
+    refs = _accept_file_refs(lines, tuple(k for k in kinds if k != "run"))
+    if "run" in kinds:
+        refs.update(f for f in _accept_file_refs(lines, ("run",)) if _run_file_counts(plan, nid, f))
     return sorted(f for f in refs if not any(_covers(a, f) for a in owned))
 
 
