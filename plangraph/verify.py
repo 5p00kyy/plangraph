@@ -1296,8 +1296,10 @@ def plan_test_timeout(meta: dict | None) -> float:
     return float(v) if v > 0 else DEFAULT_TEST_TIMEOUT
 
 
-def _baseline_on_head(ws: str, prefix: str, cmd: str, timeout: float, ref: str = "HEAD") -> dict | None:
-    """Run `cmd` on a clean detached worktree of `ref` (HEAD, or the card's base); the worktree is always removed."""
+def _baseline_on_head(ws: str, prefix: str, cmd: str, timeout: float, ref: str = "HEAD",
+                      share: tuple[str, ...] = ()) -> dict | None:
+    """Run `cmd` on a clean detached worktree of `ref` (HEAD, or the card's base); the worktree is always removed.
+    `share` names more folders of the workspace the command needs there (a package's node_modules)."""
     if _git(ws, "rev-parse", "--verify", "-q", ref).returncode != 0:
         return None
     tmp = tempfile.mkdtemp(prefix="plangraph-baseline-")
@@ -1310,6 +1312,10 @@ def _baseline_on_head(ws: str, prefix: str, cmd: str, timeout: float, ref: str =
         from .dispatch import _link_toolchain
         _link_toolchain(ws, wt)
         cwd = os.path.join(wt, prefix) if prefix else wt
+        for rel in share:
+            src, dst = os.path.join(ws, rel), os.path.join(cwd, rel)
+            if os.path.isdir(src) and not os.path.lexists(dst) and os.path.isdir(os.path.dirname(dst)):
+                os.symlink(os.path.realpath(src), dst, target_is_directory=True)
         return _measure(cmd, cwd, timeout)
     finally:
         _git(ws, "worktree", "remove", "--force", wt)
@@ -1437,6 +1443,9 @@ def _summary(criteria: list[dict], scope: dict, tamper: dict, regression: dict, 
                 txt += " REGRESSION"
             parts.append(txt)
     if r.get("scoped") is not None:
+        pk = [p["now"] for p in r.get("packages") or []]
+        if pk:
+            parts.append("npm test " + ", ".join(_fmt_counts(p) for p in pk))
         parts.append("regression " + (f"scoped to {len(r['scoped'])} test file(s)" if r["scoped"]
                                       else "skipped: no tests touch the changed files")
                      + f" (the whole suite runs {suite_where})")
@@ -1582,6 +1591,90 @@ def scoped_command(cmd: str, files: list[str], ws: str) -> str | None:
     head, rest = toks[: i + 1], toks[i + 1:]
     kept = [t for t in rest if t.startswith("-") or not os.path.exists(os.path.join(ws, t))]
     return " ".join(shlex.quote(t) for t in head + kept + files)
+
+
+_JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
+
+
+def _js_scripts(text: str) -> tuple[str, str, str]:
+    """What `npm test` runs in a package.json: its `test`, `pretest` and `posttest` scripts."""
+    try:
+        s = json.loads(text).get("scripts")
+    except (ValueError, AttributeError):
+        return "", "", ""
+    if not isinstance(s, dict):
+        return "", "", ""
+    return (str(s.get("test") or "").strip(), str(s.get("pretest") or "").strip(),
+            str(s.get("posttest") or "").strip())
+
+
+def _package_test(text: str) -> str:
+    """The `test` script of a package.json, '' when it has none or does not parse."""
+    return _js_scripts(text)[0]
+
+
+def _js_test_runner(ws: str, prefix: str, ref: str, test: str, at_ref: bool) -> tuple | None:
+    """What `npm test` runs for one JavaScript or TypeScript test file: the nearest package.json above it
+    that has a `test` script, and that manifest's `test`, `pretest` and `posttest` scripts. None when no
+    package above it has one. With `at_ref` the manifests are read from `ref` instead of the working tree."""
+    for d in PurePosixPath(test).parents:
+        rel = "" if str(d) == "." else str(d)
+        manifest = f"{rel}/package.json" if rel else "package.json"
+        if at_ref:
+            g = _git(ws, "show", f"{ref}:{prefix.rstrip('/') + '/' if prefix else ''}{manifest}")
+            text = g.stdout if g.returncode == 0 else ""
+        else:
+            text = _file_text(ws, manifest)
+        script, pre, post = _js_scripts(text)
+        if script:
+            return manifest, script, pre, post
+    return None
+
+
+def _js_tests_changed_runner(ws: str, prefix: str, ref: str, tests: list[str]) -> list[str]:
+    """The edited JavaScript or TypeScript tests whose `npm test` the task changed: the script that runs
+    (`test`, `pretest`, `posttest`) or the nearest manifest that has one, compared with `ref`. Such an edit
+    stays held: the task must not pick the command that judges it."""
+    out: list[str] = []
+    for t in tests:
+        if t.endswith(_JS_SUFFIXES) and (
+                _js_test_runner(ws, prefix, ref, t, False) != _js_test_runner(ws, prefix, ref, t, True)):
+            out.append(t)
+    return out
+
+
+def _js_test_script_changed(ws: str, prefix: str, ref: str, tests: list[str]) -> bool:
+    """True when the task changed what `npm test` runs for an edited JS/TS test since `ref`."""
+    return bool(_js_tests_changed_runner(ws, prefix, ref, tests))
+
+
+def js_packages(ws: str, prefix: str, ref: str, tests: list[str]) -> list[str]:
+    """The folders ('' is the workspace itself) whose `npm test` covers these JavaScript or TypeScript test
+    files: the nearest package.json above each one that has a `test` script. A package whose scripts are not
+    the ones in `ref` is left out, because a task must not pick the command that judges it."""
+    out: list[str] = []
+    for t in tests:
+        if not t.endswith(_JS_SUFFIXES):
+            continue
+        now = _js_test_runner(ws, prefix, ref, t, False)
+        if now is None or now != _js_test_runner(ws, prefix, ref, t, True):
+            continue
+        rel = now[0][: -len("/package.json")] if now[0] != "package.json" else ""
+        if rel not in out:
+            out.append(rel)
+    return out
+
+
+def _measure_package(ws: str, prefix: str, ref: str, pkg: str, timeout: float) -> dict:
+    """One package's `npm test` now and on `ref`. `holds`: green, with a passing count that did not drop."""
+    cmd = (f"cd {shlex.quote(pkg)} && " if pkg else "") + "CI=1 npm test"
+    now = _measure(cmd, ws, timeout)
+    base = _baseline_on_head(ws, prefix, cmd, timeout, ref,
+                             share=(f"{pkg}/node_modules" if pkg else "node_modules", "node_modules"))
+    reg = _regression(cmd, base, now)
+    np_, bp = now.get("passed"), (base or {}).get("passed")
+    return {"base": base, "now": now, "regression": reg,
+            "holds": reg["ok"] is True and np_ is not None and bp is not None and np_ >= bp}
 
 
 _RUNNERS = ("pytest", "py.test", "vitest", "jest")
@@ -1843,14 +1936,28 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     # run is scoped the same way: CI is the full gate, the pull request's checks decide.
     cmd = (plan.meta.get("test") or "").strip() or None
     base = now = None
+    # Existing test files pytest cannot run (a web test beside a Python suite). Its result says nothing about
+    # them, so their own package's `npm test` is measured too, and it alone speaks for them.
+    edited = [f for f in tamper["files"] + (tamper.get("declared") or []) if not f.endswith(".py")]
+    is_pytest = bool(cmd) and scoped_command(cmd, [], ws) is not None
+    base_at = base_ref["ref"] if base_ref else "HEAD"
+    packages = [_measure_package(ws, prefix, base_at, p, test_timeout)
+                for p in (js_packages(ws, prefix, base_at, edited) if is_pytest and is_git and not host else [])]
+    # A web test whose `npm test` the task changed (the script, pretest, posttest or nearest manifest) stays
+    # held: no run can clear that edit, because the task must not choose the command that judges it.
+    held = (_js_tests_changed_runner(ws, prefix, base_at, edited)
+            if is_pytest and is_git and not host else [])
+    script_changed = bool(held)
     if cmd:
         run_cmd, scoped_sel = cmd, None
         if (handoff or land_pr) and is_git:
             selection, broad = scoped_test_files(ws, scope["owned_changed"] + scope["outside"])
             if broad:
                 pass                                   # config/conftest/setup: the whole suite must run
-            elif not selection and (tamper.get("declared") or not tamper["ok"]):
-                pass                                   # an existing test changed that cannot be scoped (not pytest): only the whole suite proves it held
+            elif not selection and edited and not is_pytest:
+                pass                                   # an edited test only this suite can run: as written
+            elif not selection and not packages and not script_changed and (tamper.get("declared") or not tamper["ok"]):
+                pass                                   # no package test measured it: only the whole suite as written proves it held
             elif not selection:
                 run_cmd = None                         # nothing tests the changed files: the full suite runs at landing / in CI
             else:
@@ -1867,7 +1974,7 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
                 base = None  # recorded before its counts could be read: measure HEAD so counts compare like for like
             if base is None and is_git and run_cmd == cmd:
                 # a measured baseline only compares like for like; a scoped subset's counts do not
-                base = _baseline_on_head(ws, prefix, run_cmd, test_timeout, base_ref["ref"] if base_ref else "HEAD")
+                base = _baseline_on_head(ws, prefix, run_cmd, test_timeout, base_at, share=("node_modules",))
             regression = _regression(run_cmd, base, now)
             if regression["ok"] is False and not any(_owns(owned, f) for f in (now.get("failing") or [])):
                 # A red suite whose failures are not in this task's own tests may be a flaky test (a timeout
@@ -1888,6 +1995,14 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
                 regression["scoped"] = scoped_sel
     else:
         regression = _regression(cmd, base, now)
+    if packages:
+        # the package's run stands as the result when it is the one that is red, or the only one there is
+        worst = next((p for p in packages if p["regression"]["ok"] is not True),
+                     next((p for p in packages if not p["holds"]), packages[0]))
+        if regression["ok"] is not False and (now is None or worst["regression"]["ok"] is not True):
+            regression, base, now = worst["regression"], worst["base"], worst["now"]
+        regression["packages"] = [{**p["regression"], "holds": p["holds"]} for p in packages]
+    packages_hold = all(p["holds"] for p in packages)
     # Shared folder: a failure in a test file another open task owns is that task's, not this one's.
     if regression["ok"] is False and now and now.get("failing"):
         theirs = {f for fs in others_owned.values() for f in fs}
@@ -1903,8 +2018,9 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     scoped = bool(regression.get("scoped"))
     if not tamper["ok"] and regression["ok"] is True and now and (base or scoped):
         np_, bp = now.get("passed"), (base or {}).get("passed")
-        counts_ok = True if scoped else (np_ is not None and bp is not None and np_ >= bp)
+        counts_ok = packages_hold and (scoped or (np_ is not None and bp is not None and np_ >= bp))
         extended = (all(_owns(owned, f) for f in tamper["files"])
+                    and not any(f in held for f in tamper["files"])
                     and not any(w.startswith(("deleted", "added skip marker")) or "removed test" in w for w in tamper["why"])
                     and counts_ok
                     and _no_new_failures(now, base, regression, owned))
@@ -1931,10 +2047,12 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
     decl = tamper.get("declared") or []
     if decl:
         np_, bp = (now or {}).get("passed"), (base or {}).get("passed")
-        counts_ok = True if scoped else (np_ is not None and bp is not None and np_ >= bp)
+        counts_ok = packages_hold and (scoped or (np_ is not None and bp is not None and np_ >= bp))
+        held_decl = [d for d in decl if d in held]
         # a suite fully green whose baseline run was attempted but gave no counts has no count to drop: the declaration stands, the reviewer still reads it
         unmeasured = base is not None and fnd.green_unmeasured(regression)
         holds = (regression["ok"] is True and now is not None and ((base or scoped) and counts_ok or unmeasured)
+                 and not held_decl
                  and _no_new_failures(now, base, regression, owned))
         if holds:
             note = (f"declared test change ({', '.join(decl)}): suite holds ({bp} -> {np_} passing)"
@@ -1943,7 +2061,9 @@ def run(plan_path: str, nid: str, workspace: str | None = None, *, timeout: floa
                     else f"declared test change ({', '.join(decl)}): scoped run green")
             tamper["note"] = (tamper["note"] + "; " + note) if tamper.get("note") else note
         else:
-            if now is None:
+            if held_decl:
+                reason = "the task changed what npm test runs for it"
+            elif now is None:
                 reason = "no green test run to prove the change held"
             elif regression["ok"] is not True:
                 reason = "the test suite regressed"
