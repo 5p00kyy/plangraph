@@ -9,6 +9,7 @@ All notable changes to plangraph are recorded here. The format follows
 ### Fixed
 - The plan check no longer warns that a task has more files than a builder handles when the plan or the task raises `max_files`, and the warning names the limit that applies.
 - A new plan whose draft is left with only a warning is now kept as a proposal with the warning on it. Before, a warning was treated like an error, and the draft was deleted with nothing kept.
+- A task can now change an existing JavaScript or TypeScript test in a plan whose `test:` is pytest. Before, the checks at hand-off ran only Python tests, so the edit was refused as tampering; when the task also changed Python, a removed web test could pass on the green Python run. plangraph now runs `npm test` in the nearest package with a `test` script, before and after the change, and that result speaks for the web test; when no package has a `test` script the plan's own suite still does. A web test edit stays held when the task changes or removes what `npm test` runs for it: its `test`, `pretest` or `posttest` script, or which manifest is nearest.
 
 ## [0.4.1] - 2026-12-26
 
