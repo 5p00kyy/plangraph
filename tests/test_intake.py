@@ -180,6 +180,166 @@ def test_repair_round_feeds_back_the_apply_problems(env, repo):
     assert "empty needs" in calls[1]["text"]
 
 
+def _with_desc(ops, extra):
+    """The same ops, with `extra` appended to the description of each task id it names."""
+    return [{**op, "desc": op.get("desc", "") + extra.get(op.get("fields", {}).get("id"), "")} for op in ops]
+
+
+# one warning: playback's description names game/state.js, which its code:: does not cover
+WARN_OPS = _with_desc(GOOD_OPS, {"playback": " It also changes game/state.js."})
+# two warnings: record-frames' description names game/hud.js, which its code:: does not cover either
+WARN_OPS2 = _with_desc(GOOD_OPS, {"playback": " It also changes game/state.js.",
+                                  "record-frames": " It also changes game/hud.js."})
+
+
+def test_a_warning_still_gets_one_repair_chance(env, repo):
+    run, calls = runner_seq(json.dumps(WARN_OPS), json.dumps(GOOD_OPS))
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert d["ok"] and d["attempts"] == 2 and d["problems"] == [] and len(calls) == 2
+    assert "desc-file-unowned" in calls[1]["text"]
+
+
+def test_a_warning_left_after_both_attempts_keeps_the_draft(env, repo):
+    run, calls = runner(json.dumps(WARN_OPS))
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert d["ok"] and d["error"] == "" and d["attempts"] == 2 and len(calls) == 2
+    assert d["ops"] == WARN_OPS
+    assert len(d["problems"]) == 1 and "[warn] desc-file-unowned" in d["problems"][0]
+    assert d["proposal"] and d["proposal"]["problems"] == d["problems"]
+    assert (env / PLAN).exists() and not d.get("stub_removed")
+
+
+def test_a_draft_with_one_warning_beats_one_with_an_error(env, repo):
+    run, calls = runner_seq(json.dumps(WARN_OPS), json.dumps(BAD_OPS))
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert d["ok"] and d["attempts"] == 2 and len(calls) == 2
+    assert d["ops"] == WARN_OPS
+    assert len(d["problems"]) == 1 and "[warn] desc-file-unowned" in d["problems"][0]
+    assert d["proposal"] and d["proposal"]["ops"] == WARN_OPS
+
+
+def test_among_drafts_with_warnings_the_one_with_fewer_wins(env, repo):
+    run, calls = runner_seq(json.dumps(WARN_OPS2), json.dumps(WARN_OPS))
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert d["ok"] and d["attempts"] == 2 and len(calls) == 2
+    assert d["ops"] == WARN_OPS
+    assert len(d["problems"]) == 1 and "[warn] desc-file-unowned" in d["problems"][0]
+
+
+def test_an_error_left_after_both_attempts_still_refuses_the_draft(env, repo):
+    run, calls = runner(json.dumps(BAD_OPS))
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert not d["ok"] and d["proposal"] is None
+    assert d["attempts"] == 2 and len(calls) == 2
+    assert any("empty needs" in p for p in d["problems"])
+    assert d["stub_removed"] is True and not (env / PLAN).exists()
+
+
+# a warning the gate watches (`too-big`: playback owns 4 files) and one it does not
+# (`desc-file-unowned`: playback's description names game/state.js, which its code:: does not cover)
+BIG_OPS = [
+    ({**op, "fields": {**op["fields"], "code": ["game/hud.js", "game/a.js", "game/b.js", "game/c.js"],
+                        "new": ["game/a.js", "game/b.js", "game/c.js"]},
+      "desc": op["desc"] + " It also changes game/state.js."}
+     if op.get("fields", {}).get("id") == "playback" else op)
+    for op in GOOD_OPS
+]
+
+
+def test_a_kept_draft_keeps_its_unwatched_warnings_alongside_the_gate_findings(env, repo):
+    run, calls = runner(json.dumps(BIG_OPS))
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    # the draft, its repair attempt, and the gate's own repair call
+    assert d["ok"] and d["attempts"] == 2 and len(calls) == 3
+    probs = d["proposal"]["problems"]
+    assert probs == d["problems"]
+    assert sum("too-big" in p for p in probs) == 1 and any(p.startswith("too-big [warn]") for p in probs)
+    assert sum("desc-file-unowned" in p for p in probs) == 1
+    assert any("[warn] desc-file-unowned" in p for p in probs)
+
+
+def test_a_failed_gate_repair_leaves_the_kept_draft_and_says_ok(env, repo):
+    calls = []
+
+    def run(profile, qfile, timeout):
+        calls.append(qfile.read_text(encoding="utf-8"))
+        if len(calls) == 3:            # the gate's repair call: the planner is down
+            raise suggest.PlannerError("the planner is down")
+        return json.dumps(BIG_OPS)
+
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert d["ok"] and d["error"] == "" and d["attempts"] == 2 and len(calls) == 3
+    g = d["gate"]
+    assert g["ok"] and g["repaired"] is False and "the planner is down" in g["repair_error"]
+    p = d["proposal"]
+    assert p and p["status"] == "open" and p["ops"] == d["ops"]
+    assert any("too-big" in x for x in p["problems"]) and any("desc-file-unowned" in x for x in p["problems"])
+
+
+@pytest.mark.parametrize("boom", [suggest.PlannerError("the planner is down"),
+                                  intake.registry.HermesMissing("hermes is not installed")])
+def test_a_failed_repair_call_keeps_a_draft_that_only_has_warnings(env, repo, boom):
+    calls = []
+
+    def run(profile, qfile, timeout):
+        calls.append(qfile.read_text(encoding="utf-8"))
+        if len(calls) == 2:            # the repair call fails: nothing is left to try
+            raise boom
+        return json.dumps(WARN_OPS)
+
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert d["ok"] and d["error"] == "" and d["attempts"] == 1 and len(calls) == 2
+    assert d["ops"] == WARN_OPS
+    assert len(d["problems"]) == 1 and "[warn] desc-file-unowned" in d["problems"][0]
+    assert d["proposal"] and d["proposal"]["ops"] == WARN_OPS
+    assert (env / PLAN).exists() and not d.get("stub_removed")
+
+
+def test_an_error_then_a_failed_repair_call_still_refuses_the_draft(env, repo):
+    calls = []
+
+    def run(profile, qfile, timeout):
+        calls.append(qfile.read_text(encoding="utf-8"))
+        if len(calls) == 2:
+            raise suggest.PlannerError("the planner is down")
+        return json.dumps(BAD_OPS)
+
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert not d["ok"] and d["proposal"] is None and d["attempts"] == 1 and len(calls) == 2
+    assert "the planner is down" in d["error"]
+    assert d["stub_removed"] is True and not (env / PLAN).exists()
+
+
+# the same draft as BAD_OPS, with playback's needs:: emptied too: two errors on one reply
+TWO_BAD_OPS = [
+    {**op, "fields": {**op.get("fields", {}),
+                      **({"needs": []} if op.get("fields", {}).get("id") in ("record-frames", "playback") else {})}}
+    for op in GOOD_OPS
+]
+
+
+def test_between_two_error_attempts_the_one_with_fewer_problems_is_kept(env, repo):
+    run, calls = runner_seq(json.dumps(BAD_OPS), json.dumps(TWO_BAD_OPS))
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert not d["ok"] and d["proposal"] is None and d["attempts"] == 2 and len(calls) == 2
+    # the first reply has one error, the second has two: the first is kept, as it was before warnings were split out
+    assert d["ops"] == BAD_OPS
+    assert len(d["problems"]) == 1 and "record-frames" in d["problems"][0]
+
+
+def test_a_refined_draft_that_still_has_an_error_keeps_it_and_cannot_be_accepted(env, repo):
+    from plangraph import proposals
+    run, calls = runner(json.dumps(GOOD_OPS))
+    d = intake.draft_plan(PLAN, GOAL, run, repo=str(repo), critic=False)
+    assert d["ok"], d
+    bad, bad_calls = runner(json.dumps(BAD_OPS))
+    new = proposals.refine(PLAN, d["proposal"]["id"], "keep the frames small", runner=bad)
+    assert new["ops"] == BAD_OPS and len(bad_calls) == 2
+    assert len(new["problems"]) == 1 and "empty needs" in new["problems"][0]
+    with pytest.raises(proposals.ProposalError, match="unresolved problem"):
+        proposals.accept(PLAN, new["id"])
+
+
 def test_a_runner_error_returns_plainly_without_a_proposal(env, repo):
     def run(profile, qfile, timeout):
         raise suggest.PlannerError("the planner is down")

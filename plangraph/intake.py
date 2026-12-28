@@ -312,13 +312,13 @@ def review_draft(path: str, pid: str, runner: Runner | None = None, *, critic: b
     place and reports the critic's error. The plan file is never written by the gate.
 
     Returns {ok, plan, proposal, superseded, repaired, check_counts, findings, critic,
-    critic_error, error, seconds}.
+    critic_error, repair_error, error, seconds}.
     """
     t0 = time.time()
     rel = svc._safe_rel(path)
     out: dict = {"ok": False, "plan": rel, "proposal": None, "superseded": "", "repaired": False,
                  "check_counts": {}, "findings": [], "critic": None, "critic_error": "",
-                 "error": "", "seconds": 0.0}
+                 "repair_error": "", "error": "", "seconds": 0.0}
 
     def _close() -> dict:
         out["seconds"] = round(time.time() - t0, 1)
@@ -345,49 +345,64 @@ def review_draft(path: str, pid: str, runner: Runner | None = None, *, critic: b
     if findings:
         # one bounded repair round: the spec writer fixes the findings, nothing more. A None
         # runner falls back to suggest._run_hermes inside _ask, the way plangraph new calls it.
-        raw2 = suggest._ask(who, suggest._repair_prompt(build_prompt(plan, p.get("request") or "", p.get("intake")),
-                                                       p.get("raw") or "", out["findings"]), runner, INTAKE_TIMEOUT)
-        ops2, err2 = suggest.extract_ops(raw2)
-        ops2 = normalize_ops(ops2)
-        if ops2:
-            problems2, res2 = suggest._check(plan, rel, ops2, ignore=_ignored(kind))
+        # A call that fails (planner missing or down) leaves the stored draft as it is: a draft
+        # kept for warnings alone must still reach the owner.
+        try:
+            raw2 = suggest._ask(who, suggest._repair_prompt(build_prompt(plan, p.get("request") or "", p.get("intake")),
+                                                           p.get("raw") or "", out["findings"]), runner, INTAKE_TIMEOUT)
+        except (registry.HermesMissing, suggest.PlannerError) as e:
+            out["repair_error"] = str(e)
         else:
-            problems2, res2 = [f"I could not read that as ops: {err2}"], None
-        if ops2 and res2 is not None and not problems2:
-            _, a2 = _checked_plan(rel, ops2)
-            counts2 = _check_counts(a2.checks, kind)
-            findings2 = _gate_findings(a2.checks, kind)
-            try:
-                newp = create(rel, ops2,
-                              reason=f"intake-gate repair round for {pid}: " + "; ".join(out["findings"])[:800],
-                              actor=ACTOR, source="draft", base=p["base"],
-                              problems=[_finding_line(c) for c in findings2],
-                              request=p.get("request") or "", node=p.get("node"),
-                              profile=who, raw=raw2, inbox_item=p.get("inbox_item") or "",
-                              hint=p.get("hint") or "", supersedes=pid)
-            except ProposalError as e:
-                out["error"] = f"the repair round came back usable, but it could not be stored: {e}"
-                return _close()
-            carry = {k: p[k] for k in ("intake", "refinements") if p.get(k)}
-            if carry:
-                newp = proposals.annotate(rel, newp["id"], **carry)
-            drop(rel, pid, reason=f"superseded by the intake-gate repair round: proposal {newp['id']}",
-                 actor=ACTOR)
-            final = newp
-            counts, findings = counts2, findings2
-            out["check_counts"], out["findings"] = counts, [_finding_line(c) for c in findings]
-            out["superseded"], out["repaired"] = pid, True
+            ops2, err2 = suggest.extract_ops(raw2)
+            ops2 = normalize_ops(ops2)
+            if ops2:
+                problems2, res2 = suggest._check(plan, rel, ops2, ignore=_ignored(kind))
+            else:
+                problems2, res2 = [f"I could not read that as ops: {err2}"], None
+            if ops2 and res2 is not None and not problems2:
+                _, a2 = _checked_plan(rel, ops2)
+                counts2 = _check_counts(a2.checks, kind)
+                findings2 = _gate_findings(a2.checks, kind)
+                try:
+                    newp = create(rel, ops2,
+                                  reason=f"intake-gate repair round for {pid}: " + "; ".join(out["findings"])[:800],
+                                  actor=ACTOR, source="draft", base=p["base"],
+                                  problems=[_finding_line(c) for c in findings2],
+                                  request=p.get("request") or "", node=p.get("node"),
+                                  profile=who, raw=raw2, inbox_item=p.get("inbox_item") or "",
+                                  hint=p.get("hint") or "", supersedes=pid)
+                except ProposalError as e:
+                    out["error"] = f"the repair round came back usable, but it could not be stored: {e}"
+                    return _close()
+                carry = {k: p[k] for k in ("intake", "refinements") if p.get(k)}
+                if carry:
+                    newp = proposals.annotate(rel, newp["id"], **carry)
+                drop(rel, pid, reason=f"superseded by the intake-gate repair round: proposal {newp['id']}",
+                     actor=ACTOR)
+                final = newp
+                counts, findings = counts2, findings2
+                out["check_counts"], out["findings"] = counts, [_finding_line(c) for c in findings]
+                out["superseded"], out["repaired"] = pid, True
     critic_ids: list[str] = []
     if critic:
         final, critic_ids = _fold_critic(rel, final, kind, out, runner)
     # a still-dirty draft is stored anyway with its remaining findings listed, never silently dropped
     counts, findings_txt = out["check_counts"], out["findings"]
+    # the gate's findings cover the checks it watches; every other error and warning still true of the final
+    # ops is not in them, so it is read again with the gate's codes ignored: a kept draft keeps all of them,
+    # once each, next to the gate findings. If that re-read fails, what the stored proposal already says stands.
+    extra: list[str] = []
+    try:
+        extra, _e, _w, _r = suggest._check_parts(plan, rel, final["ops"],
+                                                 ignore=_ignored(kind) + gate_checks(kind))
+    except Exception:  # noqa: BLE001 - the gate's findings already say what it saw
+        extra = list(final["problems"])
     # what the critic pass came to, in a form the review step can say honestly: it never reads as clean when the
     # reviewer's notes were thrown away (`critic_unapplied` counts them; `critic_error` says why)
     _annotate(rel, final["id"], check_counts=counts, critic_findings=critic_ids, critic_by=default_profile() if critic else "",
               critic_unapplied=int(out.get("critic_unapplied") or 0),
               critic_error=(out["critic_error"] or "")[:700],
-              problems=findings_txt or final["problems"])
+              problems=list(dict.fromkeys(findings_txt + extra)))
     out["ok"] = True
     out["proposal"] = get(rel, final["id"])
     journal.emit("plan.intake_checked", rel, ACTOR, profile=who, repaired=out["repaired"],
@@ -1076,6 +1091,12 @@ def _draft_body(rel: str, goal: str, runner, t0: float, repo_host: str, profile:
 
     best: dict | None = None
     q, attempts, error = prompt, 0, ""
+
+    def rank(c: dict) -> tuple:
+        """An attempt with no errors wins; among those the one with fewer warnings wins. Between attempts
+        that both have errors the one with fewer problems wins, as it always did."""
+        return (c["applies"], -len(c["warnings"]) if c["applies"] else -len(c["problems"]))
+
     for attempt in (1, 2):
         attempts = attempt
         try:
@@ -1089,24 +1110,28 @@ def _draft_body(rel: str, goal: str, runner, t0: float, repo_host: str, profile:
         if ops:
             ops, _ordered = order_shared_files(ops)
         if ops is None:
-            problems, res = [f"I could not read that as ops: {err}"], None
+            p = f"I could not read that as ops: {err}"
+            problems, errors, warnings, res = [p], [p], [], None
         elif not ops:
-            problems, res = ["the spec writer added nothing: a new plan needs at least its sections and tasks"], None
+            p = "the spec writer added nothing: a new plan needs at least its sections and tasks"
+            problems, errors, warnings, res = [p], [p], [], None
         else:
-            problems, res = suggest._check(plan, rel, ops, ignore=_ignored(kind))
-        cur = {"ops": ops, "raw": raw, "problems": problems, "res": res,
-               "applies": err == "" and ops and res is not None and not problems}
-        if best is None or (cur["applies"], -len(cur["problems"])) >= (best["applies"], -len(best["problems"])):
+            problems, errors, warnings, res = suggest._check_parts(plan, rel, ops, ignore=_ignored(kind))
+        cur: dict = {"ops": ops, "raw": raw, "problems": problems, "warnings": warnings, "res": res,
+                     "applies": err == "" and bool(ops) and res is not None and not errors}
+        if best is None or rank(cur) >= rank(best):
             best = cur
         if not problems:
             break
         q = suggest._repair_prompt(prompt, raw, problems)
-    best = best or {"ops": [], "raw": "", "problems": [], "res": None, "applies": False}
+    best = best or {"ops": [], "raw": "", "problems": [], "warnings": [], "res": None, "applies": False}
 
     out: dict = {"ops": best["ops"] or [], "problems": best["problems"], "profile": who, "attempts": attempts,
                  "proposal": None, "raw": best["raw"], "ok": False, "error": "", "gate": None,
                  "survey": {k: sv[k] for k in ("ok", "error", "seconds", "ran")} | {"notes_chars": len(sv["notes"])}}
-    if error:
+    # A failed repair call leaves the best attempt standing when it has no errors: a warning-only
+    # draft is kept as a proposal, the way the gate keeps one when its own repair call fails.
+    if error and not best["applies"]:
         out["error"] = error
     elif best["applies"]:
         draft = {"ok": True, "ops": best["ops"], "problems": best["problems"], "raw": best["raw"],

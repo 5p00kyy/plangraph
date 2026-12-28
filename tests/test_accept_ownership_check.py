@@ -20,6 +20,16 @@ def foreign(plan):
     return [c for c in analyse(plan).checks if c["code"] == "accept-foreign-file"]
 
 
+def plan_with_repo(tmp_path, body, files=()):
+    repo = tmp_path / "repo"
+    repo.mkdir(exist_ok=True)
+    for name in files:
+        f = repo / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("# existing\n")
+    return plan_with(tmp_path, body, meta=f"repo: {repo}\n")
+
+
 def test_accept_naming_file_no_open_task_owns_is_flagged(tmp_path):
     p = plan_with(tmp_path, """## Fix the engine
 id:: fix
@@ -157,3 +167,59 @@ code:: src/open.py
 code:: src/keep/
 """)
     assert open_owned_files(p) == ["src/keep", "src/open.py"]
+
+
+def test_run_naming_an_existing_script_is_not_flagged(tmp_path):
+    p = plan_with_repo(tmp_path, """## Run the verifier
+id:: verify
+code:: src/a.py
+accept:: run: python3 tools/verify.py
+""", files=["tools/verify.py"])
+    assert foreign(p) == []
+
+
+def test_run_naming_a_missing_script_still_warns(tmp_path):
+    p = plan_with_repo(tmp_path, """## Run a missing script
+id:: miss
+code:: src/a.py
+accept:: run: python3 tools/missing.py
+""", files=["tools/verify.py"])
+    got = foreign(p)
+    assert len(got) == 1
+    assert "tools/missing.py" in got[0]["msg"]
+
+
+def test_run_naming_an_existing_test_file_still_warns(tmp_path):
+    p = plan_with_repo(tmp_path, """## Run the tests
+id:: test
+code:: src/a.py
+accept:: run: pytest -q tests/test_engine.py
+""", files=["tests/test_engine.py"])
+    got = foreign(p)
+    assert len(got) == 1
+    assert "tests/test_engine.py" in got[0]["msg"]
+
+
+def test_test_and_file_lines_still_name_existing_files(tmp_path):
+    p = plan_with_repo(tmp_path, """## One
+id:: one
+code:: src/a.py
+accept:: test: tests/test_a.py::test_go
+accept:: file: docs/guide.md
+""", files=["tests/test_a.py", "docs/guide.md"])
+    got = foreign(p)
+    assert len(got) == 1
+    assert "tests/test_a.py" in got[0]["msg"]
+    assert "docs/guide.md" in got[0]["msg"]
+
+
+def test_run_naming_an_existing_script_when_repo_cannot_be_read(tmp_path):
+    missing = tmp_path / "no-such-repo"
+    p = plan_with(tmp_path, """## Run the verifier
+id:: verify
+code:: src/a.py
+accept:: run: python3 tools/verify.py
+""", meta=f"repo: {missing}\n")
+    got = foreign(p)
+    assert len(got) == 1
+    assert "tools/verify.py" in got[0]["msg"]

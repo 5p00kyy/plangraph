@@ -16,8 +16,8 @@ stays within `budget_chars`. No config file (or an unreadable one) means no cont
 
 Each item says what it is (`name`: the project folder for a `Plan.md`, never just "Plan") and why it was picked
 (`why`). A `notes` source over `Projects` (or one with `"needs_name": true`) only offers a project whose name the goal
-mentions, unless the owner asks for all of them (`include_projects`): a camping trip must not read the plant-watering
-plan just because both are called Plan.md.
+mentions (every word of the name, short words and numbers included), unless the owner asks for all of them
+(`include_projects`): a camping trip must not read the plant-watering plan just because both are called Plan.md.
 """
 from __future__ import annotations
 
@@ -93,6 +93,31 @@ def _stem(w: str) -> str:
     return w
 
 
+# Plain function words that say nothing about which project a goal is on. They are still part of a name and must
+# be matched (a goal naming `IT Build` has to say `it`); the list only decides whether a name has a word that
+# makes it worth naming at all, so a name of only these words is never named.
+_FUNCTION_WORDS = _STOP | set("""a an the to of in on at by for and or as is are was be it its my me we us our you i he
+she his her him do did so if no not up out off too per via vs""".split())
+_FUNCTION_STEMS = {_stem(w) for w in _FUNCTION_WORDS}
+
+
+def word_stems(text: str) -> list[str]:
+    """Every word of `text` as a crude stem (`move`/`moving` both give `mov`), short words, function words and
+    numbers included.
+
+    Unlike `terms`, which drops words under four letters and is kept for ranking notes, this is what a project
+    name is matched against: `NAS Build` needs `nas` as well as `build` in the goal, and `IT Build` needs `it`."""
+    out: list[str] = []
+    for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text or ""):
+        lw = w.lower().strip("'-")
+        if not lw:
+            continue
+        s = _stem(lw)
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
 def goal_words(goal: str) -> dict[str, str]:
     """The goal's distinctive stems, each with the first word the goal used for it (for saying why a note was picked)."""
     out: dict[str, str] = {}
@@ -106,8 +131,8 @@ def goal_words(goal: str) -> dict[str, str]:
     return out
 
 
-_GENERIC_STEMS = {"plan", "project", "note", "readme", "index", "overview", "main"}
 _GENERIC_NAMES = {"plan", "readme", "index", "overview", "notes", "note", "main"}
+_GENERIC_STEMS = {_stem(x) for x in _GENERIC_NAMES} | {"project"}   # matched after stemming, like the name
 
 
 def note_label(rel: str, source_folder: str = "") -> str:
@@ -129,10 +154,16 @@ def _project_name(rel: str, source_folder: str) -> str:
 
 
 def names_project(goal_terms: list[str], name: str) -> bool:
-    """True when the goal mentions the project: every distinctive word of its name is in the goal (generic words like
-    `plan` do not count), and the name has at least one distinctive word."""
-    stems = [x for x in terms(name) if x not in _GENERIC_STEMS]
-    return bool(stems) and all(x in goal_terms for x in stems)
+    """True when the goal mentions the project: every word of its name is in the goal, short words and numbers
+    included (generic words like `plan` do not count), and the name has at least one word that is neither a
+    function word nor generic, so `IT` or `This Week` alone is never named.
+
+    `goal_terms` must be the goal's stems from `word_stems`, not `terms`: the ranking stems have lost the short
+    words, so `build` alone would name `NAS Build`."""
+    stems = word_stems(name)
+    required = [x for x in stems if x not in _GENERIC_STEMS]
+    distinctive = any(x not in _FUNCTION_STEMS and x not in _GENERIC_STEMS for x in stems)
+    return distinctive and bool(required) and all(x in goal_terms for x in required)
 
 
 def _needs_name(src: dict) -> bool:
@@ -215,11 +246,13 @@ def _strip_frontmatter(text: str) -> str:
 
 
 def _candidates(src: dict, goal_terms: list[str], rd: _Reader, words: dict[str, str] | None = None,
-                include_projects: bool = False) -> list[tuple[str, str, str]]:
-    """The (vault path, text, why) blocks one source offers, best first. `why` says in a few words why it was picked."""
+                include_projects: bool = False, project_terms: list[str] | None = None) -> list[tuple[str, str, str]]:
+    """The (vault path, text, why) blocks one source offers, best first. `why` says in a few words why it was picked.
+    `project_terms` are the goal's stems for judging project names (`word_stems`); `goal_terms` rank the notes."""
     kind = str(src.get("kind") or "").strip().lower()
     folder = str(src.get("path") or "")
     words = words or {}
+    project_terms = goal_terms if project_terms is None else project_terms
     say = lambda stems: ", ".join(f"“{words.get(x, x)}”" for x in stems)   # noqa: E731
     out: list[tuple[str, str, str]] = []
     if kind in ("daily-now", "daily"):
@@ -284,7 +317,7 @@ def _candidates(src: dict, goal_terms: list[str], rd: _Reader, words: dict[str, 
                 # one shared word is noise; a note needs two distinct goal words (or one in its own name and body)
                 if score > 0 and (distinct >= 2 or (hits and body)):
                     proj = _project_name(rel, folder)
-                    if gate and not names_project(goal_terms, proj):
+                    if gate and not names_project(project_terms, proj):
                         continue          # a project the goal does not name is not read unless the owner asks for it
                     shared = [x for x in goal_terms if x in hits or x in body]
                     why = (f"your goal names the project “{proj}”" if gate
@@ -323,6 +356,7 @@ def gather(goal: str, exclude: list[str] | None = None, vault: Path | None = Non
     budget = max(500, min(budget, 40000))
     rd = _Reader(vault, ex)
     gterms = terms(goal)
+    pterms = word_stems(goal)
     words = goal_words(goal)
     left = budget
     blocks: list[str] = []
@@ -330,7 +364,7 @@ def gather(goal: str, exclude: list[str] | None = None, vault: Path | None = Non
     for i, src in enumerate(sources):
         if left < 200:
             break
-        cands = _candidates(src, gterms, rd, words, include_projects) if (src.get("kind") != "notes" or gterms) else []
+        cands = _candidates(src, gterms, rd, words, include_projects, pterms) if (src.get("kind") != "notes" or gterms) else []
         if not cands:
             continue
         share = left // (len(sources) - i)
