@@ -439,6 +439,15 @@ export function statusLine(ix: Index): Phrase[] {
   return out
 }
 
+/** The tasks a WhoReady group shows. The phone has no outline to point at, so it shows the whole list and
+ *  the page scrolls; the desktop keeps the first six and names the outline for the rest. */
+export function whoListShown<T>(list: readonly T[], phone: boolean): T[] {
+  return phone ? [...list] : list.slice(0, 6)
+}
+/** The "and N more" sentence for a WhoReady group, or null when every task is shown. */
+export function whoMoreHint(count: number, phone: boolean): string | null {
+  return phone || count <= 6 ? null : `and ${count - 6} more. They are all in the outline.`
+}
 /** Ready work by who does it, for a server that says who (`serverHasWho`); null on an older one, where the lines stay as they were.
  *  `you` leaves out what Needs you already lists (questions, checks, finished work). */
 export interface WhoGroups { you: PNode[]; agent: PNode[]; researcher: PNode[]; builder: PNode[] }
