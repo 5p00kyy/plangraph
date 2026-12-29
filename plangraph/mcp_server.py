@@ -402,7 +402,8 @@ def plan_check(path: str, cap: int | None = None) -> str:
     v = svc.view(path)
     out = _gap_block(v["path"])
     by = {n["id"]: n for n in v["nodes"]}
-    out += [f"[{c['severity']}] {by.get(c.get('node'), {}).get('title', c.get('node'))} [{c.get('node')}]: {c['msg']}"
+    out += [f"[warning] {c['msg']}" if c.get("code") == "no-tasks"
+            else f"[{c['severity']}] {by.get(c.get('node'), {}).get('title', c.get('node'))} [{c.get('node')}]: {c['msg']}"
             for c in v["checks"]]
     for n in v["nodes"]:
         lv = n.get("live") or {}

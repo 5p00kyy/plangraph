@@ -518,6 +518,18 @@ def _test_line_checks(plan, open_leaves) -> list[dict]:
     return [{"code": "no-test-line", "severity": "warn", "node": None, "msg": NO_TEST_LINE_MSG}]
 
 
+def _empty_plan_checks(plan: Plan) -> list[dict]:
+    """Warn once when the plan has no tasks at all (only the root title).
+
+    A file saved over by mistake looks exactly like this and `check` said
+    Clean. A warning, not an error: an empty plan is not a broken one, but it
+    must not be trusted as a finished plan."""
+    if len(plan.nodes) > 1:
+        return []
+    return [{"code": "no-tasks", "severity": "warn", "node": None,
+             "msg": "no tasks in this file"}]
+
+
 def _repo_checks(plan: Plan, open_leaves: list[str]) -> list[dict]:
     """Truth checks for `repo:`: the path the plan names should be where the work happens.
 
@@ -1517,6 +1529,8 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     asset_owners_of = _screen_asset_gaps(plan, open_leaves, deps)
     # the plan's own switches, truth-checked: an unknown value is an error, not a silent misread
     checks.extend(_unknown_meta_checks(plan.meta))
+    # an empty plan (frontmatter and title, no tasks) is a warning, not Clean
+    checks.extend(_empty_plan_checks(plan))
     # `repo:` truth: a path that does not exist, or run lines that all run on another host
     checks.extend(_repo_checks(plan, open_leaves))
     checks.extend(_test_line_checks(plan, open_leaves))
