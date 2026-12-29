@@ -463,7 +463,7 @@ function PlanTab({ L: p }: { L: PhoneLoaded }) {
         </Group>
       )}
 
-      {wg && <WhoReady ix={ix} onSelect={open} onSend={p.onSend} paused={paused} toast={p.toast} onChanged={p.onChanged} />}
+      {wg && <WhoReady ix={ix} onSelect={open} onSend={p.onSend} paused={paused} toast={p.toast} onChanged={p.onChanged} phone />}
       {!wg && <Group id="ready" title={code ? 'Ready to send' : 'Ready to start'} count={ready.length} open={ready.length > 0}>
         {code && sendIds.length > 0 && !paused && <div className="ph-groupact"><button className="btn primary" data-testid="send-ready" onClick={() => p.onSend(sendIds)}>Send {sendIds.length} to builders</button></div>}
         {code && sendIds.length > 0 && paused && <p className="hint ph-none">Workers are paused. Resume to send these.</p>}
