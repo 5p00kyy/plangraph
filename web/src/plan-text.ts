@@ -199,6 +199,18 @@ export function notSendable(ix: Index): { n: PNode; why: string }[] {
   return out
 }
 
+/** Ready tasks held back from sending, restricted to `readyAll` (the leaves the phone is already
+ *  counting as ready, with Needs, running and coming-up work taken out). This is `notSendable`
+ *  and nothing else: when the server says who, that already leaves out your, your agent's and a
+ *  researcher's tasks, which WhoReady lists by who. Listing held back again on top of WhoReady
+ *  counted each of those tasks twice and made the headings add up past the number of tasks. */
+export function heldBack(ix: Index, readyAll?: PNode[]): { n: PNode; why: string }[] {
+  const ids = readyAll
+    ? new Set(readyAll.map((n) => n.id))
+    : new Set(ix.plan.nodes.filter((n) => !n.children.length && n.eff === 'ready' && n.id !== ix.plan.root).map((n) => n.id))
+  return notSendable(ix).filter((w) => ids.has(w.n.id))
+}
+
 /** Does this task still wait on open work (so nothing can be done with it yet)? */
 export const stillWaits = (ix: Index, n: PNode): boolean => (n.waiting_on ?? []).some((id) => { const d = ix.by.get(id); return !!d && OPEN(d) })
 

@@ -4,7 +4,7 @@ import { api } from '../api'
 import type { Index } from '../graph'
 import type { Autopilot, PauseLevel, Digest, DigestItem, JournalEntry, NeedItem, PNode, PlanListItem, PlanView, WorkerActivity } from '../types'
 import { buildIndex } from '../graph'
-import { agentLane, ago, agoShort, bottleneck, comingUp, blockedByText, plainCheck, lead, needsYou, needWord, needCountsText, nothingNeedsYou, homeNeeds, ownerCount, NEED_CLASS_WORD, NEED_CLASS_NOTE, isOwnerAct, notSendable, sendable, whoGroups, plural, progress, sentenceCase, statusLabel, unlocks, type HomeNeed, type NextAction } from '../plan-text'
+import { agentLane, ago, agoShort, bottleneck, comingUp, blockedByText, plainCheck, lead, needsYou, needWord, needCountsText, nothingNeedsYou, homeNeeds, ownerCount, NEED_CLASS_WORD, NEED_CLASS_NOTE, isOwnerAct, notSendable, heldBack, sendable, whoGroups, plural, progress, sentenceCase, statusLabel, unlocks, type HomeNeed, type NextAction } from '../plan-text'
 import { busyWords, byLane, factoryItems, workersLine } from '../pipeline'
 import { ProposalRows, useLiveProposals } from './Proposals'
 import PhoneFactory from './PhoneFactory'
@@ -395,8 +395,9 @@ function PlanTab({ L: p }: { L: PhoneLoaded }) {
   // Ready to send lists only what the dispatcher would send (the server's verdict); what it would hold goes in its own fold with the reason
   const readyAll = leaves.filter((n) => n.eff === 'ready' && !needIds.has(n.id) && !runIds.has(n.id) && !laterIds.has(n.id))
   const ready = readyAll.filter((n) => server ? sendOk.has(n.id) : !heldWhy.has(n.id))
-  const readyHeld = readyAll.filter((n) => server ? n.send?.state === 'held' : heldWhy.has(n.id))
-  for (const n of readyHeld) if (!heldWhy.has(n.id)) heldWhy.set(n.id, n.send?.why ?? '')
+  const heldRows = heldBack(ix, readyAll)
+  const readyHeld = heldRows.map((h) => h.n)
+  for (const h of heldRows) heldWhy.set(h.n.id, h.why)
   const readyIds = new Set(ready.map((n) => n.id))
   const done = leaves.filter((n) => n.eff === 'done' && !needIds.has(n.id)).reverse()
   const dropped = leaves.filter((n) => n.eff === 'dropped')
