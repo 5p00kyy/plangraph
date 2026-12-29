@@ -197,7 +197,7 @@ Everything has a default; change only what you need.
 | `plangraph list` | List plans and how far along each is |
 | `plangraph show <plan>` | Print a plan as a tree with statuses |
 | `plangraph next <plan>` | What is ready to start, in dispatch order |
-| `plangraph check <plan>` | Health check: cycles, missing checks, oversized tasks, drift |
+| `plangraph check <plan>` | Health check: cycles, missing checks, oversized tasks, drift. Exits 1 when it prints an `[error]`; warnings and hints alone exit 0 |
 | `plangraph new <path.md> --goal "..."` | Draft a plan from a goal paragraph |
 | `plangraph add` / `apply` | Edit a plan; every edit can be a dry run first |
 | `plangraph brief <plan> <node>` | The brief a builder gets for one task |

@@ -685,6 +685,8 @@ def _main(argv: list[str] | None = None) -> int:
     print(out)
     if a.cmd == "verify":
         return 0 if out.startswith("PASS") else 1
+    if a.cmd == "check":
+        return 1 if any(line.startswith("[error]") for line in out.splitlines()) else 0
     return 1 if isinstance(out, str) and out.startswith(("ERROR", "CONFLICT")) else 0
 
 
