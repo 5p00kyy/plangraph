@@ -1199,7 +1199,8 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
             if tgt == n.id or tgt in plan.ancestors(n.id) or n.id in plan.ancestors(tgt):
                 checks.append({"code": "self-need", "severity": "error", "node": n.id,
                                "msg": f"needs:: {tok} points at itself or its own branch"})
-                continue
+                # Keep the edge: dropping it made the leaf look unblocked. Kept,
+                # it becomes a self-loop in the leaf graph below and holds it.
             declared[n.id].add(tgt)
             edges.append({"source": tgt, "target": n.id})
 
@@ -1222,40 +1223,86 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
 
     # ---- effective leaf deps --------------------------------------------------
     deps: dict[str, set[str]] = {}
+    genuine_deps: dict[str, set[str]] = {}
     for leaf in (nid for nid in nodes if is_leaf[nid] and nid != plan.root):
         d: set[str] = set()
+        g: set[str] = set()
         for holder in [leaf] + plan.ancestors(leaf):
             for tgt in declared.get(holder, ()):
                 d.update(leaves_of[tgt])
-        d.discard(leaf)
+                # A need pointing at itself or its own branch only looks like
+                # a leaf-to-leaf edge after expansion over the branch. It is
+                # already reported as a self-need, so it must not also make
+                # a cycle out of its siblings. Only needs that are not
+                # self-needs count as genuine leaf edges for cycle reports.
+                if tgt != holder and tgt not in plan.ancestors(holder) \
+                        and holder not in plan.ancestors(tgt):
+                    g.update(leaves_of[tgt])
+        # No discard of the leaf itself: a self-loop is the self-need held
+        # above, and only that can put the leaf in its own deps.
         deps[leaf] = d
+        genuine_deps[leaf] = g
     dependents: dict[str, set[str]] = defaultdict(set)
     for leaf, ds in deps.items():
         for x in ds:
             dependents[x].add(leaf)
 
     # ---- cycles (on leaf graph) ----------------------------------------------
-    cycles: list[list[str]] = []
-    color: dict[str, int] = {}
-    stack: list[str] = []
+    # Reported cycles come from genuine_deps alone: a need pointing at itself
+    # or its own branch only looks like a leaf-to-leaf edge after expansion
+    # over the branch, and that is already reported as a self-need. Searching
+    # genuine and expanded edges in one DFS lost real cycles: closing a
+    # suppressed self-need loop coloured its nodes, so a genuine cycle
+    # through the same leaves was never explored. The expanded graph is
+    # walked separately, only to hold every task on a loop.
+    def find_cycles(graph: dict[str, set[str]]) -> list[list[str]]:
+        found: list[list[str]] = []
+        color: dict[str, int] = {}
+        stack: list[str] = []
 
-    def dfs(u: str) -> None:
+        def dfs(u: str) -> None:
+            color[u] = 1
+            stack.append(u)
+            for v in sorted(graph.get(u, ())):
+                if v == u:
+                    continue
+                if color.get(v, 0) == 0:
+                    dfs(v)
+                elif color.get(v) == 1 and len(found) < 5:
+                    found.append(stack[stack.index(v):] + [v])
+            stack.pop()
+            color[u] = 2
+
+        for u in graph:
+            if color.get(u, 0) == 0:
+                dfs(u)
+        return found
+
+    cycles = find_cycles(genuine_deps)
+
+    self_loops: set[str] = set()
+    suppressed: set[str] = set()
+    color = {}
+    stack = []
+
+    def hold_dfs(u: str) -> None:
         color[u] = 1
         stack.append(u)
         for v in sorted(deps.get(u, ())):
             if color.get(v, 0) == 0:
-                dfs(v)
+                hold_dfs(v)
             elif color.get(v) == 1:
-                cyc = stack[stack.index(v):] + [v]
-                if len(cycles) < 5:
-                    cycles.append(cyc)
+                if v == u:
+                    self_loops.add(u)
+                else:
+                    suppressed.update(stack[stack.index(v):])
         stack.pop()
         color[u] = 2
 
     for u in deps:
         if color.get(u, 0) == 0:
-            dfs(u)
-    in_cycle = {x for c in cycles for x in c}
+            hold_dfs(u)
+    in_cycle = {x for c in cycles for x in c} | self_loops | suppressed
     for c in cycles:
         checks.append({"code": "cycle", "severity": "error", "node": c[0],
                        "msg": "Dependency cycle: " + " -> ".join(nodes[x].title for x in c)})
