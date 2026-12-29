@@ -470,6 +470,11 @@ def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = Non
             skip = "has no accept:: lines; a worker couldn't know when it's done"
         elif lane and (why := _lane_clash(by, hard, nid, taken)):
             skip = why
+        elif nid in v.get("leaf_deps", {}).get(nid, []):
+            # Last: the older reasons above (already has a card, is done,
+            # and the rest) win over a self-need. This is only for a task
+            # nothing else holds back.
+            skip = "needs itself or its own branch; fix the needs:: line first"
         if lane and not skip:
             taken.add(nid)
         parents = [by[d]["card"] for d in v["leaf_deps"].get(nid, []) if by[d]["card"] and by[d]["eff"] not in ("done", "dropped")]
