@@ -428,6 +428,17 @@ def _lane_clash(by: dict, hard: dict[str, set[str]], nid: str, taken: set[str]) 
     return None
 
 
+def _dangling_check(by: dict, nid: str) -> dict | None:
+    """The dangling-need check on `nid` or one of its ancestors, else None."""
+    cur = nid
+    while cur:
+        for c in by.get(cur, {}).get("checks") or []:
+            if c.get("code") == "dangling-need":
+                return c
+        cur = by.get(cur, {}).get("parent")
+    return None
+
+
 def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = None) -> dict:
     v = svc.view(path)
     by = {n["id"]: n for n in v["nodes"]}
@@ -475,6 +486,11 @@ def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = Non
             # and the rest) win over a self-need. This is only for a task
             # nothing else holds back.
             skip = "needs itself or its own branch; fix the needs:: line first"
+        elif (dangling := _dangling_check(by, nid)):
+            # Last, like the self-need above: a need that names no task holds
+            # the leaf (and every leaf under a section carrying it).
+            tok = dangling["msg"].removeprefix("needs:: ").removesuffix(" matches no task")
+            skip = f"needs {tok}, which matches no task; fix the needs:: line first"
         if lane and not skip:
             taken.add(nid)
         parents = [by[d]["card"] for d in v["leaf_deps"].get(nid, []) if by[d]["card"] and by[d]["eff"] not in ("done", "dropped")]
