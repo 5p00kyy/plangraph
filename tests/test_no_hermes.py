@@ -131,6 +131,19 @@ def test_other_missing_agent_program_is_a_plain_error_too(nohermes, tmp_path, mo
         agent.send(P, "hello")
 
 
+def test_cli_new_without_hermes_names_hermes_and_the_example(nohermes, capsys):
+    from plangraph import cli, service
+    for _ in range(2):  # a second run must say the same, and still write nothing
+        code = cli.main(["new", "hello.md", "--goal", "A hello CLI that prints hello"])
+        out = capsys.readouterr().out
+        assert code == 1
+        first = out.splitlines()[0]
+        assert "drafting a plan needs Hermes Agent" in first
+        assert "copy the example plan (first-plan.md in your plans folder, or examples/first-plan.md in the source)" in first
+        assert "run the command again" not in out
+        assert not (service.VAULT / "hello.md").exists()
+
+
 def test_factory_calls_stop_cleanly(nohermes):
     from plangraph import dispatch, registry
     with pytest.raises(registry.HermesMissing):

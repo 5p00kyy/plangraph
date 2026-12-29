@@ -562,10 +562,14 @@ def _main(argv: list[str] | None = None) -> int:
                    f"Review it: plangraph proposal {a.path} {pid}\n"
                    f"Accept it: plangraph proposal {a.path} {pid} --accept")
         else:
-            made = ("it was not kept (nothing in it), so you can run the command again" if d.get("stub_removed")
-                    else "the plan file was kept with its goal")
-            out = (f"ERROR: {a.path}: no proposal was drafted, {made}: {d['error']} "
-                   f"(profile {d['profile']}, {d['attempts']} attempt(s))")
+            if d.get("hermes_missing"):
+                out = (f"ERROR: {a.path}: {intake.NO_HERMES_DRAFT} "
+                       f"(profile {d['profile']}, {d['attempts']} attempt(s))")
+            else:
+                made = ("it was not kept (nothing in it), so you can run the command again" if d.get("stub_removed")
+                        else "the plan file was kept with its goal")
+                out = (f"ERROR: {a.path}: no proposal was drafted, {made}: {d['error']} "
+                       f"(profile {d['profile']}, {d['attempts']} attempt(s))")
     elif a.cmd == "replay":
         from . import replay as rp
         over = dict(x.split("=", 1) for x in a.meta if "=" in x)
