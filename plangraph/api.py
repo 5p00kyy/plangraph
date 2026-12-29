@@ -451,7 +451,7 @@ def _intake_thread(jid: str) -> None:
     proposal = d.get("proposal")
     pid = (proposal or {}).get("id") or ""
     if not pid:
-        _job_finish(jid, "failed", d.get("error") or "the draft produced no proposal", proposal)
+        _job_finish(jid, "failed", intake.NO_HERMES_DRAFT if d.get("hermes_missing") else d.get("error") or "the draft produced no proposal", proposal)
         return
     _job_update(jid, state="checking")
     try:

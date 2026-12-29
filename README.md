@@ -53,7 +53,7 @@ plangraph turns a one-paragraph goal into a plain Markdown plan: a dependency gr
 - **Python 3.11 to 3.14**, tested in CI. On Python 3.15 plangraph installs, but graphify (below) does not support 3.15 yet, so `plangraph hermes doctor` tells you to install plangraph with Python 3.14 or older.
 - **git**, and **pipx** (or `uv tool install`); current Debian and Ubuntu refuse a plain `pip install` into the system Python.
 - **Linux or macOS.** CI runs on Linux. plangraph uses POSIX-only modules, so it does not run on native Windows. WSL2 is Linux and should work, but it is untested.
-- **[Hermes Agent](#hermes-the-agent-that-does-the-work)** to send tasks to builders. Planning, the graph and the UI work without it.
+- **[Hermes Agent](#hermes-the-agent-that-does-the-work)** to send tasks to builders and to draft a plan with `plangraph new`. Hand-written plans, the graph and the UI work without it.
 - **graphify** builds the code map behind the clash and risk checks (which tasks touch the same code, how risky a change is). It is installed with plangraph (it adds about 150 MB), so there is nothing to install separately.
 
 Optional, only for the features named:
@@ -125,7 +125,7 @@ plangraph never edits that global Hermes setting for you. More in [docs/hermes.m
 
 ### Your first build
 
-Make a plan (New plan in the UI, or `plangraph new hello.md --goal "..." --repo ~/src/hello`; drafting works best on a fast model, and says plainly within a few minutes if the planner does not answer) and send a task. A plan whose tasks change code needs these keys, and `plangraph new` writes the first for you when it can tell which test runner the repo uses:
+Make a plan (New plan in the UI, or `plangraph new hello.md --goal "..." --repo ~/src/hello`; drafting needs Hermes Agent and works best on a fast model, and says plainly within a few minutes if the planner does not answer; without Hermes, copy `examples/first-plan.md` and edit it) and send a task. A plan whose tasks change code needs these keys, and `plangraph new` writes the first for you when it can tell which test runner the repo uses:
 
     ---
     type: plan
