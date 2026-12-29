@@ -1201,12 +1201,16 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     # ---- declared edges -------------------------------------------------------
     edges: list[dict] = []
     declared: dict[str, set[str]] = defaultdict(set)
+    dangling: dict[str, list[str]] = defaultdict(list)  # holder -> tokens that name no task
     for n in nodes.values():
         for tok in n.fl("needs"):
             tgt = resolve_need(plan, tok)
             if tgt is None:
                 checks.append({"code": "dangling-need", "severity": "error", "node": n.id,
                                "msg": f"needs:: {tok} matches no task"})
+                # No edge to keep (there is no target), so remember the holder:
+                # every leaf under it is held below, or it looks unblocked.
+                dangling[n.id].append(tok)
                 continue
             if tgt == n.id or tgt in plan.ancestors(n.id) or n.id in plan.ancestors(tgt):
                 checks.append({"code": "self-need", "severity": "error", "node": n.id,
@@ -1315,6 +1319,12 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
         if color.get(u, 0) == 0:
             hold_dfs(u)
     in_cycle = {x for c in cycles for x in c} | self_loops | suppressed
+    # A leaf under a holder whose need names no task waits on work that does
+    # not exist: hold it like a cycle, or it reads as ready. Leaves that need
+    # a held leaf already wait through blocked_by; this holds the held leaf.
+    dangling_held = {leaf for leaf in deps
+                     if any(h in dangling for h in [leaf] + plan.ancestors(leaf))}
+    unstartable = in_cycle | dangling_held
     for c in cycles:
         checks.append({"code": "cycle", "severity": "error", "node": c[0],
                        "msg": "Dependency cycle: " + " -> ".join(nodes[x].title for x in c)})
@@ -1324,7 +1334,7 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     blocked_by = {l: sorted(d for d in deps[l] if d not in finished) for l in open_leaves}
     ready = sorted(
         (l for l in open_leaves if not blocked_by[l] and nodes[l].status not in ("blocked", "active", "review")
-         and l not in in_cycle),
+         and l not in unstartable),
         key=lambda x: nodes[x].order)
 
     # ---- critical path (longest remaining weighted chain) ---------------------
@@ -1336,7 +1346,7 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
             return longest_to_end[u]
         best = 0.0
         for v in dependents.get(u, ()):
-            if v in w and v not in seen and v not in in_cycle:
+            if v in w and v not in seen and v not in unstartable:
                 best = max(best, lte(v, seen | {u}))
         longest_to_end[u] = w.get(u, 0) + best
         return longest_to_end[u]
@@ -1348,13 +1358,13 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
             return longest_from_start[u]
         best = 0.0
         for v in deps.get(u, ()):
-            if v in w and v not in seen and v not in in_cycle:
+            if v in w and v not in seen and v not in unstartable:
                 best = max(best, lfs(v, seen | {u}))
         longest_from_start[u] = w.get(u, 0) + best
         return longest_from_start[u]
 
     for l in open_leaves:
-        if l not in in_cycle:
+        if l not in unstartable:
             lte(l)
             lfs(l)
     critical: list[str] = []
@@ -1424,7 +1434,7 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     # ---- waves: list scheduling, priority = longest remaining chain -----------
     waves: list[dict] = []
     done_sim = set(finished)
-    remaining = [l for l in ol if l not in in_cycle and nodes[l].status != "blocked"]
+    remaining = [l for l in ol if l not in unstartable and nodes[l].status != "blocked"]
     co_entries: list[tuple[float, str, str, list]] = []
     guard = 0
     human = {"decision", "gate", "milestone"}
@@ -1498,6 +1508,8 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
             if n.status in ("active", "review", "blocked"):
                 eff_status[nid] = n.status
             elif nid in blocked_by and blocked_by[nid]:
+                eff_status[nid] = "waiting"
+            elif nid in dangling_held:
                 eff_status[nid] = "waiting"
             elif nid in ready:
                 eff_status[nid] = "ready-held" if nid in held else "ready"

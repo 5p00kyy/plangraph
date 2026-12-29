@@ -253,9 +253,13 @@ def _next_lines(v: dict) -> list[str]:
     lines = [f"Ready now ({len(ready)}):"]
     lines += [f"- {n['title']} [{n['id']}] {n['size'] or ''}" + (" (critical)" if n["critical"] else "")
               for n in ready] or ["- nothing"]
-    held = [c for c in v.get("checks", []) if c.get("code") == "self-need"]
-    lines += [f"- Held: {by.get(c.get('node'), {}).get('title', c.get('node'))} [{c.get('node')}]: {c['msg']}"
-              for c in held]
+    held = [c for c in v.get("checks", []) if c.get("code") in ("self-need", "dangling-need")]
+    for c in held:
+        if c.get("code") == "dangling-need":
+            tok = c["msg"].removeprefix("needs:: ").removesuffix(" matches no task")
+            lines.append(f"- Held: {by.get(c.get('node'), {}).get('title', c.get('node'))} needs {tok}, which matches no task.")
+        else:
+            lines.append(f"- Held: {by.get(c.get('node'), {}).get('title', c.get('node'))} [{c.get('node')}]: {c['msg']}")
     lines += ["", f"Waves ({len(v['waves'])}):"]
     lines += _waves_lines(v)
     hard = [c for c in v["conflicts"] if c["kind"] == "hard"]
