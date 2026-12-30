@@ -201,7 +201,7 @@ Everything has a default; change only what you need.
 | `plangraph new <path.md> --goal "..."` | Draft a plan from a goal paragraph |
 | `plangraph add` / `apply` | Edit a plan; every edit can be a dry run first |
 | `plangraph brief <plan> <node>` | The brief a builder gets for one task |
-| `plangraph dispatch <plan> --board <board> --assignee builder` | Preview sending ready tasks to builders; add `--go` to create the cards. The default board is `default` |
+| `plangraph dispatch <plan> --board <board> --assignee builder` | Preview sending ready tasks to builders; add `--go` to create the cards. Both `--board` and `--assignee` are required; dispatch has no default board. New plans copy the `plans.board` setting (`default` unless changed) into their board line; dispatch does not read the setting, only `--board` |
 | `plangraph verify <plan> <node>` | Run a task's checks |
 | `plangraph see <plan>` | Screenshot the preview at desktop and phone size and measure it |
 | `plangraph factory pause\|resume <plan>` | Stop or restart sending new work (`pause --now` also stops running builders) |

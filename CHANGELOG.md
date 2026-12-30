@@ -7,6 +7,7 @@ All notable changes to plangraph are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The CLI cheatsheet dispatch row no longer says the default board is `default`: `plangraph dispatch` requires both `--board` and `--assignee`, and the row now says so and says new plans copy the `plans.board` setting (`default` unless changed) into their board line, while dispatch does not read the setting, only `--board`.
 - The plan page no longer counts a ready task twice on a phone: tasks of yours that the server would hold were shown under Yours to do and again under Ready, but held back, so the headings added up past the number of tasks. Each task now sits under one heading, and a builder task the server holds still appears once under Ready, but held back.
 - On a phone, a group like "Yours to do" now lists every task instead of stopping at six and saying the rest are in the outline, which a phone does not have. The list scrolls. On desktop the first six and the outline sentence are unchanged.
 - `plangraph check` now warns `[warning] no tasks in this file` (and still exits 0) on a plan with frontmatter and no tasks, instead of printing `Clean.`. Before, a file saved over by mistake looked like a finished plan. Plans with one or more tasks are unchanged.
