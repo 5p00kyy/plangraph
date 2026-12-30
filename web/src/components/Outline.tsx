@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react'
 import type { Index } from '../graph'
 import type { Op } from '../types'
-import { HUMAN_KINDS, kindLabel, readyWord, statusLabel } from '../plan-text'
+import { HUMAN_KINDS, isEmptyPlan, kindLabel, readyWord, statusLabel } from '../plan-text'
 import { Glyph } from './ui'
 
 interface Props {
@@ -80,7 +80,9 @@ export default function Outline({ ix, selected, onSelect, folded, onFold, edit }
     <nav className="outline" aria-label="Plan outline">
       <div className="ol-head">
         <span>Outline</span><span className="grow" />
-        <button className="tool sm" title="Add a top-level item" onClick={() => setAdding({ parent: ix.plan.root, after: rootKids[rootKids.length - 1], depth: 0 })}><Plus size={14} /></button>
+        {isEmptyPlan(ix)
+          ? <button className="tool sm" data-testid="outline-add-task" aria-label="Add a task" title="Add a task" onClick={() => setAdding({ parent: ix.plan.root, depth: 0 })}><Plus size={14} aria-hidden /> Add a task</button>
+          : <button className="tool sm" title="Add a top-level item" onClick={() => setAdding({ parent: ix.plan.root, after: rootKids[rootKids.length - 1], depth: 0 })}><Plus size={14} /></button>}
       </div>
       <div className="ol-list" ref={list} tabIndex={0} onKeyDown={onKey} role="tree" data-testid="outline">
         {rows.map((r) => {

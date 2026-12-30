@@ -58,6 +58,9 @@ export function progress(ix: Index) {
   return { done: done(leaves), total: leaves.length, workDone: done(work), workTotal: work.length, mineDone: done(mine), mineTotal: mine.length }
 }
 
+/** No tasks at all: the root has no children, so there is nothing to open, count or send. */
+export const isEmptyPlan = (ix: Index): boolean => (ix.by.get(ix.plan.root)?.children.length ?? 0) === 0
+
 export const STATUS_LABEL: Record<string, string> = {
   done: 'Done', dropped: 'Dropped', active: 'Running', review: 'Ready for your look', blocked: 'Stopped',
   ready: 'Ready', waiting: 'Waiting', next: 'Next', idea: 'Idea', projected: 'Finished (preview)',
@@ -601,6 +604,7 @@ function nextStepCore(ix: Index, atWork: number, props: number, o: LeadOpts): Ne
   if (s.leaves && s.done >= s.leaves) return { you: false, parts: [{ t: 'Everything is done.' }] }
   const later = comingUp(ix)
   if (later.length) return { you: false, parts: [{ t: 'Nothing needs you right now. Later: ' }, q(later[0].id), { t: '.' }] }
+  if (isEmptyPlan(ix)) return { you: false, parts: [{ t: 'No tasks yet. Add the first one.' }] }
   return { you: false, parts: [{ t: 'Nothing to do right now. Open a task to see what it is waiting for.' }] }
 }
 
