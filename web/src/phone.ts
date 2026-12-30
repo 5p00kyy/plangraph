@@ -14,6 +14,13 @@ export const useIsPhone = () => useSyncExternalStore(subscribe, () => window.mat
 
 export type PhoneTab = 'plans' | 'plan' | 'factory' | 'graph' | 'more'
 
+/** The round phone + for a new plan from a goal. On an empty plan it would be a
+ *  second add control beside the labelled "Add a task" on This plan, so it is
+ *  hidden only there; on Home, Factory, Graph and More it stays, and on a
+ *  plan with tasks it shows on every tab. */
+export const showNewPlanFab = ({ phone, emptyPlan, ptab, sheetOpen }: { phone: boolean; emptyPlan: boolean; ptab: PhoneTab; sheetOpen: boolean }): boolean =>
+  phone && !sheetOpen && !(emptyPlan && ptab === 'plan')
+
 /** Make the phone's Back button close an open drawer instead of leaving the app. The entry under the drawer is stamped, so a
  *  popstate is only "Back" when it lands on that entry; opening another #/plan/... link while the drawer is open is a new
  *  navigation (popstate fires for it too) and must leave the drawer to the link, not close it. */

@@ -10,7 +10,7 @@ import { buildHash, parseHash, settingsFromHash } from './util'
 import { proposalStore } from './proposals'
 import { agentName, ask, chatButtonLabel, chatReady, loadAgent, planStarted, prompts, startPlan, toggleChat, useAgent } from './hermes'
 import Chat from './components/Chat'
-import { HUMAN_KINDS, OPEN, actorLabel, ago, bottleneck, comingUp, comingUpSub, describeEntry, isNoise, lead, ownerCount, nextForSheet, plainCheck, notSendable, plansLoading, progress, sendable, statusLabel, unlocks, type NextAction } from './plan-text'
+import { HUMAN_KINDS, OPEN, actorLabel, ago, bottleneck, comingUp, comingUpSub, describeEntry, isEmptyPlan, isNoise, lead, ownerCount, nextForSheet, plainCheck, notSendable, plansLoading, progress, sendable, statusLabel, unlocks, type NextAction } from './plan-text'
 import PlanMap, { type MapHandle } from './components/Map'
 import Outline from './components/Outline'
 import Sheet from './components/Sheet'
@@ -44,7 +44,7 @@ import PhoneShell from './components/Phone'
 import { serverHasWho } from './who'
 import NewPlan from './components/NewPlan'
 import SendModal from './components/SendModal'
-import { drawerNav, useIsPhone, type PhoneTab } from './phone'
+import { drawerNav, showNewPlanFab, useIsPhone, type PhoneTab } from './phone'
 
 /** A shield, for the Safety envelope entry on the phone (the desktop menu item carries no icon). */
 const Shield = ({ s = 22 }: { s?: number }) => (
@@ -334,7 +334,9 @@ export default function App() {
   const startPanel = startOpen ? <GettingStarted initial={startDoc} onClose={() => setStartOpen(false)} onScreen={(t) => { setStartOpen(false); setSettingsOpen(t) }} onMakePlan={() => { setStartOpen(false); setNewPlanOpen(true) }} /> : null
   const newPlanPanel = newPlanOpen ? <NewPlan onReady={intakeReady} onClose={() => setNewPlanOpen(false)} /> : null
   const sheetOpen = phone && !!selected   // the task sheet is a full-width layer; a floating button over it hides the chips under it
-  const newPlanFab = phone && !sheetOpen ? (
+  // an empty plan has one add control, the labelled Add a task, on This plan: the round new-plan plus hides there only
+  const emptyPlan = !!ix && isEmptyPlan(ix)
+  const newPlanFab = showNewPlanFab({ phone, emptyPlan, ptab, sheetOpen }) ? (
     <button onClick={() => setNewPlanOpen(true)} data-testid="new-plan-fab" aria-label="New plan from a goal" title="Start a new plan from a goal — the planner writes it, no chat"
       style={{ position: 'fixed', right: 16, bottom: 'calc(var(--tabh, 58px) + env(safe-area-inset-bottom) + 12px)', width: 52, height: 52, borderRadius: '50%', border: '1px solid var(--line-2)', background: 'var(--primary)', color: 'var(--on-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: 'var(--shadow)', zIndex: 45, cursor: 'pointer' }}>
       <Plus size={22} />
