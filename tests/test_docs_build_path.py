@@ -19,6 +19,12 @@ def test_readme_first_build_lists_the_keys():
     assert "### Your first build" in t and "test: python3 -m unittest" in t and "changes_tests::" in t
 
 
+def test_readme_no_hermes_first_build_names_the_plans_folder_copy():
+    t = _t("README.md").split("### Your first build")[1].split("### ")[0]
+    assert "without Hermes, copy `first-plan.md` from your plans folder (`~/plangraph/first-plan.md` by default) and edit it" in t
+    assert "examples/first-plan.md" not in t
+
+
 def test_hermes_doc_has_triage_updating_removing_customising():
     t = _t("docs/hermes.md")
     for h in ("## A card is stuck", "## Updating", "## Removing", "## Customising a skill"):

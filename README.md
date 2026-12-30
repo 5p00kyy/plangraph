@@ -125,7 +125,7 @@ plangraph never edits that global Hermes setting for you. More in [docs/hermes.m
 
 ### Your first build
 
-Make a plan (New plan in the UI, or `plangraph new hello.md --goal "..." --repo ~/src/hello`; drafting needs Hermes Agent and works best on a fast model, and says plainly within a few minutes if the planner does not answer; without Hermes, copy `examples/first-plan.md` and edit it) and send a task. A plan whose tasks change code needs these keys, and `plangraph new` writes the first for you when it can tell which test runner the repo uses:
+Make a plan (New plan in the UI, or `plangraph new hello.md --goal "..." --repo ~/src/hello`; drafting needs Hermes Agent and works best on a fast model, and says plainly within a few minutes if the planner does not answer; without Hermes, copy `first-plan.md` from your plans folder (`~/plangraph/first-plan.md` by default) and edit it) and send a task. A plan whose tasks change code needs these keys, and `plangraph new` writes the first for you when it can tell which test runner the repo uses:
 
     ---
     type: plan
