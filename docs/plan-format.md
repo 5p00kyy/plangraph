@@ -50,7 +50,7 @@ Without the line the type is guessed from the task, in this order:
 3. a title that opens with Fix, Stop, Never, No or "Do not" — `fix` (the way a person would read it);
 4. anything else — `feat`.
 
-A `type::` naming none of the six is ignored and the guess stands, so a typo never stops a send (`plangraph check` is where a wrong one belongs). The name is cut once, when the task is first sent, and written to the journal, so a rework of the same task reuses it and an open pull request keeps its name. A name the repository already holds gets `-2`, `-3`, ... appended, so two plans may share a task id.
+A `type::` naming none of the six is ignored and the guess stands, so a typo never stops a send. `plangraph check` does not flag a bad `type::`; the branch name is where a mistake shows. The name is cut once, when the task is first sent, and written to the journal, so a rework of the same task reuses it and an open pull request keeps its name. A name the repository already holds gets `-2`, `-3`, ... appended, so two plans may share a task id.
 
 ## Messages when a task needs you: `notify:`
 

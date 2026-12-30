@@ -176,7 +176,8 @@ def branch_type(node) -> str:
     refactor); otherwise a guess, in this order: every `code::` file under docs/ or ending in .md is
     `docs`; every one under tests/ is `test`; a title that opens with Fix, Stop, Never, No or
     "Do not" is `fix`; anything else is `feat`. A `type::` naming none of the six is ignored here and
-    still guessed, so a typo never stops a dispatch (`plangraph check` is where it belongs)."""
+    still guessed, so a typo never stops a dispatch. `plangraph check` does not flag a bad
+    `type::`; the branch name is where a mistake shows."""
     t = str(node.f("type") or "").strip().lower()
     if t in BRANCH_TYPES:
         return t
