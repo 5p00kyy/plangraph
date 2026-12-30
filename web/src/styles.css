@@ -1573,13 +1573,21 @@ button.fact-chip:active { border-color: var(--primary); color: var(--text) }
 
 /* ================================================================ polish 2 (phone) */
 @media (max-width: 700px) {
-  /* group counts: a small pill, pushed right; the chevron follows it */
+  /* group counts: a small pill behind the heading words */
   .ph-pill { margin-left: auto; min-width: 24px; height: 22px; padding: 0 8px; border-radius: 11px; background: var(--line); color: var(--text-2); font-family: var(--mono); font-size: 13px; line-height: 22px; text-align: center; font-weight: 500; flex: none; align-self: center }
-  .ph-sh .ph-pill, .ph-sh2 .ph-pill { margin-left: auto }
+  /* counts sit directly behind the heading words, on the left, so the floating + can never cover
+     one at any scroll position; the chevron alone is pushed to the right edge */
+  .ph-sh .ph-pill, .ph-sh2 .ph-pill { margin-left: 0 }
   .ph-sh, .ph-sh2 { align-items: center }
-  .ph-sh2 .ph-gname { min-width: 0; overflow-wrap: anywhere }
-  .ph-group > summary .ph-gt { flex: 1; min-width: 0 }
+  /* a plan title is user text and can fill the heading: the name shrinks and wraps
+     and the heading keeps 64px on the right, so the count ends at 332, left of the
+     floating + (344), whatever the title length. Short names are untouched: the
+     count still sits directly behind the word. */
+  .ph-sh > span:first-child, .ph-sh2 .ph-gname { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere }
+  .ph-sh, .ph-sh2 { padding-right: 64px }
+  .ph-group > summary .ph-gt { flex: 0 1 auto; min-width: 0 }
   .ph-group > summary .ph-pill { margin-left: 0 }
+  .ph-group > summary .ph-gchev { margin-left: auto; flex: none }
   .ph-group.you > summary .ph-pill { background: var(--you-soft); color: var(--you-ink) }
   .ph-lane.ln-stopped .ph-sh .ph-pill { background: var(--red-soft); color: var(--red) }
 
@@ -1752,7 +1760,9 @@ button.fact-chip:active { border-color: var(--primary); color: var(--text) }
   .ph-lane-none { background: none; border-style: dashed; border-color: var(--line-2); min-height: 44px }
   .ph-lane-none .ph-lane-name { color: var(--text-2); font-weight: 500 }
   .ph-lane-none .ph-pill { background: none; color: var(--text-3) }
-  .ph-lane-has > summary .ph-pill { margin-left: auto }
+  .ph-lane-has > summary .ph-pill { margin-left: 0 }
+  .ph-lane-has > summary .ph-gchev { margin-left: auto; flex: none }
+  .ph-lane-none .ph-pill { margin-left: 0 }
   .ph-lane-has[open] > summary { border-bottom: 1px solid var(--line) }
   .ph-lane-has > summary .ph-gchev { color: var(--text-4); transition: transform .15s }
   .ph-lane-has[open] > summary .ph-gchev { transform: rotate(90deg) }
@@ -2052,3 +2062,4 @@ button.fact-chip:active { border-color: var(--primary); color: var(--text) }
 .ph-list > li:has(> .start-held) { display: flex; align-items: center; gap: 8px }
 .ph-list > li:has(> .start-held) > .ph-row { flex: 1; min-width: 0 }
 .start-held.phone { min-height: 36px; padding: 0 14px }
+
