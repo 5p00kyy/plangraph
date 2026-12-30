@@ -40,7 +40,7 @@ plangraph turns a one-paragraph goal into a plain Markdown plan: a dependency gr
 
 <p align="center"><img src="docs/assets/screenshot-factory.png" alt="The factory board with tasks in different stages" width="900"></p>
 
-**4. Checks.** Every task carries `accept::` lines: shell commands, test runs, file checks, and `screen:` checks that load the page in headless Chromium at desktop and phone size and measure it. Work lands only after its checks pass and a reviewer agent signs off. Anything that needs your taste is marked `you:` and comes to you.
+**4. Checks.** Every task carries `accept::` lines: shell commands, test runs, file checks, `screen:` checks that load the page in headless Chromium at desktop and phone size and measure it, and `look:` checks that score screenshots the task left against a fixed rubric (see [The look check](docs/look-check.md)). Work lands only after its checks pass and a reviewer agent signs off. Anything that needs your taste is marked `you:` and comes to you.
 
 <p align="center"><img src="docs/assets/screenshot-task.png" alt="A task with its checks passing and a reviewer reading it" width="900"></p>
 
@@ -241,6 +241,7 @@ Everything has a default; change only what you need.
 - [The plan format and what plangraph computes](docs/plan-format.md)
 - [Roles: the roles a task can be built by, and the fixed ones](docs/roles.md)
 - [Delegation: briefs, dispatch, checks, the factory and the lane flow](docs/delegation.md)
+- [The look check: scoring screenshots a task leaves against a fixed rubric](docs/look-check.md)
 - [Hermes: setup and what needs it](docs/hermes.md)
 - [Surfaces, safety and environment](docs/surfaces.md)
 - [Releasing](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
