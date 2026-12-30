@@ -1,6 +1,6 @@
 # plangraph web
 
-Vite + React 19 + TypeScript + `@xyflow/react` 12 + `elkjs`. No UI kit, no CDN, system fonts only.
+Vite + React 19 + TypeScript + `@xyflow/react` 12 + `elkjs`. No UI kit, no CDN. Fonts are bundled with `@fontsource`: IBM Plex Sans and JetBrains Mono.
 
 ```
 npm install
