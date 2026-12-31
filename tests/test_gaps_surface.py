@@ -164,14 +164,16 @@ def test_cli_gaps_reports_the_full_uncovered_list(env, tmp_path, monkeypatch, ca
 
 
 def test_gaps_without_a_code_graph_says_so(env, tmp_path, monkeypatch, capsys):
-    # no repo:: at all: the fixture Demo plan
+    # no repo: at all: the fixture Demo plan
     assert m.plan_gaps(DEMO).startswith("No code graph:")
-    assert "repo::" in m.plan_gaps(DEMO)
+    assert "has no repo: set" in m.plan_gaps(DEMO)
+    assert "Set repo: in the plan's frontmatter" in m.plan_gaps(DEMO)
+    assert "repo::" not in m.plan_gaps(DEMO)
     out = m.plan_check_tool(DEMO)
     assert not out.startswith("Gaps:")  # nothing to compare against: the checks (if any) stand alone
     assert cli.main(["gaps", DEMO]) == 0
     assert capsys.readouterr().out.startswith("No code graph:")
-    # repo:: set but no graph built yet: the refresh pointer, and plan_check keeps working.
+    # repo: set but no graph built yet: the refresh pointer, and plan_check keeps working.
     # The repo must exist: a missing local repo: is its own `repo-missing` warning (repo-elsewhere).
     repo = tmp_path / "nograph-repo"
     repo.mkdir()
@@ -183,6 +185,88 @@ def test_gaps_without_a_code_graph_says_so(env, tmp_path, monkeypatch, capsys):
     # an open (next) task naming a file absent from the repo: missing-anchor-open surfaces it
     out = "\n".join(ln for ln in m.plan_check_tool(p).splitlines() if "no `test:` line" not in ln)
     assert out.startswith(f"[warn] Task [t]: names src/a.py, which is neither in {repo} nor listed under new::")
+
+
+def test_gaps_repo_double_colon_in_frontmatter_is_wrong_not_mangled(env, tmp_path):
+    # `repo::` in the frontmatter is the per-task form, not the plan key: gaps must
+    # say it is wrong and show the path clean, not print "No code graph built for : ...".
+    _write(tmp_path / "vault" / "Projects" / "WrongForm" / "Plan.md",
+           "---\ntype: plan\nrepo:: ~/src/hello\n---\n\n# Wrong form\n\n"
+           "## Task\nid:: t\nstatus:: next\ncode:: src/a.py\n")
+    p = "Projects/WrongForm/Plan.md"
+    out = m.plan_gaps(p)
+    assert "repo::" in out and "wrong" in out
+    assert "Set repo: ~/src/hello in the plan's frontmatter" in out
+    assert "built for : ~/src/hello" not in out
+    assert "repo:: ~/src/hello" not in out
+    assert "No code graph built for" not in out
+    assert f"plangraph refresh {p}" in out
+
+
+def test_gaps_frontmatter_triple_colon_repo_is_not_mangled(env, tmp_path):
+    # Regression: `repo:::` (and more colons) must not leak a stray colon
+    # into the suggested `Set repo:` line, same fault as `repo::` one colon
+    # further on. The path shown must be copyable as written.
+    for i, line in enumerate(["repo::: ~/src/hello", "repo:::: ~/src/hello",
+                              "repo:::::~/src/hello"]):
+        _write(tmp_path / "vault" / "Projects" / f"Triple{i}" / "Plan.md",
+               f"---\ntype: plan\n{line}\n---\n\n# Triple {i}\n\n"
+               "## Task\nid:: t\nstatus:: next\ncode:: src/a.py\n")
+        p = f"Projects/Triple{i}/Plan.md"
+        out = m.plan_gaps(p)
+        assert "wrong" in out
+        assert "Set repo: ~/src/hello in the plan's frontmatter" in out, out
+        assert "Set repo: :" not in out
+        assert "Set repo: ::" not in out
+        assert f"plangraph refresh {p}" in out
+
+
+def test_gaps_frontmatter_without_space_after_colon_still_parses(env, tmp_path):
+    # Regression: rejecting `repo::` must not drop `key:value` lines. A plan
+    # written `type:plan` / `repo:~/x` (no space) was read before the fix and
+    # must still be read now, with the path shown clean.
+    from plangraph.model import split_frontmatter
+    meta, _ = split_frontmatter("---\ntype:plan\nrepo:~/src/hello\n---\n")
+    assert meta == {"type": "plan", "repo": "~/src/hello"}
+    _write(tmp_path / "vault" / "Projects" / "NoSpace" / "Plan.md",
+           "---\ntype:plan\nrepo:~/src/hello\n---\n\n# NoSpace\n\n"
+           "## Task\nid:: t\nstatus:: next\ncode:: src/a.py\n")
+    p = "Projects/NoSpace/Plan.md"
+    assert m.plan_gaps(p) == f"No code graph built for ~/src/hello: plangraph refresh {p}"
+
+
+def test_gaps_unterminated_frontmatter_body_repo_double_colon_is_no_repo(env, tmp_path):
+    # No closing ---: there is no frontmatter to flag, so a body task's
+    # repo:: must not be reported as "in the plan's frontmatter". The plan
+    # has no repo at all, so the no-repo message shows instead.
+    assert m._frontmatter_repo_double_colon(
+        "---\ntype: plan\n\n# Unterminated\n\n"
+        "## Task\nid:: t\nrepo:: ~/body-task\nstatus:: next\ncode:: src/a.py\n") is None
+    assert m._frontmatter_repo_double_colon(
+        "---\ntype: plan\nrepo:: ~/src/hello\n") is None
+    assert m._frontmatter_repo_double_colon("---\ntype: plan\nrepo:: ~/src/hello\n---\n") == "~/src/hello"
+    _write(tmp_path / "vault" / "Projects" / "Unterminated" / "Plan.md",
+           "---\ntype: plan\n\n# Unterminated\n\n"
+           "## Task\nid:: t\nrepo:: ~/body-task\nstatus:: next\ncode:: src/a.py\n")
+    p = "Projects/Unterminated/Plan.md"
+    out = m.plan_gaps(p)
+    assert "has no repo: set" in out, out
+    assert "Set repo: in the plan's frontmatter" in out
+    assert "repo::" not in out
+    assert "~/body-task" not in out
+    assert f"plangraph refresh {p}" in out
+
+
+def test_per_task_repo_double_colon_stays_valid(env, tmp_path):
+    from plangraph.model import effective_repo, load_plan
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    _write(tmp_path / "vault" / "Projects" / "Lane" / "Plan.md",
+           f"---\ntype: plan\nrepo: {tmp_path / 'main-repo'}\n---\n\n# Lane\n\n"
+           f"## Task\nid:: t\nrepo:: {other}\nstatus:: next\ncode:: src/a.py\n")
+    plan = load_plan(env, "Projects/Lane/Plan.md")
+    assert effective_repo(plan, "t") == str(other)
+    assert plan.meta["repo"] == str(tmp_path / "main-repo")
 
 
 def test_plan_next_lists_soft_code_edge_clashes_with_the_coupledd_files(env, tmp_path, monkeypatch):

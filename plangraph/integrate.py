@@ -280,7 +280,7 @@ def run(plan_rel: str, wave: int | None = None, nodes: list[str] | None = None, 
     merged tree, names the culprit(s) of any red result (the node whose work broke a check that
     passed alone), and records the outcome so the next wave is held while the wave is red.
 
-    `repo` defaults to the plan's `repo::` (a local checkout); `base` to the wave's branch-point
+    `repo` defaults to the plan's `repo:` (a local checkout); `base` to the wave's branch-point
     (see `_resolve_base`); `workdir` to a system temp dir (the throwaway worktree is created
     under it); `keep` keeps the throwaway worktree (and its bisection trees are dropped either
     way once the run ends). Returns `{"error": ...}` instead of raising where the run cannot
@@ -288,7 +288,7 @@ def run(plan_rel: str, wave: int | None = None, nodes: list[str] | None = None, 
     plan = load_plan(svc.VAULT, plan_rel)
     repo = repo or svc._repo(plan) or ""
     if not repo or not os.path.isdir(repo):
-        return {"error": "the plan has no local repo to integrate in (repo::)", "plan": plan_rel}
+        return {"error": "the plan has no local repo to integrate in (repo:)", "plan": plan_rel}
     repo = os.path.expanduser(repo)
     chosen = wave_nodes(plan_rel, wave, nodes)
     if not chosen:

@@ -363,6 +363,28 @@ def _gap_block(path: str) -> list[str]:
     return out
 
 
+def _frontmatter_repo_double_colon(text: str) -> str | None:
+    """The path on a `repo::` line in the frontmatter, or None. `repo::` is a
+    per-task field; in the frontmatter the plan key is `repo:`. Returns the
+    path as written, with no stray colon."""
+    if not text.startswith("---"):
+        return None
+    found: str | None = None
+    for line in text.split("\n")[1:]:
+        if line.strip() == "---":
+            # Only a closed frontmatter can hold a wrong repo:: line. With
+            # no closing --- there is no frontmatter (split_frontmatter
+            # returns {}), so a repo:: further down is a body task's.
+            return found
+        if found is None:
+            m = re.match(r"^repo::[ \t]*(.*?)\s*$", line)
+            if m:
+                # `repo:::` and beyond: the extra colons are part of the wrong
+                # form, not of the path. Strip them (and any space they left).
+                found = m.group(1).lstrip(": \t")
+    return None
+
+
 def plan_gaps(path: str) -> str:
     """The full gap report for one plan (`plangraph gaps <path>`): the code its code map shows that
     the plan does not cover — every file, uncapped. The Gaps block in plan_check is the bounded
@@ -371,10 +393,15 @@ def plan_gaps(path: str) -> str:
     from .overlays import code_graph, plan_base_ref
     rel = svc._require_plan(path)
     plan = load_plan(svc.VAULT, rel)
+    wrong = _frontmatter_repo_double_colon(plan.files.get(rel, ""))
+    if wrong is not None:
+        set_line = f"Set repo: {wrong} in the plan's frontmatter" if wrong else "Set repo: in the plan's frontmatter"
+        return (f"No code graph: '{plan.title}' has repo:: in the plan's frontmatter, which is wrong: "
+                f"the plan key is repo: (repo:: is for a task). {set_line}, then: plangraph refresh {rel}")
     repo = svc._repo(plan)
     if not repo:
-        return (f"No code graph: '{plan.title}' has no repo:: set, so its code map cannot be compared. "
-                f"Set repo:: in the plan's frontmatter, then: plangraph refresh {rel}")
+        return (f"No code graph: '{plan.title}' has no repo: set, so its code map cannot be compared. "
+                f"Set repo: in the plan's frontmatter, then: plangraph refresh {rel}")
     cg = code_graph(repo, ref=plan_base_ref(plan.meta))
     if cg is None:
         return f"No code graph built for {repo}: plangraph refresh {rel}"
