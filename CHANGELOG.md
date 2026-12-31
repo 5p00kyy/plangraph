@@ -7,6 +7,7 @@ All notable changes to plangraph are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- An existing empty plans folder that you chose with PLANGRAPH_VAULT or in Settings now gets the example `first-plan.md` on first run, as the default folder does, so `list` and `check` show it. Before, it stayed empty and `list` said No plans. A chosen folder that does not exist is still never created, and one that already has files is left alone.
 - The CLI cheatsheet dispatch row no longer says the default board is `default`: `plangraph dispatch` requires both `--board` and `--assignee`, and the row now says so and says new plans copy the `plans.board` setting (`default` unless changed) into their board line, while dispatch does not read the setting, only `--board`.
 - The first build section now tells someone without Hermes to copy `first-plan.md` from their plans folder instead of `examples/first-plan.md`, which a wheel install does not have at that path: the example is packaged inside `plangraph/examples/` instead.
 - The plan format and the branch naming docs no longer say `plangraph check` flags a bad `type::`: it does not, so a typo like `featue` passes `check` and only shows in the branch name, which falls back to the guess. Behaviour is unchanged.

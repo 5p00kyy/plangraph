@@ -320,14 +320,12 @@ def _tilde(p: Path) -> str:
 def ensure_plans_dir() -> Path | None:
     """First run: make the default plans folder and, when it is empty, put the example plan in it. Returns the folder
     when it was created or filled. A folder the user chose (env or Settings) is never created for them: a typo there
-    should be reported, not turned into an empty folder."""
+    should be reported, not turned into an empty folder. An existing empty chosen folder is filled the same way."""
     if not FIRST_RUN_SETUP:
         return None
     src = {e["key"]: e["source"] for e in effective()}["vault"]
     d = plans_dir()
-    if src != "default":
-        return None
-    if _is_source_checkout(d):
+    if src == "default" and _is_source_checkout(d):
         # `git clone ... ~/plangraph` lands the repo where the default plans folder is: never write the example into it
         import sys
         if d in _WARNED:
@@ -337,9 +335,12 @@ def ensure_plans_dir() -> Path | None:
               "created there. Move the checkout elsewhere (e.g. ~/src/plangraph), or set the plans folder in "
               "Settings > General or with PLANGRAPH_VAULT=<folder>.", file=sys.stderr, flush=True)
         return None
-    created = not d.exists()
+    if src != "default" and not d.is_dir():
+        return None
+    created = src == "default" and not d.exists()
     try:
-        d.mkdir(parents=True, exist_ok=True)
+        if src == "default":
+            d.mkdir(parents=True, exist_ok=True)
         if any(d.iterdir()):
             return d if created else None
         example = Path(__file__).parent / "examples" / "first-plan.md"
