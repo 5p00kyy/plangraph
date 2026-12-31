@@ -2063,3 +2063,10 @@ button.fact-chip:active { border-color: var(--primary); color: var(--text) }
 .ph-list > li:has(> .start-held) > .ph-row { flex: 1; min-width: 0 }
 .start-held.phone { min-height: 36px; padding: 0 14px }
 
+/* phone: a fold heading reserves room for the floating + (52px wide, 16px from the right edge)
+   only while it is in the + zone, so its count and arrow stay tappable there and keep
+   their usual 12px padding at every other scroll. .fab-clear is set by PhoneShell
+   from measured rects; desktop has no + and no such headings. */
+@media (max-width: 700px) {
+  .ph-group > summary.fab-clear, .ph-lane > summary.fab-clear, .ph-lane-none.fab-clear { padding-right: 76px }
+}

@@ -20,7 +20,7 @@ import { FactoryChecked, FirstRunTip, TryIt, WhoReady, legacyManual, manualLines
 import StatusLine from './StatusLine'
 import { ACCENTS, applyTheme, storedAccent } from './ThemeMenu'
 import type { ToastItem } from './Toasts'
-import { useBackClose, type PhoneTab } from '../phone'
+import { inFabZone, useBackClose, type PhoneTab } from '../phone'
 import { splitByAge } from '../owner-needs'
 
 type Toast = (t: Omit<ToastItem, 'id'>) => void
@@ -78,6 +78,28 @@ export default function PhoneShell(p: PhoneBase) {
   const plansLoaded = p.plans.length > 0 || needsSettled || !!L || !!p.down
   const mainRef = useRef<HTMLElement>(null)
   useEffect(() => { mainRef.current?.scrollTo({ top: 0 }) }, [tab])  // each tab opens at its top, not where the last one was scrolled
+  // Fold headings reserve room for the floating + only while they are in
+  // its zone: elsewhere the count and arrow keep their usual 12px padding.
+  useEffect(() => {
+    const root = mainRef.current
+    if (!root) return
+    let raf = 0
+    const update = () => {
+      raf = 0
+      const fabEl = document.querySelector('[data-testid="new-plan-fab"]')
+      const fab = fabEl?.getBoundingClientRect() ?? null
+      root.querySelectorAll('.ph-group > summary, .ph-lane > summary, .ph-lane-none').forEach((el) => {
+        el.classList.toggle('fab-clear', inFabZone(el.getBoundingClientRect(), fab))
+      })
+    }
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(update) }
+    root.addEventListener('scroll', schedule, { passive: true, capture: true })
+    window.addEventListener('resize', schedule)
+    const mo = new MutationObserver(schedule)
+    mo.observe(root, { childList: true, subtree: true })
+    schedule()
+    return () => { cancelAnimationFrame(raf); root.removeEventListener('scroll', schedule, { capture: true }); window.removeEventListener('resize', schedule); mo.disconnect() }
+  }, [])
   const title = tab === 'plans' ? 'Home' : tab === 'more' ? 'More' : tab === 'factory' ? 'Factory' : plan ? shortName(plan.title, plan.meta.project) : 'Plan'
   return (
     <>

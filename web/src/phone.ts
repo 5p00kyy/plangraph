@@ -12,6 +12,16 @@ const subscribe = (cb: () => void) => {
 /** True while the viewport is phone-sized; follows rotation and window resizes. */
 export const useIsPhone = () => useSyncExternalStore(subscribe, () => window.matchMedia(PHONE_MQ).matches, () => false)
 
+/** Whether a phone fold heading's right edge (count and fold arrow) would
+ *  sit under the floating New plan + at its current scroll position.
+ *  Only then may the heading reserve room on the right; at every other
+ *  scroll the count and arrow stay where they always were. */
+export interface RectLike { top: number; bottom: number; left: number; right: number }
+export function inFabZone(heading: RectLike, fab: RectLike | null): boolean {
+  if (!fab) return false
+  return heading.bottom > fab.top && heading.top < fab.bottom && heading.right > fab.left
+}
+
 export type PhoneTab = 'plans' | 'plan' | 'factory' | 'graph' | 'more'
 
 /** The round phone + for a new plan from a goal. On an empty plan it would be a
