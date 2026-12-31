@@ -54,6 +54,29 @@ def test_a_chosen_folder_is_never_created_for_the_user(home, monkeypatch, tmp_pa
     assert settings.plans_dir() == tmp_path / "chosen"
 
 
+def test_chosen_empty_existing_folder_gets_the_example(home, monkeypatch, tmp_path):
+    chosen = tmp_path / "chosen"; chosen.mkdir()
+    monkeypatch.setenv("PLANGRAPH_VAULT", str(chosen))
+    assert settings.ensure_plans_dir() == chosen
+    ex = chosen / "first-plan.md"
+    assert ex.is_file() and ex.read_text().startswith("---\ntype: plan")
+    ex.write_text("edited")
+    assert settings.ensure_plans_dir() is None and ex.read_text() == "edited"
+    monkeypatch.delenv("PLANGRAPH_VAULT")
+    other = tmp_path / "saved"; other.mkdir()
+    settings.save({"vault": str(other)})
+    assert settings.ensure_plans_dir() == other
+    assert (other / "first-plan.md").is_file()
+
+
+def test_chosen_nonempty_existing_folder_is_left_alone(home, monkeypatch, tmp_path):
+    chosen = tmp_path / "chosen"; chosen.mkdir()
+    (chosen / "mine.md").write_text("# mine\n")
+    monkeypatch.setenv("PLANGRAPH_VAULT", str(chosen))
+    assert settings.ensure_plans_dir() is None
+    assert [p.name for p in chosen.iterdir()] == ["mine.md"]
+
+
 def test_every_entry_point_uses_the_one_resolver(home, monkeypatch):
     from plangraph import api, cli, holdout, mcp_server, service
     monkeypatch.setenv("PLANGRAPH_VAULT", str(home / "elsewhere"))
