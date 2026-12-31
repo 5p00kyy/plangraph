@@ -16,5 +16,6 @@
 .gs-step .btn.sm { margin-top: 8px }
 .gs-actions { display: flex; align-items: center; gap: 8px; margin-top: 14px }
 .gs-modal { width: min(640px, 94vw) }
+.gs-modal .modal-body { flex: 1; min-height: 0; overflow: auto; padding-bottom: 12px }
+.gs-footer { flex: none; margin-top: 0; padding: 12px 18px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--raised) }
 @media (max-width: 700px) { .gs-actions { flex-wrap: wrap } .gs-cmd .icon-btn { width: 40px; height: 40px } }
-.gs-modal .modal-body { padding-bottom: 12px }
