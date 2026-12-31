@@ -86,15 +86,34 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def _fmt_field(key: str, value) -> list[str]:
+    """One `key:: value` line per value. A newline or carriage return in the key
+    or in a value would close the line early and write stray `key::` lines that
+    load_plan reads back as fields nobody set, so it is rejected instead.
+    `prepared` and `you_do` alone split on line breaks on purpose: one string
+    with line breaks is several lines (a raw break would drop the rest into the note)."""
+    if "\n" in str(key) or "\r" in str(key):
+        raise OpError(f"Field {key!r} may not contain newlines or carriage returns")
     if value is None:
         return []
+
+    def _check(v) -> None:
+        if "\n" in str(v) or "\r" in str(v):
+            raise OpError(f"Field {key!r} may not contain newlines or carriage returns")
+
     if key in LINE_FIELDS:
         vals = value if isinstance(value, list) else [value]
-        if key in ("prepared", "you_do"):   # one string with line breaks is several lines (a raw break would drop the rest into the note)
+        if key in ("prepared", "you_do"):
             vals = [ln for v in vals for ln in str(v).splitlines()]
+        else:
+            for v in vals:
+                _check(v)
         return [f"{key}:: {v}" for v in vals if str(v).strip()]
     if isinstance(value, list):
+        for v in value:
+            _check(v)
         value = ", ".join(str(v) for v in value if str(v).strip())
+    else:
+        _check(value)
     return [f"{key}:: {value}"] if str(value).strip() else []
 
 
