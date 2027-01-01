@@ -297,6 +297,11 @@ def plans_dir() -> Path:
     return Path(str(get("vault") or DEFAULT_PLANS)).expanduser()
 
 
+def example_plan_path() -> Path:
+    """The bundled example plan, inside the installed package, so it is there however the plans folder is set."""
+    return Path(__file__).parent / "examples" / "first-plan.md"
+
+
 _WARNED: set = set()          # one warning per process, however many entry points call ensure_plans_dir
 
 
@@ -343,7 +348,7 @@ def ensure_plans_dir() -> Path | None:
             d.mkdir(parents=True, exist_ok=True)
         if any(d.iterdir()):
             return d if created else None
-        example = Path(__file__).parent / "examples" / "first-plan.md"
+        example = example_plan_path()
         if example.is_file():
             (d / "first-plan.md").write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
     except OSError:
