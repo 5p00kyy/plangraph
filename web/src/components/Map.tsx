@@ -14,7 +14,7 @@ import { ticketWord, keepsBright } from '../task-state'
 import { HUMAN_KINDS, OPEN, blockedByText, heldText, kindLabel, nodeStatusWord, readyWord, statusLabel, unlocks } from '../plan-text'
 import { Glyph, base } from './ui'
 import { farTitleBudget, fitTitle, showsKindBadge } from '../human'
-import { useIsPhone } from '../phone'
+import { graphPanHint, useIsPhone } from '../phone'
 import { FIT_PAD, fitScale } from '../fit'
 
 export interface MapHandle { fit: () => void; focusNow: () => void; flyTo: (id: string) => void }
@@ -364,6 +364,10 @@ const PlanMap = forwardRef<MapHandle, Props>(function PlanMap(p, ref) {
       '--ft': px(view.y + y0 * view.k < -2 ? FADE : 0), '--fb': px(view.y + y1 * view.k > view.h + 2 ? FADE : 0),
     } as CSSProperties
   })()
+  // the fade alone says "more this way" only once you have found it: on a phone,
+  // where the graph is wider than the screen, say it in words beside the graph
+  const panHint = graphPanHint(phone, { x: view.x, k: view.k, w: view.w },
+    leaves.length ? { x0: Math.min(...leaves.map((b) => b.x)), x1: Math.max(...leaves.map((b) => b.x + b.w)) } : null)
 
   return (
     <MotionConfig reducedMotion="user">
@@ -413,6 +417,7 @@ const PlanMap = forwardRef<MapHandle, Props>(function PlanMap(p, ref) {
         })}
       </div>
       </div>
+      {panHint && <div className="graph-pan-hint" data-testid="graph-pan-hint" role="status">Drag sideways to see the rest</div>}
       <MiniMap scene={scene} ix={ix} view={view} onPan={(x, y) => {
         const el = wrap.current; if (!el || !zb.current) return
         const k = tf.current.k

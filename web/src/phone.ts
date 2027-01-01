@@ -22,6 +22,15 @@ export function inFabZone(heading: RectLike, fab: RectLike | null): boolean {
   return heading.bottom > fab.top && heading.top < fab.bottom && heading.right > fab.left
 }
 
+/** Whether a phone graph has content past a horizontal edge of the view, so a
+ *  sideways drag would reveal more. Desktop never shows the hint: its graph
+ *  has the minimap and the tools for that. A view that has not been measured
+ *  yet, or that already shows everything, needs no hint. */
+export function graphPanHint(phone: boolean, view: { x: number; k: number; w: number }, extent: { x0: number; x1: number } | null): boolean {
+  if (!phone || !extent || view.w <= 0) return false
+  return view.x + extent.x0 * view.k < -2 || view.x + extent.x1 * view.k > view.w + 2
+}
+
 export type PhoneTab = 'plans' | 'plan' | 'factory' | 'graph' | 'more'
 
 /** The round phone + for a new plan from a goal. On an empty plan it would be a
