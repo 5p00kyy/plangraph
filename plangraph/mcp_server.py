@@ -452,11 +452,22 @@ def plan_check(path: str, cap: int | None = None) -> str:
     return _fit(out, cap, "... {hidden} more checks: plan(node) for one")
 
 
-def plan_list() -> str:
+def plan_list(for_cli: bool = False) -> str:
     """List every plan in the vault (markdown files with frontmatter `type: plan`) with progress and health.
-    (reached through the plan tool, action 'list')"""
+    (reached through the plan tool, action 'list'; the CLI passes for_cli=True so an empty vault
+    names a command a terminal user can type, not the MCP-only plan_create)"""
     rows = svc.list_plans()
     if not rows:
+        if for_cli:
+            from pathlib import Path
+
+            from . import settings
+            example = settings.example_plan_path()
+            tail = (f'Make one with plangraph new <path.md> --goal "..." (needs Hermes), '
+                    f"or copy the example plan {example} and edit it.")
+            if not Path(svc.VAULT).exists():
+                return f"The plans folder {svc.VAULT} does not exist. No plans yet. {tail}"
+            return f"No plans yet. {tail}"
         return "No plans. Create one with plan_create."
     return "\n".join(f"- {r.get('title') or r['path']} ({r['path']}): "
                      + (f"{r['done']}/{r['leaves']} done, {r['ready']} ready, {r['errors']}E {r['warnings']}W"

@@ -487,7 +487,7 @@ def _main(argv: list[str] | None = None) -> int:
     out: str = ""
 
     if a.cmd == "list":
-        out = m.plan_list()
+        out = m.plan_list(for_cli=True)
     elif a.cmd == "show":
         out = m.plan_show(a.path, a.focus, a.depth)
     elif a.cmd == "next":
