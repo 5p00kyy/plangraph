@@ -369,7 +369,7 @@ def _main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true", help="the same data as JSON")
     s = sub.add_parser("add")
     s.add_argument("path")
-    s.add_argument("parent")
+    s.add_argument("parent", help="node id to add under; root for a top-level task")
     s.add_argument("title")
     s.add_argument("--accept", action="append", default=[], help="acceptance line (repeatable)")
     s.add_argument("--code", action="append", default=[], help="code anchor (repeatable)")

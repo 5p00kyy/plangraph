@@ -408,6 +408,8 @@ class Editor:
         self.log.append(f"{n.id} description")
 
     def _add(self, parent_id: str, title: str, fields: dict, desc: str, after: str | None) -> str:
+        if not str(parent_id or "").strip():
+            raise OpError(f"No node '{parent_id}' (empty parent): use root for a top-level task")
         par = self.node(parent_id)
         # a node whose children live in another file appends into that file
         target_file, level = par.file, par.level + 1

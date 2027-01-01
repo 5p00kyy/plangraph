@@ -199,7 +199,7 @@ Everything has a default; change only what you need.
 | `plangraph next <plan>` | What is ready to start, in dispatch order |
 | `plangraph check <plan>` | Health check: cycles, missing checks, oversized tasks, drift. Exits 1 when it prints an `[error]`; warnings and hints alone exit 0 |
 | `plangraph new <path.md> --goal "..."` | Draft a plan from a goal paragraph |
-| `plangraph add` / `apply` | Edit a plan; every edit can be a dry run first |
+| `plangraph add <plan> <parent> <title>` / `apply` | Add a task under a parent node id, or `root` for a top-level task; edit a plan; every edit can be a dry run first |
 | `plangraph brief <plan> <node>` | The brief a builder gets for one task |
 | `plangraph dispatch <plan> --board <board> --assignee builder` | Preview sending ready tasks to builders; add `--go` to create the cards. Both `--board` and `--assignee` are required; dispatch has no default board. New plans copy the `plans.board` setting (`default` unless changed) into their board line; dispatch does not read the setting, only `--board` |
 | `plangraph verify <plan> <node>` | Run a task's checks |
