@@ -7,6 +7,7 @@ All notable changes to plangraph are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Applying the same `add` ops twice no longer adds copies as `alpha-2`, `beta-2` and so on. When a task to add has the same id, or a title that differs only in case or surrounding spaces, as a task already under the same parent, the dry run and the write both say plainly that it is already there and add nothing. A task with the same title under a different parent still adds.
 - An existing empty plans folder that you chose with PLANGRAPH_VAULT or in Settings now gets the example `first-plan.md` on first run, as the default folder does, so `list` and `check` show it. Before, it stayed empty and `list` said No plans. A chosen folder that does not exist is still never created, and one that already has files is left alone.
 - Setting a task field to a value with a newline or carriage return is now refused by name instead of writing stray `key::` lines that read back as fields nobody set. Before, a `status` value like `next` plus a `needs::` line set the task to both `next` and `done` and gave it a need. `prepared::` and `you_do::` still split on line breaks on purpose, and normal values are unchanged.
 - `plangraph gaps` now tells you to set `repo:` in a plan's frontmatter, not `repo::`, and a `repo::` line in the frontmatter is reported as the wrong form with the path shown clean. Before, the advice named the per-task form, and `repo:: ~/src/hello` in the frontmatter was read as the path `: ~/src/hello`. A per-task `repo::` line still works.
