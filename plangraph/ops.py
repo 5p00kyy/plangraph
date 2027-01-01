@@ -448,6 +448,22 @@ class Editor:
         _check_title(title)
         _check_desc(desc)
         par = self.node(parent_id)
+        # Resolve `after` before the duplicate check below, so a bad `after`
+        # raises as before instead of being masked by an already-there warning.
+        after_node = self.node(after) if after else None
+        # Applying the same ops twice must not add copies: a child of this
+        # parent with the same id or the same title is already there. Only
+        # direct children count; the same title under another parent is a
+        # different task and still adds.
+        requested_id = slugify(fields.get("id")) if fields.get("id") else slugify(title)
+        for child_id in par.children:
+            child = self.plan.nodes[child_id]
+            if child.id == requested_id or child.title.strip().casefold() == str(title).strip().casefold():
+                msg = (f"'{title}' [{requested_id}] is already there under {par.id} "
+                       f"(as '{child.title}' [{child.id}]); not added again")
+                self.warnings.append(msg)
+                self.log.append(msg)
+                return child.id
         # a node whose children live in another file appends into that file
         target_file, level = par.file, par.level + 1
         if par.f("plan"):
@@ -458,9 +474,8 @@ class Editor:
         if level > 6:
             raise OpError("Markdown only has six heading levels; push detail into a plan:: file")
         lines = self._lines(target_file)
-        if after:
-            a = self.node(after)
-            at = a.end
+        if after_node is not None:
+            at = after_node.end
         elif target_file != par.file:
             at = len(lines)
         else:
