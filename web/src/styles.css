@@ -1026,6 +1026,8 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical } .input.t { f
   .map-tools { bottom: 12px; left: 12px } .map-tools .tool, .map-tools button { min-width: 48px; height: 48px }
   .ph-graph > * { max-width: 100% }
   .ph-hint { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 6; padding: 10px 14px; border: 1px solid var(--primary); border-radius: 10px; background: var(--raised); box-shadow: var(--shadow); font-size: 15px }
+  /* beside the graph at the cut right edge, above the cards and below the tools: the fade alone is not a hint */
+  .graph-pan-hint { position: absolute; right: 10px; top: 10px; z-index: 5; padding: 8px 12px; border: 1px solid var(--line-3); border-radius: 999px; background: var(--raised); box-shadow: var(--shadow); font-size: 13.5px; font-weight: 600; color: var(--text); pointer-events: none; white-space: nowrap }
   .ph-graph .legend, .ph-graph .minimap { display: none }
   /* zoomed out on a phone: keep card and branch titles near 12px on screen; two lines while they fit ('far mid'),
      one line at the deepest zoom-out ('far veryfar') */
