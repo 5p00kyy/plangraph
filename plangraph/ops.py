@@ -51,8 +51,8 @@ import tempfile
 from pathlib import Path
 
 from . import journal
-from .model import (FENCE_RE, HEADING_RE, LINE_FIELDS, LIST_FIELDS, Plan, load_plan, resolve_link, resolve_need,
-                    sha, slugify)
+from .model import (FENCE_RE, FIELD_RE, HEADING_RE, LINE_FIELDS, LIST_FIELDS, Plan, load_plan, resolve_link,
+                    resolve_need, sha, slugify)
 
 FIELD_ORDER = ["id", "kind", "status", "size", "owner", "needs", "code", "accept", "turn", "why", "prepared", "you_do", "option", "answer", "card", "branch", "plan"]
 
@@ -127,7 +127,40 @@ def _meta_value(key: str, value) -> str:
     return s.strip()
 
 
+def _check_title(title) -> None:
+    """A title is one heading line. A newline or carriage return would write extra heading and
+    field lines into the plan, so it is refused before anything is changed."""
+    if "\n" in str(title) or "\r" in str(title):
+        raise OpError("Title may not contain a newline or carriage return: a title is one heading line")
+
+
+def _check_desc(desc) -> None:
+    """A description line the parser would read as a field or a heading would change the node's
+    fields or add a task, so it is refused unless it sits inside a fenced block (the parser
+    skips fenced lines, and so does this check, tracking fences the same way)."""
+    fenced = False
+    # Check as written and parsed, not as given: writers strip() (an indented first
+    # line lands at column 0) and load_plan uses universal newlines (a bare CR is a break).
+    written = str(desc or "").strip().replace("\r\n", "\n").replace("\r", "\n")
+    for line in written.split("\n"):
+        if FENCE_RE.match(line):
+            fenced = not fenced
+        elif not fenced and HEADING_RE.match(line):
+            raise OpError(f"Description line {line!r} would be read as a heading; "
+                          "put it in a fenced code block (```) instead")
+        elif not fenced and FIELD_RE.match(line):
+            raise OpError(f"Description line {line!r} would be read as a field; "
+                          "put it in a fenced code block (```) instead")
+    if fenced:
+        # An unclosed fence swallows every following heading in the file when
+        # the plan is parsed, so the nodes below this one vanish.
+        raise OpError("Description ends with a fence still open; close the fence "
+                      "with a ``` or ~~~ line before the end of the description")
+
+
 def _section_lines(title: str, level: int, fields: dict, desc: str = "") -> list[str]:
+    _check_title(title)
+    _check_desc(desc)
     out = ["", "#" * level + " " + title.strip()]
     keys = sorted(fields, key=lambda k: (FIELD_ORDER.index(k) if k in FIELD_ORDER else 99, k))
     for k in keys:
@@ -305,6 +338,7 @@ class Editor:
         elif kind == "desc":
             self._set_desc(op["node"], op.get("text", ""))
         elif kind == "rename":
+            _check_title(op["title"])
             n = self.node(op["node"])
             if n.id == "root":
                 raise OpError("Rename the plan by editing its H1")
@@ -398,6 +432,7 @@ class Editor:
         self.log.append(f"undid {e['rev']}")
 
     def _set_desc(self, nid: str, text: str) -> None:
+        _check_desc(text)
         n = self.node(nid)
         lines = self._lines(n.file)
         field_idx = {i for v in n.field_lines.values() for i in v}
@@ -410,6 +445,8 @@ class Editor:
     def _add(self, parent_id: str, title: str, fields: dict, desc: str, after: str | None) -> str:
         if not str(parent_id or "").strip():
             raise OpError(f"No node '{parent_id}' (empty parent): use root for a top-level task")
+        _check_title(title)
+        _check_desc(desc)
         par = self.node(parent_id)
         # a node whose children live in another file appends into that file
         target_file, level = par.file, par.level + 1
