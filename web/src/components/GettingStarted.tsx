@@ -11,22 +11,29 @@ interface ViewProps {
   doc: Doc; embedded: boolean; busy: boolean; copied: string | null
   onCopy: (id: string, command: string) => void; onRecheck: () => void; onSkip: () => void
   onScreen: (screen: string) => void; onMakePlan: () => void; onShowAgain: () => void
+  actions?: boolean
+}
+
+function GsActions({ doc, embedded, busy, onRecheck, onSkip, onMakePlan, pinned = false }: {
+  doc: Doc | null; embedded: boolean; busy: boolean; onRecheck: () => void; onSkip: () => void; onMakePlan: () => void; pinned?: boolean
+}) {
+  return <div className={pinned ? 'gs-actions gs-footer' : 'gs-actions'}>
+    {doc?.all_ok && <button className="btn primary" data-testid="gs-make-plan" onClick={onMakePlan}>Make your first plan</button>}
+    <button className="btn" data-testid="gs-recheck" disabled={busy} onClick={onRecheck}>Check again</button>
+    <span className="grow" />
+    {!embedded && <button className="link" data-testid="gs-skip" onClick={onSkip}>Skip for now</button>}
+  </div>
 }
 
 /** The markup alone, so it can be rendered and read without a browser. */
-export function GettingStartedView({ doc, embedded, busy, copied, onCopy, onRecheck, onSkip, onScreen, onMakePlan, onShowAgain }: ViewProps) {
+export function GettingStartedView({ doc, embedded, busy, copied, onCopy, onRecheck, onSkip, onScreen, onMakePlan, onShowAgain, actions = true }: ViewProps) {
   return <section className="gs" data-testid="getting-started">
     <p className="gs-lede">Plangraph hands each task to an agent that runs in Hermes. These six things need to be in place first, and each tick is checked on this machine, not marked by hand.{!embedded && ' Skip it and it stays under Settings > Getting started.'} <span className="gs-count" data-testid="gs-count">{tickedWord(doc.steps)} done</span>{doc.quick && <span className="dim" data-testid="gs-checking"> Checking the rest…</span>}</p>
     {embedded && doc.dismissed && <p className="hint" data-testid="gs-skipped">You skipped this on start, so it no longer opens by itself. <button className="link" onClick={onShowAgain} data-testid="gs-show-again">Show it on start again</button></p>}
     <ol className="gs-list">
       {doc.steps.map((s) => <Step key={s.id} s={s} copied={copied} onCopy={onCopy} onScreen={onScreen} />)}
     </ol>
-    <div className="gs-actions">
-      {doc.all_ok && <button className="btn primary" data-testid="gs-make-plan" onClick={onMakePlan}>Make your first plan</button>}
-      <button className="btn" data-testid="gs-recheck" disabled={busy} onClick={onRecheck}>Check again</button>
-      <span className="grow" />
-      {!embedded && <button className="link" data-testid="gs-skip" onClick={onSkip}>Skip for now</button>}
-    </div>
+    {actions && <GsActions doc={doc} embedded={embedded} busy={busy} onRecheck={onRecheck} onSkip={onSkip} onMakePlan={onMakePlan} />}
   </section>
 }
 
@@ -102,13 +109,14 @@ export default function GettingStarted({ embedded = false, initial = null, onClo
     : <>
       {err && <p className="hint warn" role="alert">{err}</p>}
       <GettingStartedView doc={doc} embedded={embedded} busy={busy} copied={copied} onCopy={(id, c) => void copy(id, c)} onRecheck={() => void load(true)}
-        onSkip={() => void skip()} onScreen={onScreen} onMakePlan={onMakePlan} onShowAgain={() => void showAgain()} />
+        onSkip={() => void skip()} onScreen={onScreen} onMakePlan={onMakePlan} onShowAgain={() => void showAgain()} actions={embedded} />
     </>
   if (embedded) return body
   return <div className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.() }}>
     <div className="modal gs-modal" role="dialog" aria-label="Getting started" data-testid="getting-started-dialog">
       <div className="modal-head"><h3>Getting started</h3><span className="grow" /><button className="icon-btn" onClick={onClose} aria-label="Close">×</button></div>
       <div className="modal-body">{body}</div>
+      <GsActions doc={doc} embedded={false} busy={busy} onRecheck={() => void load(true)} onSkip={() => void skip()} onMakePlan={onMakePlan} pinned />
     </div>
   </div>
 }
