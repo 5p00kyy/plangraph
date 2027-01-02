@@ -64,6 +64,8 @@ It runs:
 
 The task can be named by its id or its title. Taking writes `taken::` and `taken_at::` on the task and pushes that to the `plan` branch. Only ready tasks can be taken; a decision is answered by either person without taking it. One person can hold up to three open tasks at once, and `hold_limit:` in the plan's frontmatter changes the number for both.
 
+The last line of `take` names the branch to use if you build the task yourself, such as `feat/show-time`, so the plan knows the pull request is for that task. A pull request whose title is exactly a task's title (case and surrounding spaces ignored) counts the same way when only one task has that title, and plangraph still asks whether the task is done while it is open.
+
 From then on the other person's plangraph will not offer or start it. `plangraph next` (and the shared-plan panel at the top of Home) leads with three groups. On alice's copy:
 
 ```

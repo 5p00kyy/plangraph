@@ -206,7 +206,9 @@ def test_cli_take_takes_the_task_clears_the_suggestion_and_shows_its_commands(la
     assert code == 0, out
     lines = out.splitlines()
     assert re.fullmatch(r"Took First task \[first\] as alice, [A-Z][a-z]+ \d\d:\d\d\.", lines[0]), lines[0]
-    assert lines[1:] == ["It runs:", "- pytest -q tests/test_first.py", "- pytest -q plan-test"]
+    assert lines[1:] == ["It runs:", "- pytest -q tests/test_first.py", "- pytest -q plan-test",
+                         "Building it yourself? Name the branch feat/first, so the plan knows the "
+                         "pull request is for this task."]
     text = (lab.vault / REL).read_text(encoding="utf-8")
     first = _section(text, "First task")
     assert "taken:: alice" in first and "taken_at::" in first and "suggested::" not in first
@@ -247,6 +249,47 @@ def test_cli_take_refuses_a_token_that_matches_two_tasks_and_names_both(lab, cap
     assert "Billing page" in out if case == "renamed" else "Fix the door" in out
     assert (lab.vault / REL).read_text(encoding="utf-8") == before      # neither was taken
     assert lab.pushes == []
+
+
+BRANCH_LINE_TEXT = """---
+type: plan
+---
+# Branch names
+
+## Fix the landing lock
+id:: landing-lock
+status:: next
+accept:: run: true
+
+## Add the time picker
+id:: show-time
+status:: next
+accept:: run: true
+"""
+
+
+def test_take_on_a_shared_plan_names_the_branch_to_build_by_hand(lab, capsys):
+    _put(BRANCH_LINE_TEXT)
+    _share(lab, BRANCH_LINE_TEXT)
+
+    code, out = _run(capsys, "take", REL, "landing-lock")
+    assert code == 0, out
+    assert out.splitlines()[-1] == (
+        "Building it yourself? Name the branch fix/landing-lock, so the plan knows the pull "
+        "request is for this task.")
+
+    out = m.plan("take", {"path": REL, "id": "show-time"})
+    assert out.splitlines()[-1] == (
+        "Building it yourself? Name the branch feat/show-time, so the plan knows the pull "
+        "request is for this task.")
+
+
+def test_take_on_a_plan_that_is_not_shared_names_no_branch(lab, capsys):
+    _put(BRANCH_LINE_TEXT)
+    code, out = _run(capsys, "take", REL, "show-time")
+    assert code == 0, out
+    assert out.startswith("Took Add the time picker [show-time] as alice"), out
+    assert "Building it yourself?" not in out and "feat/" not in out
 
 
 def test_a_bracketed_id_names_a_task_whose_id_is_another_tasks_title(lab, capsys):
