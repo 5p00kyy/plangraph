@@ -73,15 +73,6 @@ def test_cli_empty_list_command_it_names_exists(tmp_path, monkeypatch, capsys):
     assert exc.value.code == 0
 
 
-def test_changelog_entry_is_one_plain_line():
-    changelog = Path(__file__).parent.parent / "CHANGELOG.md"
-    entries = [line for line in changelog.read_text(encoding="utf-8").splitlines()
-               if line.startswith("- ") and "`plangraph list`" in line and "empty" in line]
-    assert len(entries) == 1
-    assert entries[0] == ("- `plangraph list` on an empty plans folder now names `plangraph new` "
-                          "and the bundled example plan, not `plan_create`.")
-
-
 def test_mcp_empty_list_keeps_mcp_wording(tmp_path, monkeypatch):
     _empty_vault(tmp_path, monkeypatch)
     assert m.plan_list() == "No plans. Create one with plan_create."

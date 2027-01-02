@@ -35,6 +35,7 @@ Starting a plan:
 - An empty plans folder you chose yourself gets the example plan, as the default folder does.
 - Without Hermes Agent, `plangraph new` says that drafting needs it and points to the example plan. It used to tell you to run the same command again.
 - An empty plan says so and has one clear "Add a task" button.
+- `plangraph list` on an empty plans folder names `plangraph new` and the example plan. It used to name a command that only agents have.
 
 On a phone:
 - The plan page counts each task once and lists all of them. It used to stop at six.
