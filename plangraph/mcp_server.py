@@ -289,6 +289,18 @@ def _shared_groups(v: dict) -> list[str] | None:
     return lines
 
 
+def _fresh(path: str) -> list[str]:
+    """Pull a shared plan before it is read; the line to lead with when GitHub can't be reached, else []."""
+    from datetime import datetime
+
+    from . import shared
+    s = shared.refresh_for_read(svc._require_plan(path))
+    if s is None or not s.offline_since:
+        return []
+    at = f" from {datetime.fromtimestamp(s.reached_at):%d %b %H:%M}" if s.reached_at else ""
+    return [f"GitHub can't be reached, so this is the last copy{at}.", ""]
+
+
 def _next_lines(v: dict) -> list[str]:
     """Ready-now counts plus the top items with ids, then the waves and code clashes (all fetchable).
     On a shared plan the three groups (yours, free, what the other person has) lead instead of the
@@ -334,8 +346,9 @@ def plan_next(path: str, cap: int | None = None) -> str:
     """What can start now plus safe dispatch waves (no shared code in a wave). cap: bound the answer
     to `cap` chars with a fetch pointer (the MCP tool passes one; the CLI and direct callers stay
     unbounded). (the MCP surface registers the bounded form below)"""
+    old = _fresh(path)
     v = svc.view(path)
-    lines = _next_lines(v)
+    lines = old + _next_lines(v)
     if cap is None:
         return "\n".join(lines)
     return _fit(lines, cap, "... {hidden} more lines: plan_show(focus=...) for the tree, plan(node) for one")
@@ -479,6 +492,7 @@ def plan_check(path: str, cap: int | None = None) -> str:
     block (what the code map shows the plan does not cover) leads the answer, ahead of the cap.
     cap: bound the answer to `cap` chars with a fetch pointer (the MCP tool passes one; the CLI
     stays unbounded)."""
+    _fresh(path)
     v = svc.view(path)
     out = _gap_block(v["path"])
     by = {n["id"]: n for n in v["nodes"]}
@@ -527,8 +541,9 @@ def plan_show(path: str, focus: str = "", depth: int = 3, cap: int | None = None
     """Plan outline: status, progress, critical path, cards, drift. focus: node id; depth: levels;
     cap: bound the outline part to `cap` chars with a fetch pointer (the MCP tool passes one;
     the CLI and direct callers stay unbounded). (the MCP surface registers the bounded form below)"""
+    old = _fresh(path)
     v = svc.view(path)
-    sum_txt = _summary(v)
+    sum_txt = "\n".join(old + [_summary(v)])
     ol = _outline_lines(v, focus or None, depth)
     if cap is None:
         return sum_txt + "\n\n" + "\n".join(ol)
@@ -552,9 +567,10 @@ def _clash_files(c: dict) -> list[str]:
 def plan_node(path: str, id: str) -> str:
     """Everything about one node: fields, live card/branch state, upstream/downstream, code impact, clashes.
     (detail on request — reached through the plan tool, action 'node')"""
+    old = _fresh(path)
     d = svc.node_detail(path, id)
     n = d["node"]
-    out = [f"{n['title']} [{n['id']}] {n['eff']} kind={n['kind']} size={n['size'] or '-'} owner={n['owner'] or '-'}",
+    out = old + [f"{n['title']} [{n['id']}] {n['eff']} kind={n['kind']} size={n['size'] or '-'} owner={n['owner'] or '-'}",
            "Path: " + " > ".join(a["title"] for a in d["path_to_root"]),
            f"File: {n['file']}:{n['line']}"]
     if n["desc"]:
@@ -714,6 +730,7 @@ def plan_add_tool(path: str, parent: str, title: str, fields: dict = {}, dry_run
 @_safe
 def plan_brief(path: str, id: str) -> str:
     """Brief for a node: goal, acceptance, files, decisions, stop rules."""
+    _fresh(path)
     return svc.brief(path, id)
 
 

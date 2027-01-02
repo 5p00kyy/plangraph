@@ -34,7 +34,7 @@ Opened Shared/demo.md from alice/demo.
 Your checkout is /srv/bo/demo. Autonomy is off, so nothing starts building.
 ```
 
-`alice/demo` is GitHub's `owner/repo`; for a repository elsewhere, give its URL. plangraph looks for a clone under your code folder (**Settings > General > Code folder**) whose `origin` is that repository. When it cannot find one it asks for the path: `plangraph open alice/demo --checkout <path to your clone>`.
+`alice/demo` is GitHub's `owner/repo`; for a repository elsewhere, give its URL. plangraph uses the login your own clone of the repository uses, then https, then ssh. plangraph looks for a clone under your code folder (**Settings > General > Code folder**) whose `origin` is that repository. When it cannot find one it asks for the path: `plangraph open alice/demo --checkout <path to your clone>`.
 
 The plan arrives as `Shared/demo.md` in your plans folder, with your `repo` set to your clone and `autonomy` off, so opening someone else's plan never starts building. Running `open` again on the machine that opened the plan pulls the newest plan; it never pushes your copy over the other person's.
 
@@ -161,7 +161,7 @@ Upstream: -
 Downstream: -
 ```
 
-On the command line `node` reads the copy on your machine, so the other person sees a finished task once their copy is refreshed: the app refreshes each shared plan once a minute while it is open, and their next change pulls the newest plan first. The person who opened the plan can also run `plangraph open` again to pull it. On the machine that shared the plan `open` again is refused ("This computer already shares this repository at Projects/App.md"), so that copy is refreshed by the app or by its next change. Until then `node` shows the older copy.
+Reading a shared plan on the command line, or from an agent, fetches the newest plan first, so `next`, `show`, `node`, `check` and `brief` list what the other person has just taken or finished. The app refreshes each shared plan once a minute while it is open. A plan file you have edited by hand is read as you left it, and the edit goes out on the next sync.
 
 If GitHub can't be reached when it is time to tick a finished task done, the merge stands. The `status:: done` tick is kept as owed and shown as "Merged. Telling the plan as soon as GitHub answers."; the task is not sent again, and the tick goes out on a later factory check when GitHub answers. If the other person removed the task from the plan meanwhile, the owed tick is dropped.
 
@@ -190,7 +190,7 @@ The plan in your plans folder is still an ordinary Markdown file. Edit it by han
 
 ## Who can change the plan
 
-Anyone who can push to the repository can change the plan. There are no accounts, roles or permissions on the plan: a person is their GitHub username, and the repository's push access is the permission. Anyone with push access can edit the plan, take or hand back tasks, and change the commands tasks run, through plangraph or with git. Taking is a note on the task (`taken::`), not a lock on the repository: plangraph on both machines respects it, but a person with push access can change it.
+Anyone who can push to the repository can change the plan. There are no accounts, roles or permissions on the plan: a person is their GitHub username, and the repository's push access is the permission. Anyone with push access can edit the plan, take or hand back tasks, and change the commands tasks run, through plangraph or with git. plangraph refuses to remove, drop or split a task the other person has taken, and says to ask them to hand it back; if they can't, edit the plan file by hand. Taking is a note on the task (`taken::`), not a lock on the repository: plangraph on both machines respects it, but a person with push access can change it.
 
 The plan lives on the `plan` branch of the repository. On a public repository the plan is public: anyone can read `PLAN.md` and its commit history, including task text, who has taken what, and every command. Do not put secrets in a plan. On a private repository, anyone who can read the repository can read it.
 
@@ -204,7 +204,7 @@ Any change you make through plangraph while GitHub can't be reached (a take, han
 ERROR: GitHub can't be reached, so this change wasn't made. The plan is as it was.
 ```
 
-`share` says "GitHub can't be reached, so the plan wasn't shared." and `open` says "GitHub can't be reached, so the plan wasn't opened." Each is followed by git's own error text. A hand edit to the plan file while offline stays in your plans folder and goes out on the next sync: as a commit if the other person has not changed the plan, otherwise saved beside it as above. When GitHub answers again, the next sync brings the other person's changes in: the app checks each shared plan once a minute while it is open, and every change you make pulls the newest plan first. A read on the command line (`next`, `show`) shows the copy on your machine; the next write pulls the newest plan first.
+`share` says "GitHub can't be reached, so the plan wasn't shared." and `open` says "GitHub can't be reached, so the plan wasn't opened." Each is followed by git's own error text. A hand edit to the plan file while offline stays in your plans folder and goes out on the next sync: as a commit if the other person has not changed the plan, otherwise saved beside it as above. When GitHub answers again, the next sync brings the other person's changes in: the app checks each shared plan once a minute while it is open, and every change you make pulls the newest plan first. Until then a read on the command line shows the last copy and starts with "GitHub can't be reached, so this is the last copy from 02 Jan 14:05."
 
 ## A note on the examples
 

@@ -78,11 +78,12 @@ def previous_model(tmp_path):
         pytest.skip(f"{tag} has no plangraph/model.py (a shallow CI checkout?): {src.stderr.strip()}")
     path = tmp_path / "previous_model.py"
     path.write_text(src.stdout, encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("plangraph_previous_model", path)
+    spec = importlib.util.spec_from_file_location("plangraph._previous_model", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     # dataclasses resolve a class's string annotations through sys.modules[cls.__module__], so the
-    # module has to be registered before it runs; model.py imports nothing from plangraph itself.
+    # module has to be registered before it runs. Its name sits inside the package because model.py
+    # imports a neighbour lazily (`from . import localnotes`) from 0.5 on.
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod

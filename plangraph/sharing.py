@@ -188,6 +188,26 @@ def _find_clone(url: str) -> Path | None:
     return scan(root, 2)
 
 
+def _register_slug(rel: str, url: str, slug: str, checkout: str) -> shared.Shared:
+    """Register a plan opened as `owner/repo`. The way this machine's own clone reaches the repository comes
+    first, then https, then ssh, so a person signed in only one way never has to know which one a slug means.
+    When none works, what https answered is the one shown."""
+    urls = [url, f"git@github.com:{slug.removesuffix('.git')}.git"]
+    if checkout:
+        mine = shared._remote_url(Path(checkout))
+        if mine and _repo_key(mine) == _repo_key(url):
+            urls = [mine] + [u for u in urls if u != mine]
+    failed: dict[str, shared.Offline] = {}
+    for u in urls:
+        try:
+            return shared.register(rel, u)
+        except shared.Offline as e:
+            failed[u] = e
+            if "refused the login" not in str(e):
+                break                                 # no answer at all: another login won't help
+    raise failed.get(url) or next(iter(failed.values()))
+
+
 # ------------------------------------------------------------------ plain errors
 
 def _plain(exc: shared.Offline, what: str) -> ops.OpError:
@@ -608,8 +628,10 @@ def open_shared(repo_url_or_slug: str, checkout: str = "") -> dict:
             path.parent.mkdir(parents=True, exist_ok=True)
             ops._write_atomic(path, text)
     else:
+        raw = str(repo_url_or_slug or "").strip()
         try:
-            s = shared.register(rel, url)
+            s = _register_slug(rel, url, raw, chosen) if url == f"https://github.com/{raw}" else shared.register(rel, url)
+            url = s.url
         except shared.Offline as e:
             raise _plain(e, "opened") from None
         except ops.OpError as e:

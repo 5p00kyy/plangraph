@@ -969,6 +969,28 @@ def _plan_text(rel: str) -> str | None:
         return None
 
 
+def _guard_held(rel: str, ops: list[dict]) -> None:
+    """Refuse to delete, drop or split a task the other person has taken, or a section that holds one: they
+    are working on it. A finished task can go, and so can one this person holds."""
+    from . import taking
+    plan = None
+    for op in ops:
+        kind = op.get("op") if isinstance(op, dict) else None
+        if not (kind in ("remove", "split") or (kind == "status" and op.get("value") == "dropped")):
+            continue
+        plan = plan or load_plan(VAULT, rel)
+        nid = str(op.get("node") or "")
+        if nid not in plan.nodes:
+            continue                                  # the edit itself says so
+        for leaf in plan.leaves(nid):
+            n = plan.nodes[leaf]
+            who = taking.holder(n)
+            if who and not people.same(who, people.me()) and not taking._finished_status(plan, n):
+                does = {"remove": "removed", "split": "split"}.get(kind, "dropped")
+                raise OpError(f"{who} is working on '{n.title}', so it can't be {does}. "
+                              "Ask them to hand it back first.")
+
+
 def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
                   guard: Callable[[Plan], None] | None = None) -> dict:
     """Pull, edit the newest text, push, and only then journal, draw the canvas and write local notes.
@@ -1002,6 +1024,7 @@ def _apply_shared(rel: str, ops: list[dict], base: dict | None, actor: str,
             if guard is not None:
                 guard(load_plan(VAULT, rel))
             _guard_status_writes(rel, ops)
+            _guard_held(rel, ops)
             before = view(rel, overlays=False)
             try:
                 res, ed = apply_ops_holding_notes(VAULT, rel, ops, base=attempt_base)
@@ -1065,6 +1088,8 @@ def apply(path: str, ops: list[dict], base: dict | None = None, dry_run: bool = 
     if guard is not None:
         guard(load_plan(VAULT, rel))
     _guard_status_writes(rel, ops)
+    if rel_shared:
+        _guard_held(rel, ops)                         # the preview refuses what the write would
     before = view(rel, overlays=False)
     others_before = {o: view(o, overlays=False) for o in others} if not dry_run else {}
     res = apply_ops(VAULT, rel, ops, base=base, dry_run=dry_run)

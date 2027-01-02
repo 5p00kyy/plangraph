@@ -699,6 +699,32 @@ def refresh_due(every: float = 60.0) -> list[str]:
     return [rel for rel in due if rel in changed]
 
 
+def refresh_for_read(rel: str, every: float = 5.0) -> Shared | None:
+    """Bring a shared plan up to date before it is read on the command line or by an agent; its record after.
+
+    A read never publishes: a plan file with a hand edit is left as it is, and the edit goes out on the next
+    sync or change. A plan checked within `every` seconds (a minute while GitHub can't be reached) isn't asked
+    for again, so a run of reads costs one fetch. Never raises for the remote: the last copy is read instead,
+    and `offline_since` on the record says it may be behind. None when the plan isn't shared.
+    """
+    s = entry(rel)
+    if s is None or not (Path(s.clone) / ".git").exists():
+        return s
+    wait = 60.0 if s.offline_since else every
+    if s.checked is not None and 0 <= time.time() - s.checked < wait:
+        return s
+    try:
+        with locked(rel):
+            s = _need(rel)
+            text = _read_plan(_plan_path(rel))
+            if text is not None and sha(text) != s.seen:
+                return s
+            pull(rel)
+    except Exception:  # noqa: BLE001 - a read shows the last copy when the pull fails
+        pass
+    return entry(rel)
+
+
 # ------------------------------------------------------------- register
 
 def _norm_url(url: str) -> str:
