@@ -4,6 +4,7 @@ Two people who can both push to a repository can work from one plan. Each person
 
 Before you start:
 
+- Both of you need plangraph 0.5 or newer; 0.4 has no `open` command, so it can't open a shared plan.
 - Both of you need push access to the repository. There are no accounts or invitations: a person is their GitHub name, from **Settings > General > Your GitHub name**, or the login `gh` is signed in as when that setting is empty.
 - The plan's `repo:` line points at your clone of the repository, and that clone's `origin` remote is the repository you both push to.
 
@@ -35,7 +36,7 @@ Your checkout is /srv/bo/demo. Autonomy is off, so nothing starts building.
 
 `alice/demo` is GitHub's `owner/repo`; for a repository elsewhere, give its URL. plangraph looks for a clone under your code folder (**Settings > General > Code folder**) whose `origin` is that repository. When it cannot find one it asks for the path: `plangraph open alice/demo --checkout <path to your clone>`.
 
-The plan arrives as `Shared/demo.md` in your plans folder, with your `repo` set to your clone and `autonomy` off, so opening someone else's plan never starts building. Running `open` again pulls the newest plan; it never pushes your copy over the other person's.
+The plan arrives as `Shared/demo.md` in your plans folder, with your `repo` set to your clone and `autonomy` off, so opening someone else's plan never starts building. Running `open` again on the machine that opened the plan pulls the newest plan; it never pushes your copy over the other person's.
 
 From then on alice works on `Projects/App.md`, the plan she shared, and bo works on `Shared/demo.md`, the plan he opened. Each of you runs the commands below on your own copy.
 
@@ -45,7 +46,7 @@ Taking a task tells the other person it is yours and shows what it will run on y
 
 ```
 $ plangraph take Shared/demo.md first
-Took First task [first] as bo, Friday 14:53.
+Took First task [first] as bo, Saturday 11:04.
 It runs:
 - python3 -m pytest -q tests/test_first.py
 - python3 -m pytest -q
@@ -55,7 +56,7 @@ Alice takes the second task on the plan she shared:
 
 ```
 $ plangraph take Projects/App.md second
-Took Second task [second] as alice, Friday 14:53.
+Took Second task [second] as alice, Saturday 11:04.
 It runs:
 - python3 -m pytest -q tests/test_second.py
 - python3 -m pytest -q
@@ -82,7 +83,7 @@ If the other person already has the task, taking refuses with a plain sentence a
 
 ```
 $ plangraph take Shared/demo.md second
-ERROR: alice has had this since Friday 14:53
+ERROR: alice has had this since Saturday 11:04
 ```
 
 Changed your mind? Hand it back. Alice runs this on her copy:
@@ -108,13 +109,6 @@ If you do a task by hand, ticking it off is an ordinary plan edit: set its `stat
 
 ```
 $ plangraph apply Shared/demo.md '[{"op": "status", "node": "first", "value": "done"}]' --write
-CONFLICT: Changed on disk since you read it: Shared/demo.md. Re-read and retry.
-```
-
-Bo's copy is behind alice's, so `apply` pulls the newest plan first and refuses this once. That pull has brought the newest plan in, so run the command again:
-
-```
-$ plangraph apply Shared/demo.md '[{"op": "status", "node": "first", "value": "done"}]' --write
 WRITTEN: Shared/demo.md
 Status: first ready -> done
 Status: root ready -> active
@@ -124,12 +118,23 @@ Critical path changed: Second task
 Diff:
 --- Shared/demo.md
 +++ Shared/demo.md
-@@ -9,3 +9,3 @@
+@@ -13,3 +13,3 @@
  id:: first
 -status:: next
 +status:: done
  code:: tests/test_first.py
 ```
+
+Bo's copy is behind alice's, so `apply` pulls the newest plan before it edits. A change alice made to another task or another field is kept alongside it, so the tick lands in one run.
+
+If the other person changed the same thing your change touches (here, the task's status), nothing is written and the refusal says what changed. Alice runs the same tick on her copy after bo has done it:
+
+```
+$ plangraph apply Projects/App.md '[{"op": "status", "node": "first", "value": "done"}]' --write
+CONFLICT: First task changed since you read it: its status is now "done". Nothing was saved. Look at it, then send your change again if you still want it.
+```
+
+The pull brought the newest plan in, so `plangraph node Projects/App.md first` on alice's machine now shows the task done.
 
 It is pushed as one commit like any other change. The shared plan then holds:
 
@@ -140,27 +145,36 @@ status:: done
 code:: tests/test_first.py
 accept:: run: python3 -m pytest -q tests/test_first.py
 taken:: bo
-taken_at:: 2026-12-25T04:53Z
+taken_at:: 2027-01-02T01:04Z
 ```
 
-`plangraph node Shared/demo.md first` shows it on either machine:
+`plangraph node Shared/demo.md first` shows a finished task on the machine that made the change:
 
 ```
 $ plangraph node Shared/demo.md first
 First task [first] done kind=task size=- owner=-
 Path: Demo plan
-File: Shared/demo.md:8
+File: Shared/demo.md:12
 Accept: run: python3 -m pytest -q tests/test_first.py
 Code: tests/test_first.py
 Upstream: -
 Downstream: -
 ```
 
+On the command line `node` reads the copy on your machine, so the other person sees a finished task once their copy is refreshed: the app refreshes each shared plan once a minute while it is open, and their next change pulls the newest plan first. The person who opened the plan can also run `plangraph open` again to pull it. On the machine that shared the plan `open` again is refused ("This computer already shares this repository at Projects/App.md"), so that copy is refreshed by the app or by its next change. Until then `node` shows the older copy.
+
 If GitHub can't be reached when it is time to tick a finished task done, the merge stands. The `status:: done` tick is kept as owed and shown as "Merged. Telling the plan as soon as GitHub answers."; the task is not sent again, and the tick goes out on a later factory check when GitHub answers. If the other person removed the task from the plan meanwhile, the owed tick is dropped.
 
 ## What is shared
 
-Every change to a shared plan is one commit pushed to the `plan` branch, without force. If both of you change the plan at the same moment, the first push wins: the other plangraph fetches the newest plan, checks that its change still makes sense, and tries again. Each change is checked against the freshly pulled text, so a task the other person just took is refused rather than taken twice.
+Every change to a shared plan is one commit pushed to the `plan` branch, without force. If the repository refuses the push (a protected branch or a hook, say), nothing is written and the refusal names the repository's own reason:
+
+```
+$ plangraph apply Shared/demo.md '[{"op": "set", "node": "second", "field": "size", "value": "S"}]' --write
+ERROR: The repository refused this change, so it wasn't made. The plan is as it was. It said: protected branch: changes must go through a pull request
+```
+
+If both of you change the plan at the same moment, the first push wins: the other plangraph fetches the newest plan, checks that its change still makes sense, and tries again. A change to something the other person changed meanwhile is refused with the message shown under [Finish](#finish), and nothing is saved. Each change is checked against the freshly pulled text, so a task the other person just took is refused rather than taken twice.
 
 In the shared file: everything in the plan file except the local lines listed below. That includes the tasks and their text (titles, descriptions, `status::`, `accept::`, `code::`, `needs::`, `size::`, `kind::`, `type::`, `owner::`, `taken::`, `taken_at::`, `suggested::`), custom fields, and the plan-wide lines both people must build and land the same way: `workspace:`, `land:`, `test:`, `typecheck:`, `precheck:`, `ci_check:`, `setup:`, `rebuild:`, `generated:` and `hold_limit:`.
 
@@ -172,7 +186,7 @@ On your machine only, kept in plangraph's state folder (`$XDG_STATE_HOME/plangra
 
 Sharing moves those lines out of the shared text into your local notes. When the other person opens the plan, their checkout is their own clone and their autonomy starts off.
 
-The plan in your plans folder is still an ordinary Markdown file. Edit it by hand and the edit goes out on the next sync as a commit called "Edit the plan by hand". If the other person changed the plan first, your edited text is saved beside the plan as `App (your edit 2026-12-25 14-44).md` without `type: plan`, the repository's version becomes the plan, and the shared-plan panel names the saved file.
+The plan in your plans folder is still an ordinary Markdown file. Edit it by hand and the edit goes out on the next sync as a commit called "Edit the plan by hand". If the other person changed the plan first, your edited text is saved beside the plan as `App (your edit 2027-01-02 11-04).md` without `type: plan`, the repository's version becomes the plan, and the shared-plan panel names the saved file.
 
 ## Who can change the plan
 
