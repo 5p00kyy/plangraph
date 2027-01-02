@@ -452,14 +452,16 @@ class Editor:
         # raises as before instead of being masked by an already-there warning.
         after_node = self.node(after) if after else None
         # Applying the same ops twice must not add copies: a child of this
-        # parent with the same id or the same title is already there. Only
-        # direct children count; the same title under another parent is a
-        # different task and still adds.
-        requested_id = slugify(fields.get("id")) if fields.get("id") else slugify(title)
+        # parent with the same title, or with the id the op asks for, is
+        # already there. An id made from the title does not count: a renamed
+        # task keeps its old id, and a new task with the old name is a
+        # different task. Only direct children count; the same title under
+        # another parent still adds.
+        asked_id = slugify(fields.get("id")) if fields.get("id") else ""
         for child_id in par.children:
             child = self.plan.nodes[child_id]
-            if child.id == requested_id or child.title.strip().casefold() == str(title).strip().casefold():
-                msg = (f"'{title}' [{requested_id}] is already there under {par.id} "
+            if child.id == asked_id or child.title.strip().casefold() == str(title).strip().casefold():
+                msg = (f"'{title}' [{asked_id or slugify(title)}] is already there under {par.id} "
                        f"(as '{child.title}' [{child.id}]); not added again")
                 self.warnings.append(msg)
                 self.log.append(msg)
