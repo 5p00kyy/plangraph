@@ -116,3 +116,15 @@ def test_duplicate_with_real_after_still_warns(tmp_path):
                                 "fields": {"id": "alpha"}, "after": "beta"}])
     assert _text(vault) == before
     assert any("already there" in w for w in res["warnings"])
+
+
+def test_a_new_task_with_a_renamed_tasks_old_name_is_added(tmp_path):
+    """A rename keeps the old id, so the new task's automatic id is taken. It is still a different task."""
+    vault = _vault(tmp_path)
+    apply_ops(vault, P, [{"op": "add", "parent": "build", "title": "Payment page"}])
+    apply_ops(vault, P, [{"op": "rename", "node": "payment-page", "title": "Billing page"}])
+    res = apply_ops(vault, P, [{"op": "add", "parent": "build", "title": "Payment page"}])
+    assert not any("already there" in w for w in res["warnings"])
+    nodes = load_plan(vault, P).nodes
+    assert nodes["payment-page"].title == "Billing page"
+    assert nodes["payment-page-2"].title == "Payment page"
