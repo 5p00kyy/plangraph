@@ -82,6 +82,164 @@ def open_pr(repo: str, wt: str, base: str, title: str, body: str) -> dict:
     return {"pr": int(m.group(1)), "url": url, "branch": b}
 
 
+def _lookup(repo: str, state: str, branch: str, base: str | None, json_fields: str) -> list[dict]:
+    """`gh pr list` for `branch` (into `base` when given) in `state`. Raises RuntimeError when gh cannot answer."""
+    s = slug(repo)
+    if not s:
+        return []
+    args = ["pr", "list", "--repo", s, "--state", state, "--head", branch, "--json", json_fields]
+    if base:
+        args += ["--base", base]
+    r = _gh(*args)
+    if r.returncode != 0:
+        raise RuntimeError(f"listing {state} pull requests for {branch} failed: {_tail(r)}")
+    try:
+        found = json.loads(r.stdout or "[]")
+    except json.JSONDecodeError:
+        found = []
+    return found if isinstance(found, list) else []
+
+
+def _row_pr(row: dict, branch: str) -> dict:
+    return {"pr": int(row["number"]), "url": row.get("url") or "", "branch": branch,
+            "head": str(row.get("headRefOid") or "").strip()}
+
+
+def find_open(repo: str, branch: str, base: str | None = None) -> dict | None:
+    """The open pull request for `branch` into `base` (any base when None), or None when there is none.
+    -> {pr, url, branch, head: the pull request's head commit}; raises RuntimeError when gh cannot answer."""
+    found = _lookup(repo, "open", branch, base, "number,url,headRefOid")
+    return _row_pr(found[0], branch) if found else None
+
+
+class HeadMismatch(RuntimeError):
+    """A pull request exists for the task's branch but its head cannot be shown to carry the local commit.
+    `relation` is 'unknown' (ancestry could not be checked) or 'diverged' (neither head contains the other)."""
+
+    def __init__(self, number: int, url: str, relation: str):
+        self.number, self.url, self.relation = number, url, relation
+        super().__init__(f"pull request #{number} does not carry the local commit ({relation})")
+
+
+def _rel(repo: str, ancestor: str, descendant: str) -> bool | None:
+    """True when `ancestor` is `descendant` or an ancestor of it, False when it is not, None when git cannot tell."""
+    try:
+        r = _git(repo, "merge-base", "--is-ancestor", ancestor, descendant, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode == 0:
+        return True
+    if r.returncode == 1:
+        return False
+    return None
+
+
+def head_relation(repo: str, number: int, head: str, sha: str) -> str:
+    """How a pull request's head relates to the local commit `sha`:
+
+    'equal'    the head is `sha`;
+    'ahead'    the head is a descendant of `sha`, so the pull request carries every local commit;
+    'behind'   the head is an ancestor of `sha`: commits made locally are not in the pull request;
+    'diverged' neither contains the other;
+    'unknown'  it could not be checked (the head commit is not local and `refs/pull/<number>/head` could not be
+               fetched from origin).
+    """
+    head, sha = (head or "").strip(), (sha or "").strip()
+    if not head or not sha:
+        return "unknown"
+    if head == sha:
+        return "equal"
+    try:
+        if not _sha(repo, head):
+            # the pull request's head may exist only on GitHub: fetch it so ancestry can be checked locally
+            _git(repo, "fetch", "--no-tags", "origin", f"refs/pull/{number}/head", timeout=120)
+            if not _sha(repo, head):
+                return "unknown"
+        ahead = _rel(repo, sha, head)
+        if ahead is True:
+            return "ahead"
+        if ahead is None:
+            return "unknown"
+        behind = _rel(repo, head, sha)
+        if behind is True:
+            return "behind"
+        return "diverged" if behind is False else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def _merge_base(repo: str, a: str, b: str) -> str:
+    """The best common ancestor of two commits in `repo`, '' when git cannot find one."""
+    try:
+        r = _git(repo, "merge-base", a, b, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    out = (r.stdout or "").strip().splitlines()
+    return out[0].strip() if r.returncode == 0 and out else ""
+
+
+def earlier_send(repo: str, head: str, sha: str, base: str | None) -> bool:
+    """True when a pull request head that diverged from `sha` belongs to an earlier send of the same task:
+    the two heads share only commits already on `base` (their merge base is an ancestor of `base`), so the
+    pull request holds none of the commits made for the current round. False when they share a task commit
+    not on `base` (a real divergence), when `base` is unknown, or when git cannot tell."""
+    head, sha, base = (head or "").strip(), (sha or "").strip(), (base or "").strip()
+    if not head or not sha or not base:
+        return False
+    mb = _merge_base(repo, head, sha)
+    return bool(mb) and _rel(repo, mb, base) is True
+
+
+def _pick(repo: str, state: str, branch: str, sha: str, base: str | None, closed_only: bool) -> dict | None:
+    """The pull request in `state` for `branch` into `base` whose head is `sha` or a descendant of it. A pull
+    request whose head is an ancestor of `sha` is older work and is skipped, and so is one left over from an
+    earlier send of the same task (a diverged head sharing only commits already on `base` with `sha`): a new
+    pull request can carry the current work. One whose head diverged over a task commit, or cannot be shown
+    to carry `sha`, is remembered and raised as HeadMismatch when nothing carries the local commit."""
+    fields = "number,url,headRefOid,state" if closed_only else "number,url,headRefOid"
+    chosen, mismatch = None, None
+    for row in _lookup(repo, state, branch, base, fields):
+        if closed_only and (row.get("state") or "").upper() != "CLOSED":
+            continue
+        pr = _row_pr(row, branch)
+        rel = head_relation(repo, pr["pr"], pr["head"], sha)
+        if rel in ("equal", "ahead"):
+            if chosen is None or rel == "equal":
+                chosen = pr
+            if rel == "equal":
+                break
+        elif rel == "behind":
+            continue                      # an older pull request: a new one can carry the commit made since
+        elif rel == "diverged" and earlier_send(repo, pr["head"], sha, base):
+            continue                      # from an earlier send: a new pull request carries the current work
+        elif mismatch is None:
+            mismatch = (pr, rel)
+    if chosen is not None:
+        return chosen
+    if mismatch is not None:
+        pr, rel = mismatch
+        raise HeadMismatch(pr["pr"], pr["url"], rel)
+    return None
+
+
+def find_merged(repo: str, branch: str, sha: str, base: str | None = None) -> dict | None:
+    """The merged pull request for `branch` into `base` (any base when None) whose head is `sha` or a descendant
+    of it (so it carries the local work), or None when there is none. One `gh pr list --state merged --head
+    <branch> --base <base> --json number,url,headRefOid`. A merged pull request whose head is an ancestor of
+    `sha` or from an earlier send (a diverged head sharing only commits on `base`) is skipped; a real
+    divergence over a task commit, or a head that cannot be checked, raises HeadMismatch. -> {pr, url, branch,
+    head}; raises RuntimeError when gh cannot answer."""
+    return _pick(repo, "merged", branch, sha, base, closed_only=False)
+
+
+def find_closed(repo: str, branch: str, sha: str, base: str | None = None) -> dict | None:
+    """The pull request for `branch` into `base` (any base when None) closed without merging whose head is `sha`
+    or a descendant of it, or None. A pull request whose head is an ancestor of `sha` or from an earlier send
+    is skipped; a real divergence over a task commit, or a head that cannot be checked, raises HeadMismatch.
+    -> {pr, url, branch, head}; raises RuntimeError when gh cannot answer."""
+    return _pick(repo, "closed", branch, sha, base, closed_only=True)
+
+
 def summarize(view: dict) -> dict:
     """`gh pr view --json state,mergeStateStatus,mergeCommit,statusCheckRollup,url` -> what the factory acts on:
     {state: OPEN|MERGED|CLOSED, merge_state, merge_commit, failed: [check names], pending: bool, url}."""

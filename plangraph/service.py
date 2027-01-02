@@ -1635,9 +1635,181 @@ def _owning_plan(rel: str, nid: str) -> str:
     return rel
 
 
+def _pr_accept_copy(repo: str, wt: str, branch: str, rel: str = "", node: str = "", card: str = "") -> None:
+    """After a pull request merged: remove the card worktree and its local branch, the way
+    `factory._lane_pr_landed` does. The work is on origin now. A copy a process is still working in is kept
+    (`factory.procs_in`) and the removal deferred with a `factory.kept_copy` line, like the factory's landing."""
+    import subprocess
+    if wt and Path(wt).is_dir():
+        from . import factory   # lazily: factory imports this module
+        busy = factory.procs_in(wt)
+        if busy:
+            factory.journal_kept_copy(rel, node or None, wt, busy, "landing", card=card or None)
+            return
+        subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", wt], capture_output=True, text=True, timeout=60)
+        subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True, text=True, timeout=60)
+    if branch:
+        subprocess.run(["git", "-C", repo, "branch", "-D", branch], capture_output=True, text=True, timeout=20)
+
+
+def _accept_by_pr(rel: str, plan, n, wt: str) -> dict:
+    """`land: pr`: commit the task in its own working copy (`commit_owned(land=False)`), find its pull request
+    (open, else merged into the plan's base at the branch's current commit, else closed without merging at it,
+    else opened now with the commit's subject and body), merge it when the checks pass and GitHub says it can
+    merge, then sync the local base branch.
+
+    A pull request counts only when its head is the branch's current commit or a descendant of it (it carries
+    the latest work, though it may hold more). One whose head is an ancestor or has diverged over a task
+    commit does not carry the local commits, so the accept refuses and says to push rather than merging stale
+    code; when ancestry cannot be checked it refuses too. A pull request left over from an earlier send of the
+    same task (its head shares only commits already on `base` with the branch) is skipped for merged and
+    closed ones, so a redo opens a new pull request, and when open it asks to close the old one first. When
+    the plan does not commit on accept (`commit_on_accept`), the task's files still uncommitted in the copy
+    refuse the accept before anything is merged or pushed, since removing the copy would delete them. Once
+    merged, a process still working in the copy defers the tick and keeps the copy and branch.
+
+    -> {"commit": the merge commit's short hash or None, "branch": branch}. Any other outcome raises ValueError
+    saying what to do; nothing is ticked and the working copy is kept until the pull request has merged."""
+    import subprocess
+    from . import prland
+    nid = n.id
+    repo = _repo(plan)
+    if not repo:
+        raise ValueError(f"Not accepted: land: pr needs repo: in the plan, so {nid} stays as it was.")
+    base = _plan_base(plan) or _git_out(repo, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+    if not base:
+        raise ValueError(f"Not accepted: land: pr needs workspace: worktrees:<base> in the plan, so {nid} stays as it was.")
+    commit = commit_owned(rel, nid, land=False)
+    if isinstance(commit, dict):
+        raise ValueError(f"Not accepted: the work could not be landed, so {nid} stays as it was. "
+                         f"{commit.get('error') or 'the merge failed'}")
+    # a plan without commit_on_accept commits nothing here: uncommitted task files would never reach the branch
+    # and the copy is removed once the pull request merged, so refuse before merging anything
+    from .verify import owned_and_checkout
+    owned, _ = owned_and_checkout(plan, nid)
+    paths = [f for f in owned if f]
+    if paths:
+        from .analysis import generated_paths
+        paths += [g for g in generated_paths(plan, repo) if g not in paths and (Path(wt) / g).exists()]
+    dirty = _git_out(wt, "status", "--porcelain", "--untracked-files=all", "--", *paths).stdout if paths else ""
+    names = [ln[3:].strip() for ln in dirty.splitlines() if ln.strip()]
+    if names:
+        raise ValueError(
+            f"Not accepted: the working copy for {nid} has uncommitted changes to {', '.join(names[:6])}, so "
+            f"{nid} stays as it was. Commit them, or set commit_on_accept: true on the plan, then accept again.")
+    branch = _git_out(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if not branch or branch == "HEAD":
+        raise ValueError(f"Not accepted: the working copy for {nid} is not on a branch, so there is no pull request "
+                         f"to land. {nid} stays as it was.")
+    head = _git_out(wt, "rev-parse", "HEAD").stdout.strip()
+    if not head:
+        raise ValueError(f"Not accepted: the working copy for {nid} has no commit to land. {nid} stays as it was.")
+    try:
+        pr = prland.find_open(repo, branch, base)
+        from_open = pr is not None
+        if pr is None:
+            pr = (prland.find_merged(repo, branch, head, base)
+                  or prland.find_closed(repo, branch, head, base))
+    except prland.HeadMismatch as e:
+        if e.relation == "unknown":
+            raise ValueError(f"Not accepted: could not check whether pull request #{e.number} includes the latest "
+                             f"work on {branch}, so {nid} stays as it was. Accept again when GitHub answers: "
+                             f"{e.url}") from None
+        raise ValueError(
+            f"Not accepted: pull request #{e.number} on {branch} has diverged from the branch, so {nid} stays "
+            f"as it was. Pull or merge the pull request's branch into {branch}, then push {branch}, then accept "
+            f"again: {e.url}") from None
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        raise ValueError(f"Not accepted: GitHub could not be asked for the pull request on {branch}: {e}. "
+                         f"Accept again when GitHub answers.") from None
+    if pr is not None and from_open:
+        pr_head = str(pr.get("head") or "")
+        relation = prland.head_relation(repo, int(pr.get("pr") or 0), pr_head, head)
+        if relation not in ("equal", "ahead"):
+            num, url = int(pr.get("pr") or 0), pr.get("url") or ""
+            if relation == "unknown":
+                raise ValueError(
+                    f"Not accepted: could not check whether pull request #{num} on {branch} includes the latest "
+                    f"work, so {nid} stays as it was. Accept again when GitHub answers: {url}")
+            if relation == "diverged" and prland.earlier_send(repo, pr_head, head, base):
+                raise ValueError(
+                    f"Not accepted: pull request #{num} on {branch} is left over from an earlier send and does "
+                    f"not include the latest work, so {nid} stays as it was. Close that pull request, then "
+                    f"accept again: {url}")
+            raise ValueError(
+                f"Not accepted: pull request #{num} on {branch} does not include the latest work, so {nid} stays "
+                f"as it was. Push {branch} to update the pull request, or pull or merge the pull request's branch "
+                f"into {branch} first if they have diverged, then accept again: {url}")
+    if pr is None:
+        subject = _git_out(wt, "log", "-1", "--format=%s").stdout.strip() or n.title
+        body = _git_out(wt, "log", "-1", "--format=%b").stdout.strip()
+        try:
+            r = prland.open_pr(repo, wt, base, subject, body)
+        except (OSError, subprocess.SubprocessError) as e:
+            r = {"error": f"{type(e).__name__}: {e}"}
+        if r.get("error"):
+            raise ValueError(f"Not accepted: the pull request could not be opened: {r['error']}. "
+                             f"Accept again when GitHub answers.")
+        pr = r
+    num, url = int(pr.get("pr") or 0), pr.get("url") or ""
+
+    def read() -> dict:
+        try:
+            return prland.status(repo, num)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            raise ValueError(f"Not accepted: could not read pull request #{num}: {e}. "
+                             f"Accept again when GitHub answers.") from None
+
+    st = read()
+    if st["state"] == "OPEN":
+        if st["failed"] and st["pending"]:
+            raise ValueError(f"Pull request #{num} has failed checks: {', '.join(st['failed'][:4])}, and its other "
+                             f"checks are still running: {url}. Fix them on the pull request, then accept again.")
+        if st["failed"]:
+            raise ValueError(f"Pull request #{num} has failed checks: {', '.join(st['failed'][:4])}. "
+                             f"Fix them on the pull request, then accept again: {url}")
+        if st["pending"]:
+            raise ValueError(f"Pull request #{num} is open and its checks are running: {url}. "
+                             f"Accept again when they pass.")
+        if st["merge_state"] not in prland.MERGEABLE:
+            if st["merge_state"] == "DIRTY":
+                raise ValueError(f"Pull request #{num} conflicts with {base}: {url}. "
+                                 f"Fix the conflict on the pull request, then accept again.")
+            raise ValueError(f"Pull request #{num} is open but GitHub says it cannot be merged yet "
+                             f"({st['merge_state'] or 'unknown'}): {url}. Accept again when it can be merged.")
+        try:
+            err = prland.merge(repo, num)
+        except (OSError, subprocess.SubprocessError) as e:
+            err = f"{type(e).__name__}: {e}"
+        if err:
+            raise ValueError(f"Not accepted: merging pull request #{num} failed: {err}. {url} "
+                             f"Accept again when GitHub answers.")
+        st = read()
+    if st["state"] != "MERGED":
+        if st["state"] == "CLOSED":
+            raise ValueError(f"Pull request #{num} was closed without merging: {url}. "
+                             f"Reopen it, then accept again.")
+        raise ValueError(f"Pull request #{num} is {st['state'] or 'in an unknown state'}: {url}. "
+                         f"Accept again when it is merged.")
+    from . import factory   # lazily: factory imports this module
+    busy = factory.procs_in(wt)
+    if busy:
+        factory.journal_kept_copy(rel, nid, wt, busy, "landing", card=n.f("card") or None)
+        raise ValueError(
+            f"Pull request #{num} is merged, but a process is still running in the working copy of {nid} "
+            f"({', '.join(str(p) for p in busy[:4])}), so the copy and branch were kept and {nid} is not ticked "
+            f"yet. Accept again when nothing is running in it: {url}")
+    try:
+        prland.sync_base(repo, base)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"commit": (st.get("merge_commit") or "").strip()[:7] or None, "branch": branch}
+
+
 def accept(path: str, nid: str, actor: str = "web") -> dict:
     """Owner accepts finished work: mark the leaf done and, when the plan opts in with
-    `commit_on_accept: true`, commit just the files this node owns in the plan's repo."""
+    `commit_on_accept: true`, commit just the files the node owns in the plan's repo. A `land: pr` plan
+    lands the task through its pull request instead: merged on GitHub first, ticked done after."""
     rel = _owning_plan(_require_plan(path), nid)
     plan = load_plan(VAULT, rel)
     n = plan.nodes.get(nid)
@@ -1653,18 +1825,28 @@ def accept(path: str, nid: str, actor: str = "web") -> dict:
     # Land the work FIRST and mark it done only once it is on the base branch: a task that is
     # done while its branch is still unmerged looks finished and is not (the failure that
     # `plangraph accept` twice left the work only on the card branch).
-    commit = commit_owned(rel, nid)
-    if isinstance(commit, dict):
-        raise ValueError(f"Not accepted: the work could not be landed, so {nid} stays as it was. "
-                         f"{commit.get('error') or 'the merge failed'}")
-    left = unmerged_branch(rel, nid)
-    if left:
-        raise ValueError(
-            f"Not accepted: the work for {nid} is on branch {left['branch']} ({left['ahead']} commit(s) not yet on "
-            f"{left['base']}) and this plan does not land it for you. Merge that branch into {left['base']} first, "
-            f"or set commit_on_accept: true on the plan, then accept again.")
-    done = tick_done(rel, nid, actor=actor)
-    res = {} if done.get("owed") else (done.get("result") or {})
+    from . import prland
+    wt = n.f("worktree").strip()
+    per_card = bool(wt) and (plan.meta.get("workspace") or "").strip().startswith("worktrees:")
+    if prland.land_mode(plan.meta) == "pr" and per_card and Path(wt).is_dir():
+        landed = _accept_by_pr(rel, plan, n, wt)
+        commit = landed["commit"]
+        done = tick_done(rel, nid, actor=actor)
+        res = {} if done.get("owed") else (done.get("result") or {})
+        _pr_accept_copy(_repo(plan) or "", wt, landed["branch"], rel=rel, node=nid, card=card or "")
+    else:
+        commit = commit_owned(rel, nid)
+        if isinstance(commit, dict):
+            raise ValueError(f"Not accepted: the work could not be landed, so {nid} stays as it was. "
+                             f"{commit.get('error') or 'the merge failed'}")
+        left = unmerged_branch(rel, nid)
+        if left:
+            raise ValueError(
+                f"Not accepted: the work for {nid} is on branch {left['branch']} ({left['ahead']} commit(s) not yet on "
+                f"{left['base']}) and this plan does not land it for you. Merge that branch into {left['base']} first, "
+                f"or set commit_on_accept: true on the plan, then accept again.")
+        done = tick_done(rel, nid, actor=actor)
+        res = {} if done.get("owed") else (done.get("result") or {})
     ev = journal.owner_action(rel, nid, "accept", actor=actor,
                               latency_s=(time.time() - run_end) if run_end else None,
                               commit=commit if isinstance(commit, str) else None, card=card or None)

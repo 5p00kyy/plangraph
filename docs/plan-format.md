@@ -87,7 +87,7 @@ A plan with `workspace: worktrees:<base>` and `commit_on_accept: true` lands eac
 2. On each later check it reads the pull request. While its checks run it waits. A branch that fell behind `<base>` is brought up to date. When the checks are green and GitHub says it can merge, the factory squash-merges it.
 3. Once merged (by the factory or by you), the local `<base>` is fast-forwarded from `origin`, the task is marked done and the next tasks are cut from the new tip.
 
-Red checks, a conflict or a pull request closed without merging stop the task for you once; push a fix to the pull request and the next check picks it up. Undo cannot revert a pull-request landing locally: use the Revert button on the pull request, then reopen the task. `land: pr` needs the GitHub CLI (`gh`) signed in with push access, and `origin` pointing at GitHub.
+Red checks, a conflict or a pull request closed without merging stop the task for you once; push a fix to the pull request and the next check picks it up. Accepting a task by hand (`plangraph accept` or the Accept button) goes through the same pull request: it opens one when there is none and ticks the task done only once the pull request has merged. Undo cannot revert a pull-request landing locally: use the Revert button on the pull request, then reopen the task. `land: pr` needs the GitHub CLI (`gh`) signed in with push access, and `origin` pointing at GitHub.
 
 ## Tests and the gate
 
