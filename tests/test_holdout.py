@@ -124,7 +124,8 @@ def test_store_lives_outside_vault_and_repo(env):
     assert sorted(str(q) for q in repo.rglob("*")) == before_r      # the repo is untouched
 
 
-def test_default_dir_is_user_local_share_not_a_project_dir(env, monkeypatch):
+def test_default_dir_is_user_local_share_not_a_project_dir(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))      # conftest redirects only the real home
     monkeypatch.delenv("PLANGRAPH_HOLDOUT_DIR")
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     d = holdout.dir_for()
