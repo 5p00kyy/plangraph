@@ -6,6 +6,8 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-02
+
 Fixes for editing plans, for the checks on finished work, and for using plangraph on a phone. A mistake in a plan file is now refused or named where it used to be written, sent to a builder or silently passed over. Plans from 0.4 open unchanged.
 
 ### Fixed
@@ -202,7 +204,8 @@ The first public release. Plangraph turns a goal into a Markdown plan of tasks w
 ### Upgrading
 This is the first release. Plangraph is installed from GitHub only: the name `plangraph` on PyPI belongs to an unrelated project, so do not `pip install plangraph`.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/5p00kyy/plangraph/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/5p00kyy/plangraph/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...v0.3.0
