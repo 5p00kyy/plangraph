@@ -40,7 +40,7 @@ plangraph turns a one-paragraph goal into a plain Markdown plan: a dependency gr
 
 <p align="center"><img src="docs/assets/screenshot-factory.png" alt="The factory board with tasks in different stages" width="900"></p>
 
-**4. Checks.** Every task carries `accept::` lines: shell commands, test runs, file checks, and `screen:` checks that load the page in headless Chromium at desktop and phone size and measure it. Work lands only after its checks pass and a reviewer agent signs off. Anything that needs your taste is marked `you:` and comes to you.
+**4. Checks.** Every task carries `accept::` lines: shell commands, test runs, file checks, `screen:` checks that load the page in headless Chromium at desktop and phone size and measure it, and `look:` checks that score screenshots the task left against a fixed rubric (see [The look check](docs/look-check.md)). Work lands only after its checks pass and a reviewer agent signs off. Anything that needs your taste is marked `you:` and comes to you.
 
 <p align="center"><img src="docs/assets/screenshot-task.png" alt="A task with its checks passing and a reviewer reading it" width="900"></p>
 
@@ -53,7 +53,7 @@ plangraph turns a one-paragraph goal into a plain Markdown plan: a dependency gr
 - **Python 3.11 to 3.14**, tested in CI. On Python 3.15 plangraph installs, but graphify (below) does not support 3.15 yet, so `plangraph hermes doctor` tells you to install plangraph with Python 3.14 or older.
 - **git**, and **pipx** (or `uv tool install`); current Debian and Ubuntu refuse a plain `pip install` into the system Python.
 - **Linux or macOS.** CI runs on Linux. plangraph uses POSIX-only modules, so it does not run on native Windows. WSL2 is Linux and should work, but it is untested.
-- **[Hermes Agent](#hermes-the-agent-that-does-the-work)** to send tasks to builders. Planning, the graph and the UI work without it.
+- **[Hermes Agent](#hermes-the-agent-that-does-the-work)** to send tasks to builders and to draft a plan with `plangraph new`. Hand-written plans, the graph and the UI work without it.
 - **graphify** builds the code map behind the clash and risk checks (which tasks touch the same code, how risky a change is). It is installed with plangraph (it adds about 150 MB), so there is nothing to install separately.
 
 Optional, only for the features named:
@@ -125,7 +125,7 @@ plangraph never edits that global Hermes setting for you. More in [docs/hermes.m
 
 ### Your first build
 
-Make a plan (New plan in the UI, or `plangraph new hello.md --goal "..." --repo ~/src/hello`; drafting works best on a fast model, and says plainly within a few minutes if the planner does not answer) and send a task. A plan whose tasks change code needs these keys, and `plangraph new` writes the first for you when it can tell which test runner the repo uses:
+Make a plan (New plan in the UI, or `plangraph new hello.md --goal "..." --repo ~/src/hello`; drafting needs Hermes Agent and works best on a fast model, and says plainly within a few minutes if the planner does not answer; without Hermes, copy `first-plan.md` from your plans folder (`~/plangraph/first-plan.md` by default) and edit it) and send a task. A plan whose tasks change code needs these keys, and `plangraph new` writes the first for you when it can tell which test runner the repo uses:
 
     ---
     type: plan
@@ -201,11 +201,11 @@ Everything has a default; change only what you need.
 | `plangraph list` | List plans and how far along each is |
 | `plangraph show <plan>` | Print a plan as a tree with statuses |
 | `plangraph next <plan>` | What is ready to start, in dispatch order |
-| `plangraph check <plan>` | Health check: cycles, missing checks, oversized tasks, drift |
+| `plangraph check <plan>` | Health check: cycles, missing checks, oversized tasks, drift. Exits 1 when it prints an `[error]`; warnings and hints alone exit 0 |
 | `plangraph new <path.md> --goal "..."` | Draft a plan from a goal paragraph |
-| `plangraph add` / `apply` | Edit a plan; every edit can be a dry run first |
+| `plangraph add <plan> <parent> <title>` / `apply` | Add a task under a parent node id, or `root` for a top-level task; edit a plan; every edit can be a dry run first |
 | `plangraph brief <plan> <node>` | The brief a builder gets for one task |
-| `plangraph dispatch <plan> --board <board> --assignee builder` | Preview sending ready tasks to builders; add `--go` to create the cards. The default board is `default` |
+| `plangraph dispatch <plan> --board <board> --assignee builder` | Preview sending ready tasks to builders; add `--go` to create the cards. Both `--board` and `--assignee` are required; dispatch has no default board. New plans copy the `plans.board` setting (`default` unless changed) into their board line; dispatch does not read the setting, only `--board` |
 | `plangraph verify <plan> <node>` | Run a task's checks |
 | `plangraph see <plan>` | Screenshot the preview at desktop and phone size and measure it |
 | `plangraph factory pause\|resume <plan>` | Stop or restart sending new work (`pause --now` also stops running builders) |
@@ -246,6 +246,7 @@ Everything has a default; change only what you need.
 - [Roles: the roles a task can be built by, and the fixed ones](docs/roles.md)
 - [Delegation: briefs, dispatch, checks, the factory and the lane flow](docs/delegation.md)
 - [Working on one plan together](docs/shared-plans.md)
+- [The look check: scoring screenshots a task leaves against a fixed rubric](docs/look-check.md)
 - [Hermes: setup and what needs it](docs/hermes.md)
 - [Surfaces, safety and environment](docs/surfaces.md)
 - [Releasing](docs/RELEASING.md) · [Changelog](CHANGELOG.md)

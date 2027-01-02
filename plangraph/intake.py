@@ -48,6 +48,8 @@ from .proposals import (ProposalError, create, create_from_draft, drop, get)
 
 Runner = suggest.Runner
 ACTOR = "spec-writer"
+NO_HERMES_DRAFT = ("drafting a plan needs Hermes Agent; without it, copy the example plan "
+                   "(first-plan.md in your plans folder, or examples/first-plan.md in the source) and edit it")
 PACK_BUDGET = 6000
 NOTES_BUDGET = 6000          # chars of vault notes folded into one intake prompt
 MAX_NOTES = 8                # note files per request
@@ -1091,6 +1093,7 @@ def _draft_body(rel: str, goal: str, runner, t0: float, repo_host: str, profile:
 
     best: dict | None = None
     q, attempts, error = prompt, 0, ""
+    hermes_missing = False
 
     def rank(c: dict) -> tuple:
         """An attempt with no errors wins; among those the one with fewer warnings wins. Between attempts
@@ -1101,7 +1104,12 @@ def _draft_body(rel: str, goal: str, runner, t0: float, repo_host: str, profile:
         attempts = attempt
         try:
             raw = suggest._ask(who, q, runner, INTAKE_TIMEOUT)
-        except (registry.HermesMissing, suggest.PlannerError) as e:
+        except registry.HermesMissing as e:
+            attempts = attempt - 1
+            error = str(e)
+            hermes_missing = True
+            break
+        except suggest.PlannerError as e:
             attempts = attempt - 1
             error = str(e)
             break
@@ -1128,6 +1136,7 @@ def _draft_body(rel: str, goal: str, runner, t0: float, repo_host: str, profile:
 
     out: dict = {"ops": best["ops"] or [], "problems": best["problems"], "profile": who, "attempts": attempts,
                  "proposal": None, "raw": best["raw"], "ok": False, "error": "", "gate": None,
+                 "hermes_missing": hermes_missing,
                  "survey": {k: sv[k] for k in ("ok", "error", "seconds", "ran")} | {"notes_chars": len(sv["notes"])}}
     # A failed repair call leaves the best attempt standing when it has no errors: a warning-only
     # draft is kept as a proposal, the way the gate keeps one when its own repair call fails.

@@ -60,7 +60,7 @@ export default function PhoneFactory({ ix, acts, auto, atWork, onPause, onOpen, 
         const n = l.items.length
         if (!n) return (
           <div key={l.id} className={'ph-lane ph-lane-none ln-' + l.id} data-testid={'pf-lane-' + l.id} data-empty="1" role="group" aria-label={`${l.label}: empty`}>
-            <span className="ph-lane-name">{l.label}</span><span className="ph-lane-nil">{EMPTY_LANE}</span><span className="ph-pill num">0</span>
+            <span className="ph-lane-name">{l.label}</span><span className="ph-pill num">0</span><span className="ph-lane-nil">{EMPTY_LANE}</span>
           </div>
         )
         const cap = CAPS[l.id] ?? 0

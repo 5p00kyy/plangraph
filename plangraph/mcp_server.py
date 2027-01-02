@@ -302,6 +302,13 @@ def _next_lines(v: dict) -> list[str]:
         lines = [f"Ready now ({len(ready)}):"]
         lines += [f"- {n['title']} [{n['id']}] {n['size'] or ''}" + (" (critical)" if n["critical"] else "")
                   for n in ready] or ["- nothing"]
+    held = [c for c in v.get("checks", []) if c.get("code") in ("self-need", "dangling-need")]
+    for c in held:
+        if c.get("code") == "dangling-need":
+            tok = c["msg"].removeprefix("needs:: ").removesuffix(" matches no task")
+            lines.append(f"- Held: {by.get(c.get('node'), {}).get('title', c.get('node'))} needs {tok}, which matches no task.")
+        else:
+            lines.append(f"- Held: {by.get(c.get('node'), {}).get('title', c.get('node'))} [{c.get('node')}]: {c['msg']}")
     lines += ["", f"Waves ({len(v['waves'])}):"]
     lines += _waves_lines(v)
     hard = [c for c in v["conflicts"] if c["kind"] == "hard"]
@@ -405,6 +412,28 @@ def _gap_block(path: str) -> list[str]:
     return out
 
 
+def _frontmatter_repo_double_colon(text: str) -> str | None:
+    """The path on a `repo::` line in the frontmatter, or None. `repo::` is a
+    per-task field; in the frontmatter the plan key is `repo:`. Returns the
+    path as written, with no stray colon."""
+    if not text.startswith("---"):
+        return None
+    found: str | None = None
+    for line in text.split("\n")[1:]:
+        if line.strip() == "---":
+            # Only a closed frontmatter can hold a wrong repo:: line. With
+            # no closing --- there is no frontmatter (split_frontmatter
+            # returns {}), so a repo:: further down is a body task's.
+            return found
+        if found is None:
+            m = re.match(r"^repo::[ \t]*(.*?)\s*$", line)
+            if m:
+                # `repo:::` and beyond: the extra colons are part of the wrong
+                # form, not of the path. Strip them (and any space they left).
+                found = m.group(1).lstrip(": \t")
+    return None
+
+
 def plan_gaps(path: str) -> str:
     """The full gap report for one plan (`plangraph gaps <path>`): the code its code map shows that
     the plan does not cover — every file, uncapped. The Gaps block in plan_check is the bounded
@@ -413,10 +442,15 @@ def plan_gaps(path: str) -> str:
     from .overlays import code_graph, plan_base_ref
     rel = svc._require_plan(path)
     plan = load_plan(svc.VAULT, rel)
+    wrong = _frontmatter_repo_double_colon(plan.files.get(rel, ""))
+    if wrong is not None:
+        set_line = f"Set repo: {wrong} in the plan's frontmatter" if wrong else "Set repo: in the plan's frontmatter"
+        return (f"No code graph: '{plan.title}' has repo:: in the plan's frontmatter, which is wrong: "
+                f"the plan key is repo: (repo:: is for a task). {set_line}, then: plangraph refresh {rel}")
     repo = svc._repo(plan)
     if not repo:
-        return (f"No code graph: '{plan.title}' has no repo:: set, so its code map cannot be compared. "
-                f"Set repo:: in the plan's frontmatter, then: plangraph refresh {rel}")
+        return (f"No code graph: '{plan.title}' has no repo: set, so its code map cannot be compared. "
+                f"Set repo: in the plan's frontmatter, then: plangraph refresh {rel}")
     cg = code_graph(repo, ref=plan_base_ref(plan.meta))
     if cg is None:
         return f"No code graph built for {repo}: plangraph refresh {rel}"
@@ -448,7 +482,8 @@ def plan_check(path: str, cap: int | None = None) -> str:
     v = svc.view(path)
     out = _gap_block(v["path"])
     by = {n["id"]: n for n in v["nodes"]}
-    out += [f"[{c['severity']}] {by.get(c.get('node'), {}).get('title', c.get('node'))} [{c.get('node')}]: {c['msg']}"
+    out += [f"[warning] {c['msg']}" if c.get("code") == "no-tasks"
+            else f"[{c['severity']}] {by.get(c.get('node'), {}).get('title', c.get('node'))} [{c.get('node')}]: {c['msg']}"
             for c in v["checks"]]
     for n in v["nodes"]:
         lv = n.get("live") or {}
@@ -466,11 +501,22 @@ def plan_check(path: str, cap: int | None = None) -> str:
     return _fit(out, cap, "... {hidden} more checks: plan(node) for one")
 
 
-def plan_list() -> str:
+def plan_list(for_cli: bool = False) -> str:
     """List every plan in the vault (markdown files with frontmatter `type: plan`) with progress and health.
-    (reached through the plan tool, action 'list')"""
+    (reached through the plan tool, action 'list'; the CLI passes for_cli=True so an empty vault
+    names a command a terminal user can type, not the MCP-only plan_create)"""
     rows = svc.list_plans()
     if not rows:
+        if for_cli:
+            from pathlib import Path
+
+            from . import settings
+            example = settings.example_plan_path()
+            tail = (f'Make one with plangraph new <path.md> --goal "..." (needs Hermes), '
+                    f"or copy the example plan {example} and edit it.")
+            if not Path(svc.VAULT).exists():
+                return f"The plans folder {svc.VAULT} does not exist. No plans yet. {tail}"
+            return f"No plans yet. {tail}"
         return "No plans. Create one with plan_create."
     return "\n".join(f"- {r.get('title') or r['path']} ({r['path']}): "
                      + (f"{r['done']}/{r['leaves']} done, {r['ready']} ready, {r['errors']}E {r['warnings']}W"

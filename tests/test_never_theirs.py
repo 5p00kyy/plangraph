@@ -629,3 +629,12 @@ def test_a_bad_accept_line_arriving_on_the_pull_stops_the_send_and_hands_the_tas
     local = (service.VAULT / REL).read_text(encoding="utf-8")
     assert "taken::" not in local and "taken_at::" not in local
     assert "taken::" not in lab.pushes[-1] and "taken_at::" not in lab.pushes[-1]
+
+
+@pytest.mark.parametrize("extra", ["needs:: [[#nobody-made-this]]", "needs:: [[#first]]"])
+def test_a_broken_needs_line_arriving_on_the_pull_stops_the_send(lab, extra):
+    r = _send_after_pull_moves_first(lab, extra)
+    assert r["created"] == [] and lab.calls == []
+    assert _skipped(r)["first"]
+    assert not (lab.repo / dispatch.WORKTREE_DIR).exists()     # no working copy was cut
+    assert "taken::" not in (service.VAULT / REL).read_text(encoding="utf-8")

@@ -4,7 +4,7 @@ import { api } from '../api'
 import type { Index } from '../graph'
 import type { Autopilot, PauseLevel, Digest, DigestItem, JournalEntry, NeedItem, PNode, PlanListItem, PlanView, WorkerActivity } from '../types'
 import { buildIndex } from '../graph'
-import { agentLane, ago, agoShort, bottleneck, comingUp, blockedByText, plainCheck, lead, needsYou, needWord, needCountsText, nothingNeedsYou, homeNeeds, ownerCount, NEED_CLASS_WORD, NEED_CLASS_NOTE, isOwnerAct, notSendable, sendable, whoGroups, plural, progress, sentenceCase, statusLabel, unlocks, type HomeNeed, type NextAction } from '../plan-text'
+import { agentLane, ago, agoShort, bottleneck, comingUp, blockedByText, plainCheck, lead, needsYou, needWord, needCountsText, nothingNeedsYou, homeNeeds, ownerCount, NEED_CLASS_WORD, NEED_CLASS_NOTE, isOwnerAct, notSendable, heldBack, sendable, whoGroups, plural, progress, sentenceCase, statusLabel, unlocks, type HomeNeed, type NextAction } from '../plan-text'
 import { busyWords, byLane, factoryItems, workersLine } from '../pipeline'
 import { ProposalRows, useLiveProposals } from './Proposals'
 import PhoneFactory from './PhoneFactory'
@@ -20,7 +20,7 @@ import { FactoryChecked, FirstRunTip, TryIt, WhoReady, legacyManual, manualLines
 import StatusLine from './StatusLine'
 import { ACCENTS, applyTheme, storedAccent } from './ThemeMenu'
 import type { ToastItem } from './Toasts'
-import { useBackClose, type PhoneTab } from '../phone'
+import { inFabZone, useBackClose, type PhoneTab } from '../phone'
 import { splitByAge } from '../owner-needs'
 
 type Toast = (t: Omit<ToastItem, 'id'>) => void
@@ -78,6 +78,28 @@ export default function PhoneShell(p: PhoneBase) {
   const plansLoaded = p.plans.length > 0 || needsSettled || !!L || !!p.down
   const mainRef = useRef<HTMLElement>(null)
   useEffect(() => { mainRef.current?.scrollTo({ top: 0 }) }, [tab])  // each tab opens at its top, not where the last one was scrolled
+  // Fold headings reserve room for the floating + only while they are in
+  // its zone: elsewhere the count and arrow keep their usual 12px padding.
+  useEffect(() => {
+    const root = mainRef.current
+    if (!root) return
+    let raf = 0
+    const update = () => {
+      raf = 0
+      const fabEl = document.querySelector('[data-testid="new-plan-fab"]')
+      const fab = fabEl?.getBoundingClientRect() ?? null
+      root.querySelectorAll('.ph-group > summary, .ph-lane > summary, .ph-lane-none').forEach((el) => {
+        el.classList.toggle('fab-clear', inFabZone(el.getBoundingClientRect(), fab))
+      })
+    }
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(update) }
+    root.addEventListener('scroll', schedule, { passive: true, capture: true })
+    window.addEventListener('resize', schedule)
+    const mo = new MutationObserver(schedule)
+    mo.observe(root, { childList: true, subtree: true })
+    schedule()
+    return () => { cancelAnimationFrame(raf); root.removeEventListener('scroll', schedule, { capture: true }); window.removeEventListener('resize', schedule); mo.disconnect() }
+  }, [])
   const title = tab === 'plans' ? 'Home' : tab === 'more' ? 'More' : tab === 'factory' ? 'Factory' : plan ? shortName(plan.title, plan.meta.project) : 'Plan'
   return (
     <>
@@ -395,8 +417,9 @@ function PlanTab({ L: p }: { L: PhoneLoaded }) {
   // Ready to send lists only what the dispatcher would send (the server's verdict); what it would hold goes in its own fold with the reason
   const readyAll = leaves.filter((n) => n.eff === 'ready' && !needIds.has(n.id) && !runIds.has(n.id) && !laterIds.has(n.id))
   const ready = readyAll.filter((n) => server ? sendOk.has(n.id) : !heldWhy.has(n.id))
-  const readyHeld = readyAll.filter((n) => server ? n.send?.state === 'held' : heldWhy.has(n.id))
-  for (const n of readyHeld) if (!heldWhy.has(n.id)) heldWhy.set(n.id, n.send?.why ?? '')
+  const heldRows = heldBack(ix, readyAll)
+  const readyHeld = heldRows.map((h) => h.n)
+  for (const h of heldRows) heldWhy.set(h.n.id, h.why)
   const readyIds = new Set(ready.map((n) => n.id))
   const done = leaves.filter((n) => n.eff === 'done' && !needIds.has(n.id)).reverse()
   const dropped = leaves.filter((n) => n.eff === 'dropped')
@@ -462,7 +485,7 @@ function PlanTab({ L: p }: { L: PhoneLoaded }) {
         </Group>
       )}
 
-      {wg && <WhoReady ix={ix} onSelect={open} onSend={p.onSend} paused={paused} toast={p.toast} onChanged={p.onChanged} />}
+      {wg && <WhoReady ix={ix} onSelect={open} onSend={p.onSend} paused={paused} toast={p.toast} onChanged={p.onChanged} phone />}
       {!wg && <Group id="ready" title={code ? 'Ready to send' : 'Ready to start'} count={ready.length} open={ready.length > 0}>
         {code && sendIds.length > 0 && !paused && <div className="ph-groupact"><button className="btn primary" data-testid="send-ready" onClick={() => p.onSend(sendIds)}>Send {sendIds.length} to builders</button></div>}
         {code && sendIds.length > 0 && paused && <p className="hint ph-none">Workers are paused. Resume to send these.</p>}

@@ -590,6 +590,18 @@ def _test_line_checks(plan, open_leaves) -> list[dict]:
     return [{"code": "no-test-line", "severity": "warn", "node": None, "msg": NO_TEST_LINE_MSG}]
 
 
+def _empty_plan_checks(plan: Plan) -> list[dict]:
+    """Warn once when the plan has no tasks at all (only the root title).
+
+    A file saved over by mistake looks exactly like this and `check` said
+    Clean. A warning, not an error: an empty plan is not a broken one, but it
+    must not be trusted as a finished plan."""
+    if len(plan.nodes) > 1:
+        return []
+    return [{"code": "no-tasks", "severity": "warn", "node": None,
+             "msg": "no tasks in this file"}]
+
+
 def _repo_checks(plan: Plan, open_leaves: list[str]) -> list[dict]:
     """Truth checks for `repo:`: the path the plan names should be where the work happens.
 
@@ -1261,17 +1273,22 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     # ---- declared edges -------------------------------------------------------
     edges: list[dict] = []
     declared: dict[str, set[str]] = defaultdict(set)
+    dangling: dict[str, list[str]] = defaultdict(list)  # holder -> tokens that name no task
     for n in nodes.values():
         for tok in n.fl("needs"):
             tgt = resolve_need(plan, tok)
             if tgt is None:
                 checks.append({"code": "dangling-need", "severity": "error", "node": n.id,
                                "msg": f"needs:: {tok} matches no task"})
+                # No edge to keep (there is no target), so remember the holder:
+                # every leaf under it is held below, or it looks unblocked.
+                dangling[n.id].append(tok)
                 continue
             if tgt == n.id or tgt in plan.ancestors(n.id) or n.id in plan.ancestors(tgt):
                 checks.append({"code": "self-need", "severity": "error", "node": n.id,
                                "msg": f"needs:: {tok} points at itself or its own branch"})
-                continue
+                # Keep the edge: dropping it made the leaf look unblocked. Kept,
+                # it becomes a self-loop in the leaf graph below and holds it.
             declared[n.id].add(tgt)
             edges.append({"source": tgt, "target": n.id})
 
@@ -1294,40 +1311,92 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
 
     # ---- effective leaf deps --------------------------------------------------
     deps: dict[str, set[str]] = {}
+    genuine_deps: dict[str, set[str]] = {}
     for leaf in (nid for nid in nodes if is_leaf[nid] and nid != plan.root):
         d: set[str] = set()
+        g: set[str] = set()
         for holder in [leaf] + plan.ancestors(leaf):
             for tgt in declared.get(holder, ()):
                 d.update(leaves_of[tgt])
-        d.discard(leaf)
+                # A need pointing at itself or its own branch only looks like
+                # a leaf-to-leaf edge after expansion over the branch. It is
+                # already reported as a self-need, so it must not also make
+                # a cycle out of its siblings. Only needs that are not
+                # self-needs count as genuine leaf edges for cycle reports.
+                if tgt != holder and tgt not in plan.ancestors(holder) \
+                        and holder not in plan.ancestors(tgt):
+                    g.update(leaves_of[tgt])
+        # No discard of the leaf itself: a self-loop is the self-need held
+        # above, and only that can put the leaf in its own deps.
         deps[leaf] = d
+        genuine_deps[leaf] = g
     dependents: dict[str, set[str]] = defaultdict(set)
     for leaf, ds in deps.items():
         for x in ds:
             dependents[x].add(leaf)
 
     # ---- cycles (on leaf graph) ----------------------------------------------
-    cycles: list[list[str]] = []
-    color: dict[str, int] = {}
-    stack: list[str] = []
+    # Reported cycles come from genuine_deps alone: a need pointing at itself
+    # or its own branch only looks like a leaf-to-leaf edge after expansion
+    # over the branch, and that is already reported as a self-need. Searching
+    # genuine and expanded edges in one DFS lost real cycles: closing a
+    # suppressed self-need loop coloured its nodes, so a genuine cycle
+    # through the same leaves was never explored. The expanded graph is
+    # walked separately, only to hold every task on a loop.
+    def find_cycles(graph: dict[str, set[str]]) -> list[list[str]]:
+        found: list[list[str]] = []
+        color: dict[str, int] = {}
+        stack: list[str] = []
 
-    def dfs(u: str) -> None:
+        def dfs(u: str) -> None:
+            color[u] = 1
+            stack.append(u)
+            for v in sorted(graph.get(u, ())):
+                if v == u:
+                    continue
+                if color.get(v, 0) == 0:
+                    dfs(v)
+                elif color.get(v) == 1 and len(found) < 5:
+                    found.append(stack[stack.index(v):] + [v])
+            stack.pop()
+            color[u] = 2
+
+        for u in graph:
+            if color.get(u, 0) == 0:
+                dfs(u)
+        return found
+
+    cycles = find_cycles(genuine_deps)
+
+    self_loops: set[str] = set()
+    suppressed: set[str] = set()
+    color = {}
+    stack = []
+
+    def hold_dfs(u: str) -> None:
         color[u] = 1
         stack.append(u)
         for v in sorted(deps.get(u, ())):
             if color.get(v, 0) == 0:
-                dfs(v)
+                hold_dfs(v)
             elif color.get(v) == 1:
-                cyc = stack[stack.index(v):] + [v]
-                if len(cycles) < 5:
-                    cycles.append(cyc)
+                if v == u:
+                    self_loops.add(u)
+                else:
+                    suppressed.update(stack[stack.index(v):])
         stack.pop()
         color[u] = 2
 
     for u in deps:
         if color.get(u, 0) == 0:
-            dfs(u)
-    in_cycle = {x for c in cycles for x in c}
+            hold_dfs(u)
+    in_cycle = {x for c in cycles for x in c} | self_loops | suppressed
+    # A leaf under a holder whose need names no task waits on work that does
+    # not exist: hold it like a cycle, or it reads as ready. Leaves that need
+    # a held leaf already wait through blocked_by; this holds the held leaf.
+    dangling_held = {leaf for leaf in deps
+                     if any(h in dangling for h in [leaf] + plan.ancestors(leaf))}
+    unstartable = in_cycle | dangling_held
     for c in cycles:
         checks.append({"code": "cycle", "severity": "error", "node": c[0],
                        "msg": "Dependency cycle: " + " -> ".join(nodes[x].title for x in c)})
@@ -1337,7 +1406,7 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     blocked_by = {l: sorted(d for d in deps[l] if d not in finished) for l in open_leaves}
     ready = sorted(
         (l for l in open_leaves if not blocked_by[l] and nodes[l].status not in ("blocked", "active", "review")
-         and l not in in_cycle),
+         and l not in unstartable),
         key=lambda x: nodes[x].order)
 
     # ---- critical path (longest remaining weighted chain) ---------------------
@@ -1349,7 +1418,7 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
             return longest_to_end[u]
         best = 0.0
         for v in dependents.get(u, ()):
-            if v in w and v not in seen and v not in in_cycle:
+            if v in w and v not in seen and v not in unstartable:
                 best = max(best, lte(v, seen | {u}))
         longest_to_end[u] = w.get(u, 0) + best
         return longest_to_end[u]
@@ -1361,13 +1430,13 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
             return longest_from_start[u]
         best = 0.0
         for v in deps.get(u, ()):
-            if v in w and v not in seen and v not in in_cycle:
+            if v in w and v not in seen and v not in unstartable:
                 best = max(best, lfs(v, seen | {u}))
         longest_from_start[u] = w.get(u, 0) + best
         return longest_from_start[u]
 
     for l in open_leaves:
-        if l not in in_cycle:
+        if l not in unstartable:
             lte(l)
             lfs(l)
     critical: list[str] = []
@@ -1437,7 +1506,7 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     # ---- waves: list scheduling, priority = longest remaining chain -----------
     waves: list[dict] = []
     done_sim = set(finished)
-    remaining = [l for l in ol if l not in in_cycle and nodes[l].status != "blocked"]
+    remaining = [l for l in ol if l not in unstartable and nodes[l].status != "blocked"]
     co_entries: list[tuple[float, str, str, list]] = []
     guard = 0
     human = {"decision", "gate", "milestone"}
@@ -1512,6 +1581,8 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
                 eff_status[nid] = n.status
             elif nid in blocked_by and blocked_by[nid]:
                 eff_status[nid] = "waiting"
+            elif nid in dangling_held:
+                eff_status[nid] = "waiting"
             elif nid in ready:
                 eff_status[nid] = "ready-held" if nid in held else "ready"
             else:
@@ -1542,6 +1613,8 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     asset_owners_of = _screen_asset_gaps(plan, open_leaves, deps)
     # the plan's own switches, truth-checked: an unknown value is an error, not a silent misread
     checks.extend(_unknown_meta_checks(plan.meta))
+    # an empty plan (frontmatter and title, no tasks) is a warning, not Clean
+    checks.extend(_empty_plan_checks(plan))
     # `repo:` truth: a path that does not exist, or run lines that all run on another host
     checks.extend(_repo_checks(plan, open_leaves))
     checks.extend(_test_line_checks(plan, open_leaves))

@@ -77,3 +77,56 @@ def test_mcp_registers_plan_add_and_retro():
     from plangraph.mcp_server import mcp
     names = {t.name for t in asyncio.run(mcp.list_tools())}
     assert {"plan_add", "plan_retro"} <= names
+
+
+def test_cli_add_help_names_the_parent_and_root(capsys):
+    from plangraph import cli
+    with pytest.raises(SystemExit):
+        cli.main(["add", "--help"])
+    out = capsys.readouterr().out
+    assert "parent" in out
+    assert "node id to add under" in out
+    assert "root for a top-level task" in out
+
+
+@pytest.mark.parametrize("parent", ["", "   "])
+def test_cli_add_empty_parent_says_use_root(env, capsys, parent):
+    from plangraph import cli
+    rc = cli.main(["add", P, parent, "Second task"])
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert out.startswith("ERROR: ")
+    assert "use root for a top-level task" in out
+    assert (env[0].VAULT / P).read_text()
+
+
+def test_cli_add_unknown_parent_still_says_no_node_without_root_hint(env, capsys):
+    from plangraph import cli
+    rc = cli.main(["add", P, "no-such-node", "Second task"])
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "No node 'no-such-node'" in out
+    assert "use root" not in out
+
+
+def test_cli_add_root_still_dry_runs(env, capsys):
+    from plangraph import cli
+    before = (env[0].VAULT / P).read_text()
+    rc = cli.main(["add", P, "root", "Second task"])
+    assert rc == 0
+    assert "DRY RUN (nothing written): would add Second task" in capsys.readouterr().out
+    assert (env[0].VAULT / P).read_text() == before
+
+
+def test_apply_add_empty_parent_says_use_root(env):
+    from plangraph.ops import OpError
+    with pytest.raises(OpError, match="use root for a top-level task"):
+        env[0].apply(P, [{"op": "add", "parent": "", "title": "Second task"}])
+
+
+def test_readme_add_row_names_root():
+    root = Path(__file__).parent.parent
+    rows = [line for line in (root / "README.md").read_text(encoding="utf-8").splitlines()
+            if line.startswith("| `plangraph add")]
+    assert rows and "`root`" in rows[0] and "top-level" in rows[0]
+

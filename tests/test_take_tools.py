@@ -189,15 +189,11 @@ def _renamed(lab) -> None:
 
 
 def _same_title_auto_ids(lab) -> None:
-    """Two tasks titled 'Docs' with no explicit id::, so the planner slugs them `docs` and `docs-2`:
-    the first task's id is also the other task's title."""
-    _put("---\ntype: plan\n---\n# Same name\n")
-    for _ in range(2):
-        service.apply(REL, [{"op": "add", "parent": "root", "title": "Docs",
-                             "fields": {"status": "next", "accept": ["run: true"]}}], actor="alice")
+    """Two tasks titled 'Docs', the first with no id:: of its own, so the first task's id is also the other
+    task's title. An add refuses a second 'Docs', so this is a plan written by hand."""
+    _put("---\ntype: plan\n---\n# Same name\n\n## Docs\nstatus:: next\naccept:: run: true\n\n"
+         "## Docs\nid:: docs-2\nstatus:: next\naccept:: run: true\n")
     text = (lab.vault / REL).read_text(encoding="utf-8")
-    first, second = text.split("## Docs")[1:]
-    assert "id::" not in first and "id:: docs-2\n" in second, text
     _share(lab, text)
 
 

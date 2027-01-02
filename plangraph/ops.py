@@ -51,8 +51,8 @@ import tempfile
 from pathlib import Path
 
 from . import journal
-from .model import (FENCE_RE, HEADING_RE, LINE_FIELDS, LIST_FIELDS, Plan, load_plan, resolve_link, resolve_need,
-                    sha, slugify)
+from .model import (FENCE_RE, FIELD_RE, HEADING_RE, LINE_FIELDS, LIST_FIELDS, Plan, load_plan, resolve_link,
+                    resolve_need, sha, slugify)
 
 FIELD_ORDER = ["id", "kind", "status", "size", "owner", "needs", "code", "accept", "turn", "why", "prepared", "you_do", "option", "answer", "card", "branch", "plan"]
 
@@ -86,15 +86,34 @@ def _write_atomic(path: Path, text: str) -> None:
 
 
 def _fmt_field(key: str, value) -> list[str]:
+    """One `key:: value` line per value. A newline or carriage return in the key
+    or in a value would close the line early and write stray `key::` lines that
+    load_plan reads back as fields nobody set, so it is rejected instead.
+    `prepared` and `you_do` alone split on line breaks on purpose: one string
+    with line breaks is several lines (a raw break would drop the rest into the note)."""
+    if "\n" in str(key) or "\r" in str(key):
+        raise OpError(f"Field {key!r} may not contain newlines or carriage returns")
     if value is None:
         return []
+
+    def _check(v) -> None:
+        if "\n" in str(v) or "\r" in str(v):
+            raise OpError(f"Field {key!r} may not contain newlines or carriage returns")
+
     if key in LINE_FIELDS:
         vals = value if isinstance(value, list) else [value]
-        if key in ("prepared", "you_do"):   # one string with line breaks is several lines (a raw break would drop the rest into the note)
+        if key in ("prepared", "you_do"):
             vals = [ln for v in vals for ln in str(v).splitlines()]
+        else:
+            for v in vals:
+                _check(v)
         return [f"{key}:: {v}" for v in vals if str(v).strip()]
     if isinstance(value, list):
+        for v in value:
+            _check(v)
         value = ", ".join(str(v) for v in value if str(v).strip())
+    else:
+        _check(value)
     return [f"{key}:: {value}"] if str(value).strip() else []
 
 
@@ -108,7 +127,40 @@ def _meta_value(key: str, value) -> str:
     return s.strip()
 
 
+def _check_title(title) -> None:
+    """A title is one heading line. A newline or carriage return would write extra heading and
+    field lines into the plan, so it is refused before anything is changed."""
+    if "\n" in str(title) or "\r" in str(title):
+        raise OpError("Title may not contain a newline or carriage return: a title is one heading line")
+
+
+def _check_desc(desc) -> None:
+    """A description line the parser would read as a field or a heading would change the node's
+    fields or add a task, so it is refused unless it sits inside a fenced block (the parser
+    skips fenced lines, and so does this check, tracking fences the same way)."""
+    fenced = False
+    # Check as written and parsed, not as given: writers strip() (an indented first
+    # line lands at column 0) and load_plan uses universal newlines (a bare CR is a break).
+    written = str(desc or "").strip().replace("\r\n", "\n").replace("\r", "\n")
+    for line in written.split("\n"):
+        if FENCE_RE.match(line):
+            fenced = not fenced
+        elif not fenced and HEADING_RE.match(line):
+            raise OpError(f"Description line {line!r} would be read as a heading; "
+                          "put it in a fenced code block (```) instead")
+        elif not fenced and FIELD_RE.match(line):
+            raise OpError(f"Description line {line!r} would be read as a field; "
+                          "put it in a fenced code block (```) instead")
+    if fenced:
+        # An unclosed fence swallows every following heading in the file when
+        # the plan is parsed, so the nodes below this one vanish.
+        raise OpError("Description ends with a fence still open; close the fence "
+                      "with a ``` or ~~~ line before the end of the description")
+
+
 def _section_lines(title: str, level: int, fields: dict, desc: str = "") -> list[str]:
+    _check_title(title)
+    _check_desc(desc)
     out = ["", "#" * level + " " + title.strip()]
     keys = sorted(fields, key=lambda k: (FIELD_ORDER.index(k) if k in FIELD_ORDER else 99, k))
     for k in keys:
@@ -409,6 +461,7 @@ class Editor:
         elif kind == "desc":
             self._set_desc(op["node"], op.get("text", ""))
         elif kind == "rename":
+            _check_title(op["title"])
             n = self.node(op["node"])
             if n.id == "root":
                 raise OpError("Rename the plan by editing its H1")
@@ -561,6 +614,7 @@ class Editor:
         return list(scratch._reids)
 
     def _set_desc(self, nid: str, text: str) -> None:
+        _check_desc(text)
         n = self.node(nid)
         lines = self._lines(n.file)
         field_idx = {i for v in n.field_lines.values() for i in v}
@@ -571,7 +625,29 @@ class Editor:
         self.log.append(f"{n.id} description")
 
     def _add(self, parent_id: str, title: str, fields: dict, desc: str, after: str | None) -> str:
+        if not str(parent_id or "").strip():
+            raise OpError(f"No node '{parent_id}' (empty parent): use root for a top-level task")
+        _check_title(title)
+        _check_desc(desc)
         par = self.node(parent_id)
+        # Resolve `after` before the duplicate check below, so a bad `after`
+        # raises as before instead of being masked by an already-there warning.
+        after_node = self.node(after) if after else None
+        # Applying the same ops twice must not add copies: a child of this
+        # parent with the same title, or with the id the op asks for, is
+        # already there. An id made from the title does not count: a renamed
+        # task keeps its old id, and a new task with the old name is a
+        # different task. Only direct children count; the same title under
+        # another parent still adds.
+        asked_id = slugify(fields.get("id")) if fields.get("id") else ""
+        for child_id in par.children:
+            child = self.plan.nodes[child_id]
+            if child.id == asked_id or child.title.strip().casefold() == str(title).strip().casefold():
+                msg = (f"'{title}' [{asked_id or slugify(title)}] is already there under {par.id} "
+                       f"(as '{child.title}' [{child.id}]); not added again")
+                self.warnings.append(msg)
+                self.log.append(msg)
+                return child.id
         # a node whose children live in another file appends into that file
         target_file, level = par.file, par.level + 1
         if par.f("plan"):
@@ -582,9 +658,11 @@ class Editor:
         if level > 6:
             raise OpError("Markdown only has six heading levels; push detail into a plan:: file")
         lines = self._lines(target_file)
-        if after:
-            a = self.node(after)
-            at = a.end
+        if after_node is not None:
+            if after_node.file != target_file:
+                raise OpError(f"Can't add after '{after}' ({after_node.id} is in {after_node.file}, not {target_file}): "
+                              "the after node must be in the file the new task lands in")
+            at = after_node.end
         elif target_file != par.file:
             at = len(lines)
         else:

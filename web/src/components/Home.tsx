@@ -15,7 +15,7 @@ import { Modal } from './Modals'
 import { Section } from './ui'
 import { TogetherPanel } from './Together'
 import { isCodePlan, unlocksWord } from '../vocab'
-import { APPROVED_WAIT, APPROVED_WHY, approvedHold, bottleneck, friendlySummary, legacyManual, manualLines, manualText, plainReasons, needsYou, needWord, nothingNeedsYou, ownerCount, NEED_CLASS_WORD, NEED_CLASS_NOTE, isOwnerAct, progress, sendable, sentenceCase, unlocks, whoGroups, whoLine, ownerNeed, tryUrl, type Need } from '../plan-text'
+import { APPROVED_WAIT, APPROVED_WHY, approvedHold, bottleneck, friendlySummary, legacyManual, manualLines, manualText, plainReasons, needsYou, needWord, nothingNeedsYou, ownerCount, NEED_CLASS_WORD, NEED_CLASS_NOTE, isOwnerAct, progress, sendable, sentenceCase, unlocks, whoGroups, whoListShown, whoMoreHint, whoLine, ownerNeed, tryUrl, type Need } from '../plan-text'
 export { legacyManual, manualLines, plainReasons, tryUrl }
 import type { Who } from '../who'
 import { busyWords, type FItem } from '../pipeline'
@@ -175,7 +175,7 @@ function ParkedBlocks({ needs, ix, onSelect }: { needs: Need[]; ix: Index; onSel
 
 /** Ready work grouped by who does it: yours, your agent's, the researchers', and the builders' (the only ones Send is for).
  *  Null on a server that does not say who, so the caller keeps the old list. Each group opens its first task; nothing starts from here. */
-export function WhoReady({ ix, onSelect, onSend, previewing = false, paused = false, toast, onChanged }: { ix: Index; onSelect: (id: string) => void; onSend: (ids: string[]) => void; previewing?: boolean; paused?: boolean; toast?: Toast; onChanged?: () => void }) {
+export function WhoReady({ ix, onSelect, onSend, previewing = false, paused = false, toast, onChanged, phone = false }: { ix: Index; onSelect: (id: string) => void; onSend: (ids: string[]) => void; previewing?: boolean; paused?: boolean; toast?: Toast; onChanged?: () => void; phone?: boolean }) {
   const g = whoGroups(ix)
   if (!g) return null
   const code = isCodePlan(ix.plan.meta)
@@ -184,8 +184,8 @@ export function WhoReady({ ix, onSelect, onSend, previewing = false, paused = fa
   const group = (id: Who, title: string, list: PNode[], note: string, action?: React.ReactNode) => list.length > 0 && (
     <Section title={title} count={list.length} action={action}>
       <p className="hint who-note">{note}</p>
-      <ul className="list" data-testid={'who-list-' + id}>{list.slice(0, 6).map(row)}</ul>
-      {list.length > 6 && <p className="hint">and {list.length - 6} more. They are all in the outline.</p>}
+      <ul className="list" data-testid={'who-list-' + id}>{whoListShown(list, phone).map(row)}</ul>
+      {whoMoreHint(list.length, phone) && <p className="hint">{whoMoreHint(list.length, phone)}</p>}
     </Section>
   )
   const auto = (ix.plan.meta.autonomy ?? '').trim().toLowerCase() === 'auto'

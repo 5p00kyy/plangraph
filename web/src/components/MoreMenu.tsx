@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { BookOpen, GitBranch, HelpCircle, MessageSquare, MoreHorizontal, RefreshCw, Settings2, Share2, ShieldCheck } from 'lucide-react'
+import { BookOpen, GitBranch, HelpCircle, MessageSquare, MoreHorizontal, Plus, RefreshCw, Settings2, Share2, ShieldCheck } from 'lucide-react'
 import { ACCENTS, applyTheme, storedAccent } from './ThemeMenu'
 
-export interface MoreItem { id: string; label: string; icon?: 'canvas' | 'ask' | 'help' | 'intro' | 'graph' | 'settings' | 'safety'; hint?: string; run: () => void }
+export interface MoreItem { id: string; label: string; icon?: 'canvas' | 'ask' | 'help' | 'intro' | 'graph' | 'settings' | 'safety' | 'plus'; hint?: string; run: () => void }
 
-const ICON = { canvas: Share2, ask: MessageSquare, help: HelpCircle, intro: BookOpen, graph: RefreshCw, settings: Settings2, safety: ShieldCheck }
+const ICON = { canvas: Share2, ask: MessageSquare, help: HelpCircle, intro: BookOpen, graph: RefreshCw, settings: Settings2, safety: ShieldCheck, plus: Plus }
 
 /** Everything that isn't needed every minute: tools, the repo line, the theme. One button, one popover. */
 export default function MoreMenu({ items, repo }: { items: MoreItem[]; repo?: string | null }) {

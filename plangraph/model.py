@@ -272,7 +272,11 @@ def split_frontmatter(text: str) -> tuple[dict[str, str], int]:
     for i in range(1, len(lines)):
         if lines[i].strip() == "---":
             return meta, i + 1
-        m = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", lines[i])
+        # A frontmatter line is `key: value` (a space after the colon is not
+        # required). `key:: value` is the node-field form, not a frontmatter
+        # key: matching it here used to store `repo:: ~/x` as repo=": ~/x", a
+        # stray colon in the path, so only the second colon is rejected.
+        m = re.match(r"^([A-Za-z_][\w-]*):(?!:)\s*(.*)$", lines[i])
         if m:
             v = m.group(2).strip()
             if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":

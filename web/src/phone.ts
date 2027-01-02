@@ -12,7 +12,33 @@ const subscribe = (cb: () => void) => {
 /** True while the viewport is phone-sized; follows rotation and window resizes. */
 export const useIsPhone = () => useSyncExternalStore(subscribe, () => window.matchMedia(PHONE_MQ).matches, () => false)
 
+/** Whether a phone fold heading's right edge (count and fold arrow) would
+ *  sit under the floating New plan + at its current scroll position.
+ *  Only then may the heading reserve room on the right; at every other
+ *  scroll the count and arrow stay where they always were. */
+export interface RectLike { top: number; bottom: number; left: number; right: number }
+export function inFabZone(heading: RectLike, fab: RectLike | null): boolean {
+  if (!fab) return false
+  return heading.bottom > fab.top && heading.top < fab.bottom && heading.right > fab.left
+}
+
+/** Whether a phone graph has content past a horizontal edge of the view, so a
+ *  sideways drag would reveal more. Desktop never shows the hint: its graph
+ *  has the minimap and the tools for that. A view that has not been measured
+ *  yet, or that already shows everything, needs no hint. */
+export function graphPanHint(phone: boolean, view: { x: number; k: number; w: number }, extent: { x0: number; x1: number } | null): boolean {
+  if (!phone || !extent || view.w <= 0) return false
+  return view.x + extent.x0 * view.k < -2 || view.x + extent.x1 * view.k > view.w + 2
+}
+
 export type PhoneTab = 'plans' | 'plan' | 'factory' | 'graph' | 'more'
+
+/** The round phone + for a new plan from a goal. On an empty plan it would be a
+ *  second add control beside the labelled "Add a task" on This plan, so it is
+ *  hidden only there; on Home, Factory, Graph and More it stays, and on a
+ *  plan with tasks it shows on every tab. */
+export const showNewPlanFab = ({ phone, emptyPlan, ptab, sheetOpen }: { phone: boolean; emptyPlan: boolean; ptab: PhoneTab; sheetOpen: boolean }): boolean =>
+  phone && !sheetOpen && !(emptyPlan && ptab === 'plan')
 
 /** Make the phone's Back button close an open drawer instead of leaving the app. The entry under the drawer is stamped, so a
  *  popstate is only "Back" when it lands on that entry; opening another #/plan/... link while the drawer is open is a new

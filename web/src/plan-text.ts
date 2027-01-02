@@ -58,6 +58,9 @@ export function progress(ix: Index) {
   return { done: done(leaves), total: leaves.length, workDone: done(work), workTotal: work.length, mineDone: done(mine), mineTotal: mine.length }
 }
 
+/** No tasks at all: the root has no children, so there is nothing to open, count or send. */
+export const isEmptyPlan = (ix: Index): boolean => (ix.by.get(ix.plan.root)?.children.length ?? 0) === 0
+
 export const STATUS_LABEL: Record<string, string> = {
   done: 'Done', dropped: 'Dropped', active: 'Running', review: 'Ready for your look', blocked: 'Stopped',
   ready: 'Ready', waiting: 'Waiting', next: 'Next', idea: 'Idea', projected: 'Finished (preview)',
@@ -197,6 +200,18 @@ export function notSendable(ix: Index): { n: PNode; why: string }[] {
     else if (!n.accept.length) out.push({ n, why: 'add a “done when” line first' })
   }
   return out
+}
+
+/** Ready tasks held back from sending, restricted to `readyAll` (the leaves the phone is already
+ *  counting as ready, with Needs, running and coming-up work taken out). This is `notSendable`
+ *  and nothing else: when the server says who, that already leaves out your, your agent's and a
+ *  researcher's tasks, which WhoReady lists by who. Listing held back again on top of WhoReady
+ *  counted each of those tasks twice and made the headings add up past the number of tasks. */
+export function heldBack(ix: Index, readyAll?: PNode[]): { n: PNode; why: string }[] {
+  const ids = readyAll
+    ? new Set(readyAll.map((n) => n.id))
+    : new Set(ix.plan.nodes.filter((n) => !n.children.length && n.eff === 'ready' && n.id !== ix.plan.root).map((n) => n.id))
+  return notSendable(ix).filter((w) => ids.has(w.n.id))
 }
 
 /** Does this task still wait on open work (so nothing can be done with it yet)? */
@@ -427,6 +442,15 @@ export function statusLine(ix: Index): Phrase[] {
   return out
 }
 
+/** The tasks a WhoReady group shows. The phone has no outline to point at, so it shows the whole list and
+ *  the page scrolls; the desktop keeps the first six and names the outline for the rest. */
+export function whoListShown<T>(list: readonly T[], phone: boolean): T[] {
+  return phone ? [...list] : list.slice(0, 6)
+}
+/** The "and N more" sentence for a WhoReady group, or null when every task is shown. */
+export function whoMoreHint(count: number, phone: boolean): string | null {
+  return phone || count <= 6 ? null : `and ${count - 6} more. They are all in the outline.`
+}
 /** Ready work by who does it, for a server that says who (`serverHasWho`); null on an older one, where the lines stay as they were.
  *  `you` leaves out what Needs you already lists (questions, checks, finished work). */
 export interface WhoGroups { you: PNode[]; agent: PNode[]; researcher: PNode[]; builder: PNode[] }
@@ -580,6 +604,7 @@ function nextStepCore(ix: Index, atWork: number, props: number, o: LeadOpts): Ne
   if (s.leaves && s.done >= s.leaves) return { you: false, parts: [{ t: 'Everything is done.' }] }
   const later = comingUp(ix)
   if (later.length) return { you: false, parts: [{ t: 'Nothing needs you right now. Later: ' }, q(later[0].id), { t: '.' }] }
+  if (isEmptyPlan(ix)) return { you: false, parts: [{ t: 'No tasks yet. Add the first one.' }] }
   return { you: false, parts: [{ t: 'Nothing to do right now. Open a task to see what it is waiting for.' }] }
 }
 

@@ -378,7 +378,7 @@ def _main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true", help="the same data as JSON")
     s = sub.add_parser("add")
     s.add_argument("path")
-    s.add_argument("parent")
+    s.add_argument("parent", help="node id to add under; root for a top-level task")
     s.add_argument("title")
     s.add_argument("--accept", action="append", default=[], help="acceptance line (repeatable)")
     s.add_argument("--code", action="append", default=[], help="code anchor (repeatable)")
@@ -404,8 +404,8 @@ def _main(argv: list[str] | None = None) -> int:
     s.add_argument("--json", action="store_true", help="show: the same data as JSON")
     s = sub.add_parser("dispatch")
     s.add_argument("path")
-    s.add_argument("--board", required=True)
-    s.add_argument("--assignee", required=True)
+    s.add_argument("--board", required=True, help="board to send tasks to (required; dispatch has no default board and does not read the plans.board setting)")
+    s.add_argument("--assignee", required=True, help="profile that builds the tasks (required)")
     s.add_argument("--wave", type=int, default=1)
     s.add_argument("--node", action="append", default=[])
     s.add_argument("--skill", action="append", default=[], help="skill to load on the cards (repeatable, max 3 with plan/node skills)")
@@ -501,7 +501,7 @@ def _main(argv: list[str] | None = None) -> int:
     out: str = ""
 
     if a.cmd == "list":
-        out = m.plan_list()
+        out = m.plan_list(for_cli=True)
     elif a.cmd == "show":
         out = m.plan_show(a.path, a.focus, a.depth)
     elif a.cmd == "next":
@@ -580,10 +580,14 @@ def _main(argv: list[str] | None = None) -> int:
                    f"Review it: plangraph proposal {a.path} {pid}\n"
                    f"Accept it: plangraph proposal {a.path} {pid} --accept")
         else:
-            made = ("it was not kept (nothing in it), so you can run the command again" if d.get("stub_removed")
-                    else "the plan file was kept with its goal")
-            out = (f"ERROR: {a.path}: no proposal was drafted, {made}: {d['error']} "
-                   f"(profile {d['profile']}, {d['attempts']} attempt(s))")
+            if d.get("hermes_missing"):
+                out = (f"ERROR: {a.path}: {intake.NO_HERMES_DRAFT} "
+                       f"(profile {d['profile']}, {d['attempts']} attempt(s))")
+            else:
+                made = ("it was not kept (nothing in it), so you can run the command again" if d.get("stub_removed")
+                        else "the plan file was kept with its goal")
+                out = (f"ERROR: {a.path}: no proposal was drafted, {made}: {d['error']} "
+                       f"(profile {d['profile']}, {d['attempts']} attempt(s))")
     elif a.cmd == "replay":
         from . import replay as rp
         over = dict(x.split("=", 1) for x in a.meta if "=" in x)
@@ -709,6 +713,8 @@ def _main(argv: list[str] | None = None) -> int:
     print(out)
     if a.cmd == "verify":
         return 0 if out.startswith("PASS") else 1
+    if a.cmd == "check":
+        return 1 if any(line.startswith("[error]") for line in out.splitlines()) else 0
     return 1 if isinstance(out, str) and out.startswith(("ERROR", "CONFLICT")) else 0
 
 

@@ -178,7 +178,8 @@ def branch_type(node) -> str:
     refactor); otherwise a guess, in this order: every `code::` file under docs/ or ending in .md is
     `docs`; every one under tests/ is `test`; a title that opens with Fix, Stop, Never, No or
     "Do not" is `fix`; anything else is `feat`. A `type::` naming none of the six is ignored here and
-    still guessed, so a typo never stops a dispatch (`plangraph check` is where it belongs)."""
+    still guessed, so a typo never stops a dispatch. `plangraph check` does not flag a bad
+    `type::`; the branch name is where a mistake shows."""
     t = str(node.f("type") or "").strip().lower()
     if t in BRANCH_TYPES:
         return t
@@ -488,12 +489,35 @@ def _hard_conflicts(v: dict) -> dict[str, set[str]]:
     return hard
 
 
+def _dangling_check(by: dict, nid: str) -> dict | None:
+    """The dangling-need check on `nid` or one of its ancestors, else None."""
+    cur = nid
+    while cur:
+        for c in by.get(cur, {}).get("checks") or []:
+            if c.get("code") == "dangling-need":
+                return c
+        cur = by.get(cur, {}).get("parent")
+    return None
+
+
+def _need_hold(by: dict, deps: dict, nid: str) -> str | None:
+    """Why `nid`'s own `needs::` lines hold it: it needs itself or its own branch, or it (or a section above it)
+    needs a task that does not exist. `deps` is the view's `leaf_deps`."""
+    if nid in (deps.get(nid) or []):
+        return "needs itself or its own branch; fix the needs:: line first"
+    dangling = _dangling_check(by, nid)
+    if dangling:
+        tok = dangling["msg"].removeprefix("needs:: ").removesuffix(" matches no task")
+        return f"needs {tok}, which matches no task; fix the needs:: line first"
+    return None
+
+
 def _card_skip(n: dict, plan, nid: str, *, is_shared: bool, auto: bool, lane: bool,
-               by: dict, hard: dict[str, set[str]], taken: set[str]) -> str | None:
+               by: dict, hard: dict[str, set[str]], taken: set[str], deps: dict) -> str | None:
     """The plain sentence saying why node `nid` is not sent, from its view entry `n`, or None when it is sent.
     `plan_cards` calls this on this machine's copy of the plan; `dispatch` calls it again on the freshly
     pulled plan for a send a person asked for, so both apply the very same rules. `taken` is lane flow's
-    set of nodes already chosen for sending in this batch."""
+    set of nodes already chosen for sending in this batch; `deps` is the view's `leaf_deps`."""
     holder = str(n.get("taken") or "").strip()
     if n["card"]:
         return f"already has card {n['card']}"
@@ -517,9 +541,10 @@ def _card_skip(n: dict, plan, nid: str, *, is_shared: bool, auto: bool, lane: bo
         return taking.COMMANDS_CHANGED_SENTENCE
     if not n["accept"]:
         return "has no accept:: lines; a worker couldn't know when it's done"
-    if lane:
-        return _lane_clash(by, hard, nid, taken)
-    return None
+    if lane and (why := _lane_clash(by, hard, nid, taken)):
+        return why
+    # last: the older reasons above win over a broken needs:: line, which only holds a task nothing else does
+    return _need_hold(by, deps, nid)
 
 
 def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = None,
@@ -545,7 +570,7 @@ def plan_cards(path: str, wave: int | None = None, nodes: list[str] | None = Non
     for nid in chosen:
         n = by[nid]
         skip = _card_skip(n, plan, nid, is_shared=is_shared, auto=auto, lane=lane,
-                          by=by, hard=hard, taken=taken)
+                          by=by, hard=hard, taken=taken, deps=v.get("leaf_deps") or {})
         if lane and not skip:
             taken.add(nid)
         parents = [by[d]["card"] for d in v["leaf_deps"].get(nid, []) if by[d]["card"] and by[d]["eff"] not in ("done", "dropped")]
@@ -1078,7 +1103,7 @@ def dispatch(path: str, board: str, assignee: str, wave: int | None = None, node
                         c["skip"] = f"'{nid}' is no longer in the plan"
                         continue
                     why = _card_skip(n, fplan, nid, is_shared=True, auto=False, lane=lane,
-                                     by=fby, hard=fhard, taken=ftaken)
+                                     by=fby, hard=fhard, taken=ftaken, deps=fv.get("leaf_deps") or {})
                     if why:
                         c["skip"] = why
                         continue
