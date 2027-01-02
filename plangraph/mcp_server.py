@@ -948,8 +948,11 @@ def _resolved(path: str, task: str) -> tuple[str, str]:
 def plan_take(path: str, id: str) -> str:
     """Take a task on a shared plan as this machine's person: writes `taken::` and `taken_at::` and
     clears `suggested::`, then shows the commands the task runs. `id` is a task id or title; a token
-    that matches two tasks is refused and neither is taken. (reached through the plan tool, action 'take')"""
-    from . import taking
+    that matches two tasks is refused and neither is taken. On a shared plan the answer ends with
+    the branch name to use when building the task by hand, so its pull request counts for the task.
+    (reached through the plan tool, action 'take')"""
+    from . import dispatch, shared, taking
+    from .model import load_plan
     rel, nid = _resolved(path, id)
     try:
         r = taking.take(rel, nid)
@@ -962,6 +965,12 @@ def plan_take(path: str, id: str) -> str:
         lines += [f"- {c}" for c in r["commands"]]
     else:
         lines.append("It runs no commands.")
+    if shared.entry(rel) is not None:
+        node = load_plan(svc.VAULT, rel).nodes.get(r["node"])
+        if node is not None and node.kind != "decision":
+            branch = f"{dispatch.branch_type(node)}/{dispatch._branch_id(node.id)}"
+            lines.append(f"Building it yourself? Name the branch {branch}, "
+                         "so the plan knows the pull request is for this task.")
     return "\n".join(lines)
 
 

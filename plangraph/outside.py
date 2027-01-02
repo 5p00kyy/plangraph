@@ -16,7 +16,9 @@ entry is `{kind, who, title, url, files, touches}`:
 A task made a pull request or branch when the head branch is the one `dispatch.branch_of` recorded
 for a task, the `<type>/<task id>` name `dispatch.branch_for` gives (with a possible `-2`, `-3`
 suffix), or a node's own `branch::` line. The local journal only knows this machine's dispatches;
-the derived name covers a branch the other person's plangraph cut.
+the derived name covers a branch the other person's plangraph cut. A pull request is also that
+task's work when its title is exactly the task's title (spaces trimmed, case ignored) and exactly
+one task of the plan has that title; the branch it came from is then not listed either.
 
 A pull request touching more than 40 files, or merging one long-lived branch into another (a
 release into the base branch, say), is listed with `touches: []` and `wide: True` so a release
@@ -35,7 +37,9 @@ plan returns `[]` without running git or gh.
 
 A task someone may already have built is asked about here too. `candidates(rel)` lists each merged
 outside pull request that changes at least half of an open task's `code::` anchors (an anchor counts
-once when any changed file falls under it) and whose pair has not been answered. `answer(rel, node,
+once when any changed file falls under it) and whose pair has not been answered. A merged pull
+request titled exactly like an open task is asked about as well, even though `scan` counts it as
+that task's own work, so the task is not left looking unfinished once it has merged. `answer(rel, node,
 url, choice)` records one person's Yes, Partly or No on the task's `maybe_done::` line in the shared
 plan, through `service.apply`, so the other machine stops asking. Yes ticks the task done with the
 link added to its text, Partly keeps it open and adds the link, No only records the answer. Nothing
@@ -73,7 +77,7 @@ LONG_LIVED = {"main", "master", "develop", "dev", "development", "trunk", "stagi
 _RELEASE_RE = re.compile(r"^release(?:[/_-]|$)", re.I)
 _GITHUB_RE = re.compile(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.I)
 
-_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_CACHE: dict[str, tuple[float, list[dict], list[dict]]] = {}   # rel -> (time, items, title-matched merged)
 _FAILED: dict[str, tuple[float, Exception]] = {}   # rel -> (_now() of the failure, the error)
 
 
@@ -181,19 +185,49 @@ def _is_long_lived(name: str, base: str) -> bool:
 
 
 # -------------------------------------------------------- task names and files
+def _node_branch_names(rel: str, n) -> set[str]:
+    """Every branch name task `n` can have, on this machine or the other person's."""
+    nid = n.id
+    names: set[str] = set()
+    rec = dispatch.branch_of(rel, nid)
+    if rec:
+        names.add(rec)
+    names.add(f"{dispatch.branch_type(n)}/{dispatch._branch_id(nid)}")
+    own = str(n.f("branch") or "").strip()
+    if own:
+        names.add(own)
+    return names
+
+
 def _task_branch_names(plan: model.Plan, rel: str) -> set[str]:
     """Every branch name a task of the plan can have, on this machine or the other person's."""
     names: set[str] = set()
     for n in plan.walk():
-        nid = n.id
-        rec = dispatch.branch_of(rel, nid)
-        if rec:
-            names.add(rec)
-        names.add(f"{dispatch.branch_type(n)}/{dispatch._branch_id(nid)}")
-        own = str(n.f("branch") or "").strip()
-        if own:
-            names.add(own)
+        names |= _node_branch_names(rel, n)
     return names
+
+
+def _norm_title(title) -> str:
+    return str(title or "").strip().lower()
+
+
+def _title_owners(plan: model.Plan) -> dict[str, str]:
+    """{normalised title: task id} for the titles exactly one task of the plan has.
+
+    The root, a section and a decision are not tasks. A title two tasks carry names neither, so a
+    pull request titled so is not taken for either task's work.
+    """
+    count: dict[str, int] = {}
+    owner: dict[str, str] = {}
+    for n in plan.walk():
+        if n.id == plan.root or n.children or n.kind == "decision":
+            continue
+        key = _norm_title(n.title)
+        if not key:
+            continue
+        count[key] = count.get(key, 0) + 1
+        owner[key] = n.id
+    return {k: v for k, v in owner.items() if count[k] == 1}
 
 
 def _made_by_task(branch: str, names: set[str]) -> bool:
@@ -227,8 +261,8 @@ def _covers(anchor: str, path: str) -> bool:
     return any(ch in a for ch in "*?[") and fnmatch.fnmatch(f, a)
 
 
-def _open_tasks(plan: model.Plan) -> list[tuple[str, list[str]]]:
-    """(task id, normalised code anchors) for every open leaf, in plan order."""
+def _open_leaves(plan: model.Plan) -> list[tuple[str, list[str]]]:
+    """(task id, normalised code anchors) for every open leaf, in plan order; anchors may be []."""
     out: list[tuple[str, list[str]]] = []
     for n in plan.walk():
         if n.children or n.id == plan.root:
@@ -237,9 +271,13 @@ def _open_tasks(plan: model.Plan) -> list[tuple[str, list[str]]]:
             continue
         anchors = [_norm_anchor(a) for a in analysis._anchors(plan, n.id) if str(a).strip()]
         anchors = [a for a in anchors if a]
-        if anchors:
-            out.append((n.id, anchors))
+        out.append((n.id, anchors))
     return out
+
+
+def _open_tasks(plan: model.Plan) -> list[tuple[str, list[str]]]:
+    """(task id, normalised code anchors) for every open leaf with a `code::` anchor, in plan order."""
+    return [(nid, anchors) for nid, anchors in _open_leaves(plan) if anchors]
 
 
 def _touches(files: list[str], tasks: list[tuple[str, list[str]]]) -> list[str]:
@@ -352,14 +390,24 @@ def _branch_url(slug: str, branch: str) -> str:
 # ------------------------------------------------------------------------- scan
 def scan(rel: str) -> list[dict]:
     """Outside work in the shared plan `rel`'s repository (see the module docstring), kept five minutes."""
+    return _scan(rel)[0]
+
+
+def _scan(rel: str) -> tuple[list[dict], list[dict]]:
+    """`scan`'s list and the merged pull requests left out of it only because their title names a task.
+
+    A pull request titled exactly like the one task carrying that title is that task's work, not
+    outside work, so `scan` leaves it (and its branch) out; merged, it is kept beside the cached
+    answer so `candidates` can still ask about it while that task is open.
+    """
     now = _now()
     hit = _CACHE.get(rel)
     if hit is not None and now - hit[0] < TTL:
-        return copy.deepcopy(hit[1])
+        return copy.deepcopy(hit[1]), copy.deepcopy(hit[2])
 
     entry = shared.entry(rel)
     if entry is None:
-        return []
+        return [], []
 
     from . import service as svc       # lazy: service is heavy and outside is imported by the board
     plan = model.load_plan(svc.VAULT, rel)
@@ -373,16 +421,16 @@ def scan(rel: str) -> list[dict]:
     cutoff = now - WINDOW
 
     made = _task_branch_names(plan, rel)
+    titled = _title_owners(plan)
     tasks = _open_tasks(plan)
     items: list[dict] = []
+    kept: list[dict] = []              # merged pull requests whose title is one task's title
     pr_heads: set[str] = set()
 
     if slug:
         for pr in _list_prs(slug, _pr_search(now)):
             state = str(pr.get("state") or "").upper()
             head = str(pr.get("headRefName") or pr.get("headBranch") or "").strip()
-            if _made_by_task(head, made):
-                continue
             if state == "OPEN":
                 kind = "pr"
             elif state == "MERGED":
@@ -396,16 +444,31 @@ def scan(rel: str) -> list[dict]:
             base_name = str(pr.get("baseRefName") or pr.get("baseBranch") or "").strip()
             wide = (len(files) > MAX_FILES
                     or (_is_long_lived(head, base) and _is_long_lived(base_name, base)))
+            title = str(pr.get("title") or "").strip()
             item = {
                 "kind": kind,
                 "who": _login(pr.get("author")),
-                "title": str(pr.get("title") or "").strip(),
+                "title": title,
                 "url": str(pr.get("url") or "").strip(),
                 "files": files,
                 "touches": [] if wide else _touches(files, tasks),
             }
             if wide:
                 item["wide"] = True
+            owner = titled.get(_norm_title(title))       # the one task carrying this exact title
+            if _made_by_task(head, made):
+                # a task's own branch is never outside work; a merged pull request that is also
+                # titled like that same task is kept for `candidates` while the task is open
+                if (kind == "merged" and owner
+                        and _made_by_task(head, _node_branch_names(rel, plan.nodes[owner]))):
+                    kept.append(item)
+                continue
+            if owner is not None:
+                if kind == "merged":
+                    kept.append(item)
+                if head:                      # the branch it came from is that task's work too
+                    pr_heads.add(head)
+                continue
             items.append(item)
             if head:
                 pr_heads.add(head)
@@ -434,8 +497,8 @@ def scan(rel: str) -> list[dict]:
             items.append(item)
 
     _FAILED.pop(rel, None)
-    _CACHE[rel] = (now, copy.deepcopy(items))
-    return items
+    _CACHE[rel] = (now, copy.deepcopy(items), copy.deepcopy(kept))
+    return items, kept
 
 
 # ------------------------------------------------- a task someone may already have built
@@ -491,15 +554,18 @@ def failed_at(rel: str) -> float | None:
 
 
 def candidates(rel: str) -> list[dict]:
-    """Merged outside pull requests that cover at least half of an open task's `code::` files.
+    """Merged pull requests worth asking about for an open task.
 
-    One entry per (task, pull request) pair worth asking about: `{node, title, url, pr_title, who,
-    covered, total}` in plan order, where `covered` are the task's anchors the pull request changes
-    and `total` is how many anchors the task has. A pair already answered on the task is left out, as
-    are finished tasks, open pull requests, branches and wide pull requests. A non-shared plan
-    returns []. Raises RuntimeError when `gh` fails, as `scan` does; the failure is kept for FAIL_TTL
-    seconds and raised again without calling gh, so a screen that keeps asking during an outage does
-    not hammer GitHub, and the next call after that tries again.
+    A pull request is a candidate for an open task when it changes at least half of the task's
+    `code::` anchors, or when it is merged and titled exactly like that task, the one task carrying
+    that title, even with no anchors and even though `scan` counts it as the task's own work. One
+    entry per (task, pull request) pair: `{node, title, url, pr_title, who, covered, total}` in plan
+    order, where `covered` are the task's anchors the pull request changes and `total` is how many
+    anchors the task has. A pair already answered on the task is left out, as are finished tasks,
+    open pull requests, branches and wide pull requests. A non-shared plan returns []. Raises
+    RuntimeError when `gh` fails, as `scan` does; the failure is kept for FAIL_TTL seconds and
+    raised again without calling gh, so a screen that keeps asking during an outage does not
+    hammer GitHub, and the next call after that tries again.
     """
     now = _now()
     bad = _FAILED.get(rel)
@@ -519,23 +585,30 @@ def _candidates(rel: str) -> list[dict]:
     if shared.entry(rel) is None:
         return []
     plan = model.load_plan(svc.VAULT, rel)
-    tasks = _open_tasks(plan)
-    if not tasks:
+    leaves = _open_leaves(plan)
+    if not leaves:
         return []
-    merged = [it for it in scan(rel)
+    listed, kept = _scan(rel)
+    merged = [it for it in listed
               if it.get("kind") == "merged" and not it.get("wide") and it.get("files")]
-    if not merged:
+    if not merged and not kept:
         return []
+    owners = {nid: key for key, nid in _title_owners(plan).items()}  # task id -> its only title
     out: list[dict] = []
-    for nid, anchors in tasks:
+    for nid, anchors in leaves:
         done = answers(plan.nodes[nid])
-        for it in merged:
+        key = owners.get(nid)        # only the one task with that title, never a decision
+        # `kept` are merged pull requests titled exactly like a task: its own work, left out of
+        # `scan`, still asked about here while the task is open
+        pool = [(it, False) for it in merged] + [
+            (it, True) for it in kept if key is not None and _norm_title(it.get("title")) == key]
+        for it, by_title in pool:
             url = str(it.get("url") or "").strip()
             if not url or url in done:
                 continue
             covered = [a for a in anchors if any(_covers(a, f) for f in it["files"])]
-            if len(covered) / len(anchors) < HALF:      # fewer than half: the task still has its work
-                continue
+            if not by_title and (not anchors or len(covered) / len(anchors) < HALF):
+                continue                                 # fewer than half: the task still has its work
             out.append({"node": nid, "title": plan.nodes[nid].title, "url": url,
                         "pr_title": str(it.get("title") or ""), "who": str(it.get("who") or ""),
                         "covered": covered, "total": len(anchors)})

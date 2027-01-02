@@ -395,3 +395,100 @@ def test_a_plan_that_is_not_shared_runs_no_git_or_gh(lab, monkeypatch):
     monkeypatch.setattr(outside, "_gh", bomb)
     monkeypatch.setattr(outside, "_git", bomb)
     assert outside.scan("P/Plain.md") == []
+
+
+# ------------------------------------------------- a pull request titled like the task
+def test_a_pull_request_titled_like_the_task_is_the_tasks_work_and_still_asked_about(lab):
+    lab.gh_data = [
+        pr(1, "Payment page", "time-up", state="MERGED", merged=iso(1), closed=iso(1), created=iso(2),
+           files=["README.md"], who="bo"),
+        pr(2, "  payment PAGE ", "quick-fix", files=["src/a.py"], who="bo"),
+    ]
+    commit_branch(lab.alice, "time-up", {"README.md": "# App again\n"}, "Payment page",
+                  who="bo", when=iso(1))
+
+    assert outside.scan(REL) == []             # the pull request and its branch are the task's work
+
+    cands = outside.candidates(REL)
+    assert [(c["node"], c["url"]) for c in cands] == [
+        ("payment-page", "https://github.com/alice-labs/app/pull/1")]
+    assert cands[0]["pr_title"] == "Payment page" and cands[0]["covered"] == [] and cands[0]["total"] == 1
+
+
+def test_a_title_two_tasks_share_does_not_make_the_pull_request_any_tasks_work(lab):
+    text = PLAN.format(repo=str(lab.alice)) + "\n\n## Payment page\nid:: payment-page-2\nstatus:: next\ncode:: docs/\n"
+    (lab.vault / REL).write_text(text)
+    lab.gh_data = [pr(1, "Payment page", "time-up", state="MERGED", merged=iso(1), closed=iso(1),
+                      created=iso(2), files=["src/a.py"])]
+
+    got = outside.scan(REL)
+    assert [(x["kind"], x["title"]) for x in got] == [("merged", "Payment page")]
+
+
+def test_a_title_that_only_contains_the_tasks_title_stays_outside_work(lab):
+    lab.gh_data = [
+        pr(1, "Payment page tweaks", "feat/page-tweaks", files=["src/a.py"]),
+        pr(2, "Rework the payment page", "feat/page-rework", files=["src/a.py"]),
+    ]
+    got = outside.scan(REL)
+    assert [x["title"] for x in got] == ["Payment page tweaks", "Rework the payment page"]
+
+
+def test_a_title_match_asks_about_a_task_with_no_code_anchors(lab):
+    lab.gh_data = [pr(1, "Explicit branch", "manual", state="MERGED", merged=iso(1), closed=iso(1),
+                      created=iso(2), files=["README.md"])]
+    assert outside.scan(REL) == []
+
+    cands = outside.candidates(REL)
+    assert [(c["node"], c["url"], c["covered"], c["total"]) for c in cands] == [
+        ("explicit-task", GITHUB + "/pull/1", [], 0)]
+
+
+def test_a_title_match_on_the_tasks_own_branch_still_asks_about_the_task(lab):
+    lab.gh_data = [
+        pr(1, "Payment page", "feat/payment-page", state="MERGED", merged=iso(1), closed=iso(1),
+           created=iso(2), files=["README.md"]),
+        pr(2, "Payment page", "docs/docs-refresh", state="MERGED", merged=iso(1), closed=iso(1),
+           created=iso(3), files=["README.md"]),          # another task's branch: its work, not this
+    ]
+    commit_branch(lab.alice, "feat/payment-page", {"README.md": "# App again\n"}, "Payment page",
+                  who="bo", when=iso(1))
+    assert outside.scan(REL) == []
+
+    cands = outside.candidates(REL)
+    assert [(c["node"], c["url"]) for c in cands] == [("payment-page", GITHUB + "/pull/1")]
+    assert cands[0]["covered"] == [] and cands[0]["total"] == 1
+
+
+def test_a_decision_sharing_the_tasks_title_is_not_asked_about(lab):
+    text = (PLAN.format(repo=str(lab.alice))
+            + "\n\n## Payment page\nid:: payment-decision\nkind:: decision\nstatus:: next\ncode:: src/a.py\n")
+    (lab.vault / REL).write_text(text)
+    lab.gh_data = [pr(1, "Payment page", "manual", state="MERGED", merged=iso(1), closed=iso(1),
+                      created=iso(2), files=["README.md"])]
+    assert outside.scan(REL) == []
+
+    assert [(c["node"], c["url"]) for c in outside.candidates(REL)] == [
+        ("payment-page", GITHUB + "/pull/1")]
+
+
+def test_a_finished_task_titled_like_the_pull_request_is_not_asked_about(lab):
+    text = PLAN.format(repo=str(lab.alice)).replace(
+        "## Payment page\nid:: payment-page\nstatus:: next\n",
+        "## Payment page\nid:: payment-page\nstatus:: done\n")
+    (lab.vault / REL).write_text(text)
+    lab.gh_data = [pr(1, "Payment page", "manual", state="MERGED", merged=iso(1), closed=iso(1),
+                      created=iso(2), files=["README.md"])]
+    assert outside.scan(REL) == []
+    assert outside.candidates(REL) == []
+
+
+def test_an_answered_title_match_is_not_asked_about_again(lab):
+    url = GITHUB + "/pull/1"
+    text = PLAN.format(repo=str(lab.alice)).replace(
+        "code:: src/a.py\n", f"code:: src/a.py\nmaybe_done:: no {url} bo\n", 1)
+    (lab.vault / REL).write_text(text)
+    lab.gh_data = [pr(1, "Payment page", "manual", state="MERGED", merged=iso(1), closed=iso(1),
+                      created=iso(2), files=["README.md"])]
+    assert outside.scan(REL) == []
+    assert outside.candidates(REL) == []
