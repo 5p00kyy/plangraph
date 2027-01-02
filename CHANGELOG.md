@@ -19,7 +19,7 @@ Two people can work from one plan. Each runs plangraph on their own machine, wit
 [Working on one plan together](https://github.com/5p00kyy/plangraph/blob/0.5/docs/shared-plans.md) walks through it, and says what happens when GitHub can't be reached. Anyone who can push to the repository can change the plan, and on a public repository anyone can read it.
 
 ### Upgrading
-Plans from 0.4 open unchanged, and nothing is shared until you run `plangraph share`. Both people need 0.5 to work on a shared plan. To try the test version: `pipx install --force git+https://github.com/5p00kyy/plangraph@v0.5.0rc1`.
+Plans from 0.4 open unchanged, and nothing is shared until you run `plangraph share`. Both people need 0.5 to work on a shared plan. To try the test version: `pipx install --force git+https://github.com/5p00kyy/plangraph@v0.5.0rc2`.
 
 ## [0.4.2] - 2027-01-02
 
