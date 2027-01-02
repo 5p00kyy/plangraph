@@ -6,38 +6,47 @@ All notable changes to plangraph are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-02
+
+Fixes for editing plans, for the checks on finished work, and for using plangraph on a phone. A mistake in a plan file is now refused or named where it used to be written, sent to a builder or silently passed over. Plans from 0.4 open unchanged.
+
 ### Fixed
-- Applying the same `add` ops twice no longer adds copies as `alpha-2`, `beta-2` and so on. When a task to add names the same id, or has a title that differs only in case or surrounding spaces, as a task already under the same parent, the dry run and the write both say plainly that it is already there and add nothing. A task with the same title under a different parent still adds, and so does a new task that takes the name a renamed task used to have.
-- On a phone, the graph now says "Drag sideways to see the rest" beside it when the graph runs past the screen edge. Before, an expanded section's graph ran past the edge with only a fade to hint at the rest. The graph's content and the desktop layout are unchanged.
-- `plangraph apply` with an `add` whose `after` node lives in a different file from the one the new task lands in (for example, a task under a `plan::` holder, after a node in the parent plan) is now refused with an error naming the node and both files, and writes nothing. Before, the task was written at a line number taken from the other file, so it could land in the middle of that file with no error. An `after` in the same file still lands after its node.
-- An existing empty plans folder that you chose with PLANGRAPH_VAULT or in Settings now gets the example `first-plan.md` on first run, as the default folder does, so `list` and `check` show it. Before, it stayed empty and `list` said No plans. A chosen folder that does not exist is still never created, and one that already has files is left alone.
-- Setting a task field to a value with a newline or carriage return is now refused by name instead of writing stray `key::` lines that read back as fields nobody set. Before, a `status` value like `next` plus a `needs::` line set the task to both `next` and `done` and gave it a need. `prepared::` and `you_do::` still split on line breaks on purpose, and normal values are unchanged.
-- `plangraph gaps` now tells you to set `repo:` in a plan's frontmatter, not `repo::`, and a `repo::` line in the frontmatter is reported as the wrong form with the path shown clean. Before, the advice named the per-task form, and `repo:: ~/src/hello` in the frontmatter was read as the path `: ~/src/hello`. A per-task `repo::` line still works.
-- On a phone-sized screen the first-open Getting started dialog keeps Skip for now and Check again in a footer pinned at the bottom of the dialog, so they are on screen without scrolling. Before, the steps scrolled and the buttons sat below the fold. The list still scrolls, and Settings > Getting started is unchanged.
-- `plangraph add` now says what its parent argument is: `--help` gives the parent line as a node id to add under, with `root` for a top-level task, and an empty parent error says to use `root` for a top-level task instead of only `No node ''`. The README cheatsheet row for `add` names `root` too. `root` still works and dry run is still the default.
-- A rename, add or split with a title containing a newline or carriage return, or a description with a line the plan parser would read as a heading or a `key::` field, is now refused and leaves the file unchanged, instead of writing extra headings and fields into the plan. Put such a line in a fenced code block instead. A description whose fence is left open at its end is refused too, instead of swallowing every task below it when the plan is read back. Plain prose descriptions and closed fenced blocks are unchanged.
-- `plangraph list` on an empty plans folder now names `plangraph new` and the bundled example plan, not `plan_create`.
-- The CLI cheatsheet dispatch row no longer says the default board is `default`: `plangraph dispatch` requires both `--board` and `--assignee`, and the row now says so and says new plans copy the `plans.board` setting (`default` unless changed) into their board line, while dispatch does not read the setting, only `--board`.
-- The first build section now tells someone without Hermes to copy `first-plan.md` from their plans folder instead of `examples/first-plan.md`, which a wheel install does not have at that path: the example is packaged inside `plangraph/examples/` instead.
-- The plan format and the branch naming docs no longer say `plangraph check` flags a bad `type::`: it does not, so a typo like `featue` passes `check` and only shows in the branch name, which falls back to the guess. Behaviour is unchanged.
-- web/README.md no longer says the web page uses system fonts only. It names the bundled `@fontsource` fonts, IBM Plex Sans and JetBrains Mono, which the page already used. The bundled fonts and package.json are unchanged.
-- The README now links `docs/look-check.md` from its Documentation list and names `look:` in the Checks step, where it scores screenshots the task left against a fixed rubric. Before, the page was linked from no file and the accept-line text named no `look:` line, so a reader following the README could not find how look checks work.
-- On a phone, a plan group or factory lane heading scrolled to the bottom edge no longer sits under the round New plan +, so its fold arrow and count can be tapped. Before, the arrow (and part of the count) was covered by the + and a tap opened New plan instead.
-- The plan page no longer counts a ready task twice on a phone: tasks of yours that the server would hold were shown under Yours to do and again under Ready, but held back, so the headings added up past the number of tasks. Each task now sits under one heading, and a builder task the server holds still appears once under Ready, but held back.
-- On a phone, a group like "Yours to do" now lists every task instead of stopping at six and saying the rest are in the outline, which a phone does not have. The list scrolls. On desktop the first six and the outline sentence are unchanged.
-- `plangraph check` now warns `[warning] no tasks in this file` (and still exits 0) on a plan with frontmatter and no tasks, instead of printing `Clean.`. Before, a file saved over by mistake looked like a finished plan. Plans with one or more tasks are unchanged.
-- A task whose `needs::` names a task that does not exist is no longer handed out as ready. Before, `plangraph next` listed it under "Ready now" and in the first wave, and the plan page put it under "Yours to do", even though `plangraph check` called the `needs::` line an error. It now stays out of both and of the waves, `next` says in one line which task is held and why, and dispatch refuses it by name. The task still shows in the web view, waiting, with the error beside it. Fix the `needs::` line and it is ready again.
-- `plangraph new` on a machine without Hermes Agent now says drafting a plan needs Hermes Agent and to copy the example plan and edit it, and where to find it. Before, it told the user to run the command again, and a second run failed the same way. It still exits 1 and writes no plan file.
-- An empty plan now says "No tasks yet. Add the first one." and shows one labelled "Add a task" control. Before it said "Nothing to do right now. Open a task to see what it is waiting for." beside a 0/0 count, with a second, unlabelled plus for starting a new plan. Plans that already have tasks are unchanged. Starting a new plan from a goal is still reachable from an empty plan: as the labelled "New plan" button in the desktop header, and on the phone as the round + on every tab but This plan, where the labelled "Add a task" is the one add control.
-- On a phone, section heading counts (Ready, but held back and the like, and the Home headings such as Needs you) now sit directly behind the heading words, on the left, so the round + button can never cover one however far the page is scrolled, even when a long plan title fills its heading. The fold arrows stay at the right edge, the button is in the same place and does the same thing, and the desktop layout is unchanged.
-- `plangraph check` now exits 1 when it prints an `[error]`, so a script or CI run that checks the exit code stops on a broken plan. Before it always exited 0, even with errors printed. Warnings and hints alone still exit 0, and the text it prints is unchanged.
-- A task that needs itself, or the section it is in, is no longer handed out as ready. Before, `plangraph next` listed it under "Ready now" and in the first wave even though `plangraph check` called the `needs::` line an error. It now stays out of both, `next` says in one line which task is held and why, and dispatch refuses it by name as well as by wave. The task still shows in the web view, waiting, with the error beside it. A section that needs itself holds all its tasks. Fix the `needs::` line and they are ready again.
-- A task that broke a different test than the one already failing is now stopped, even when the number of failures is the same. Before, the checks compared only how many tests failed before and after, so a task could break another test while an old failure was fixed and still land. plangraph now compares the test files that fail with the ones that failed in the baseline, names the new files, and treats a newly failing file as a regression whatever the count. A baseline recorded when the task was sent has counts only, so when the suite is red and the count is no higher, the base commit is measured for the failing files; when that cannot be measured, the count rule still decides. When the baseline's failing files are known and the suite command can be narrowed to files, the rerun for flaky tests runs on the newly failing files alone, and a file that passes on it comes off the count; older failures stay under the count rule. When they are not known, every failing file is rerun as before. When the command cannot be narrowed, the whole suite is rerun and a new file counts as cleared when that rerun, which reports a failure count and the failing files, no longer lists it. When the per-file failure counts do not add up to the failure count, the files the rerun left out are measured again for the count they leave. This compares files, so a different test in a file that already failed is still not seen.
-- The plan check no longer warns that a task has more files than a builder handles when the plan or the task raises `max_files`, and the warning names the limit that applies.
-- A new plan whose draft is left with only a warning is now kept as a proposal with the warning on it. Before, a warning was treated like an error, and the draft was deleted with nothing kept.
-- A task can now change an existing JavaScript or TypeScript test in a plan whose `test:` is pytest. Before, the checks at hand-off ran only Python tests, so the edit was refused as tampering; when the task also changed Python, a removed web test could pass on the green Python run. plangraph now runs `npm test` in the nearest package with a `test` script, before and after the change, and that result speaks for the web test; when no package has a `test` script the plan's own suite still does. A web test edit stays held when the task changes or removes what `npm test` runs for it: its `test`, `pretest` or `posttest` script, or which manifest is nearest.
-- The plan check no longer warns that no task owns a script named in an `accept:: run:` line when the script already exists in the repository. Running a script does not change it. A file named in a run line now counts only when it is a test file or does not exist in the repository; `test:` and `file:` lines still count, and when the repository cannot be read the check behaves as before.
-- A new plan's draft no longer reads a project's notes because the goal shares a longer word with its name. A project now counts as named only when every word of its name, short words and numbers included, is in the goal. Generic words like `plan` still do not count, and a name made only of generic words or words like `it` is never named.
+
+Editing a plan:
+- Applying the same changes twice no longer adds every task again as `alpha-2`, `beta-2` and so on. A task that is already there, by title or by the id you gave, is reported and left alone.
+- A title, description or field value that would break the plan file is refused, and the file stays as it was. Before, a line break or a stray `key::` line could add headings and fields nobody wrote.
+- Adding a task after one that lives in a different file is refused and names both files. Before, it could land in the middle of the wrong one.
+- `plangraph add` explains its parent argument, and says to use `root` for a top-level task when the parent is empty.
+
+Checking a plan:
+- `plangraph check` exits 1 when it finds an error, so a script or a CI job can stop on a broken plan. It used to exit 0 every time. Warnings alone still exit 0.
+- A task that needs itself, or needs a task that doesn't exist, is held and named. Before, it was offered as ready and could be sent to a builder.
+- A plan with no tasks gets a warning instead of `Clean.`
+- The check no longer warns about the number of files when you raised `max_files` yourself, or about a script that a task only runs.
+- `plangraph gaps` names the right form, `repo:`, for the line at the top of a plan.
+
+Checking finished work:
+- A task that breaks a test is stopped even when another failing test was fixed in the same change. Before, only the number of failures was compared. This works per test file, so a different failure in a file that already failed is still missed.
+- A task can change an existing JavaScript or TypeScript test in a plan that is tested with pytest. plangraph runs that package's `npm test` before and after the change. Before, the edit was refused, and a deleted web test could slip through beside working Python.
+
+Starting a plan:
+- A draft that only has warnings is kept as a proposal with the warnings on it. It used to be thrown away.
+- A draft reads a project's notes only when your goal contains the project's whole name, not when it shares one word with it.
+- An empty plans folder you chose yourself gets the example plan, as the default folder does.
+- Without Hermes Agent, `plangraph new` says that drafting needs it and points to the example plan. It used to tell you to run the same command again.
+- An empty plan says so and has one clear "Add a task" button.
+- `plangraph list` on an empty plans folder names `plangraph new` and the example plan. It used to name a command that only agents have.
+
+On a phone:
+- The plan page counts each task once and lists all of them. It used to stop at six.
+- The round New plan button no longer covers counts or fold arrows.
+- A graph wider than the screen says that you can drag it sideways.
+- "Skip for now" stays on the screen in Getting started.
+
+The documentation now says what `dispatch` needs, that the check doesn't catch a misspelled `type::`, and where to read about the look check.
+
+### Upgrading
+Plans from 0.4 open unchanged. Run `plangraph update` to install 0.4.2. If a script runs `plangraph check` and expects it to succeed whatever it finds, it will now stop on a plan with errors. Fix the errors it lists, or ignore the exit code there.
 
 ## [0.4.1] - 2026-12-26
 
@@ -196,7 +205,8 @@ The first public release. Plangraph turns a goal into a Markdown plan of tasks w
 ### Upgrading
 This is the first release. Plangraph is installed from GitHub only: the name `plangraph` on PyPI belongs to an unrelated project, so do not `pip install plangraph`.
 
-[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/5p00kyy/plangraph/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/5p00kyy/plangraph/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/5p00kyy/plangraph/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/5p00kyy/plangraph/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/5p00kyy/plangraph/compare/v0.2.1...v0.3.0
