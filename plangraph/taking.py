@@ -5,14 +5,17 @@ names a person someone thinks should take it and holds nothing. Every write goes
 shared plan is pulled, edited and pushed, and the "still free" check runs on the freshly pulled text inside the
 retry (`service.apply(..., guard=...)`) rather than on a stale local copy.
 
-Taking shows the commands the task will run: every `run:`/`test:` acceptance check (older prose lines that
-`parse_accept` lifts to `run:` included) plus the plan's `test:`, `typecheck:`, `precheck:`, `ci_check:`,
-`setup:` and `rebuild:`. The command texts themselves are kept in this machine's local notes, not just a hash,
-so a later change to them can be shown before and after: `commands_changed` lists what differs from what was
-seen, and an edit this machine made itself through `service.apply` counts as seen.
+Taking shows the commands the task will run, each listed once in the order it first appears: every
+`run:`/`test:` acceptance check (older prose lines that `parse_accept` lifts to `run:` included) plus the
+plan's `test:`, `typecheck:`, `precheck:`, `ci_check:`, `setup:` and `rebuild:`. The command texts themselves
+are kept in this machine's local notes, not just a hash, so a later change to them can be shown before and
+after: `commands_changed` lists what differs from what was seen, and an edit this machine made itself
+through `service.apply` counts as seen. The kept texts hold every command as the plan lists it, repeats
+included, so a task taken before the shown list dropped a repeat compares unchanged.
 
 One person holds at most `hold_limit:` open tasks (default 3). Only ready leaves that are not decisions can be
-taken; a decision is answered by either person without taking it. Refusals raise `NotFree` (a `ValueError`).
+taken or suggested; a decision is answered by either person without taking it. Refusals raise `NotFree` (a
+`ValueError`).
 """
 from __future__ import annotations
 
@@ -105,6 +108,16 @@ def commands(plan, nid: str) -> list[str]:
         value = str((plan.meta or {}).get(key) or "").strip()
         if value:
             out.append(value)
+    return out
+
+
+def _once_each(cmds: list[str]) -> list[str]:
+    """Each command once, in the order it first appears: the list `take` shows a person. The kept texts
+    and the comparison for "Looks fine" stay as they were, so a repeat in them is not a change."""
+    out: list[str] = []
+    for c in cmds:
+        if c not in out:
+            out.append(c)
     return out
 
 
@@ -496,6 +509,28 @@ def _resolve(plan, nid: str) -> str:
     return r
 
 
+def _check_ready(plan, nid: str, n, me: str) -> None:
+    """Refuse unless task `nid` is ready on `plan`: a task still waiting on another gets the same sentence
+    `take` gives, naming the task it waits on and who holds it. Raises NotFree."""
+    an = analyse(plan)
+    if nid in an.ready:
+        return
+    blocked = an.blocked_by.get(nid) or []
+    for d in blocked:
+        dn = plan.nodes.get(d)
+        if dn is None:
+            continue
+        dh = holder(dn)
+        if dh and not people.same(dh, me):
+            raise NotFree(f"This waits on {dn.title}, which {dh} has")
+        if dh and people.same(dh, me):
+            raise NotFree(f"This waits on {dn.title}, which you have")
+    if blocked:
+        names = ", ".join(plan.nodes[d].title for d in blocked if d in plan.nodes)
+        raise NotFree(f"'{n.title}' waits on {names} first.")
+    raise NotFree(f"'{n.title}' is not ready to be taken ({n.status}).")
+
+
 def _check_free(plan, nid: str, me: str) -> None:
     """Refuse unless `nid` can be taken by `me` on this freshly pulled plan. Raises NotFree."""
     n = plan.nodes.get(nid)
@@ -511,22 +546,7 @@ def _check_free(plan, nid: str, me: str) -> None:
     finished = _finished_status(plan, n)
     if finished:
         raise NotFree(f"'{n.title}' is already {finished}.")
-    an = analyse(plan)
-    if nid not in an.ready:
-        blocked = an.blocked_by.get(nid) or []
-        for d in blocked:
-            dn = plan.nodes.get(d)
-            if dn is None:
-                continue
-            dh = holder(dn)
-            if dh and not people.same(dh, me):
-                raise NotFree(f"This waits on {dn.title}, which {dh} has")
-            if dh and people.same(dh, me):
-                raise NotFree(f"This waits on {dn.title}, which you have")
-        if blocked:
-            names = ", ".join(plan.nodes[d].title for d in blocked if d in plan.nodes)
-            raise NotFree(f"'{n.title}' waits on {names} first.")
-        raise NotFree(f"'{n.title}' is not ready to be taken ({n.status}).")
+    _check_ready(plan, nid, n, me)
     if h:                                   # already mine: a retry or a repeated take is allowed
         return
     limit = hold_limit(plan)
@@ -577,11 +597,12 @@ def _remember(rel: str, nid: str, cmds: list[str], plan) -> None:
 
 def take(rel: str, nid: str) -> dict:
     """Take task `nid` as `people.me()`: write `taken::` and `taken_at::`, clear `suggested::`, and return
-    `{node, title, taken, taken_at, commands}`. Each new hold replaces the commands in local notes with
-    the commands shown to the holder. The "still free" check, the hold limit and
-    readiness run on the freshly pulled plan inside `service.apply`'s retry; a refusal raises `NotFree` and
-    changes nothing. Taking a task this person already holds keeps its `taken_at::` and the kept command texts,
-    so a command changed between two takes still has the earlier text to compare with."""
+    `{node, title, taken, taken_at, commands}`, each command listed once in the order it first appears.
+    Each new hold replaces the commands in local notes with the commands the task runs, repeats included,
+    as before, so a task taken earlier compares unchanged for "Looks fine". The "still free" check, the hold
+    limit and readiness run on the freshly pulled plan inside `service.apply`'s retry; a refusal raises
+    `NotFree` and changes nothing. Taking a task this person already holds keeps its `taken_at::` and the
+    kept command texts, so a command changed between two takes still has the earlier text to compare with."""
     me = _require_me()
     rel = service._require_plan(rel)
     plan = model.load_plan(service.VAULT, rel)
@@ -619,7 +640,7 @@ def take(rel: str, nid: str) -> dict:
         _remember(rel, nid, cmds, after)
     final = after.nodes[nid]
     return {"node": nid, "title": final.title, "taken": me,
-            "taken_at": str(final.f("taken_at") or ""), "commands": cmds}
+            "taken_at": str(final.f("taken_at") or ""), "commands": _once_each(cmds)}
 
 
 def seen(rel: str, nid: str) -> dict:
@@ -682,7 +703,8 @@ def hand_back(rel: str, nid: str) -> dict:
 
 def suggest(rel: str, nid: str, person: str) -> dict:
     """Suggest `person` for task `nid`: write `suggested:: <person>`. It holds nothing and is cleared when
-    anyone takes the task."""
+    anyone takes the task. A task that can't be taken (held, finished, or still waiting on another) is
+    refused and nothing is written."""
     person = str(person or "").strip()
     if not people.valid(person):
         raise ValueError(f"'{person}' is not a GitHub name.")
@@ -706,6 +728,7 @@ def suggest(rel: str, nid: str, person: str) -> dict:
         finished = _finished_status(p, n)
         if finished:
             raise NotFree(f"'{n.title}' is already {finished}.")
+        _check_ready(p, nid, n, me or "")
 
     who = me or "someone"
     ops = [{"op": "set", "node": nid, "field": "suggested", "value": person,

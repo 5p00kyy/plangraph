@@ -288,3 +288,17 @@ test('the task sheet renders the shared line, asks before taking, and shows befo
   assert.ok(!/setField\('accept', (n\.accept|\[)/.test(sheetSrc), 'accept edits go through setAccept')
   assert.ok((sheetSrc.match(/setAccept\(/g) ?? []).length >= 3, 'every accept edit calls setAccept')
 })
+
+test('a command the task and the plan share is listed once and never reads as a change', () => {
+  const meta = { test: 'pytest -q plan', setup: 'pnpm install' }
+  const accept = ['run: pytest -q plan', 'run: pytest -q one']
+  const now = sheetCommands(accept, meta)
+  assert.deepEqual(now, ['pytest -q plan', 'pytest -q one', 'pnpm install'])
+  // right after Take: the server's list has each command once
+  assert.deepEqual(commandChanges(['pytest -q plan', 'pytest -q one', 'pnpm install'], now), [])
+  // a list this browser kept before repeats were dropped
+  assert.deepEqual(commandChanges(['pytest -q plan', 'pytest -q one', 'pytest -q plan', 'pnpm install'], now), [])
+  // a real change still shows, next to a repeat
+  assert.deepEqual(commandChanges(['pytest -q plan', 'pytest -q one', 'pytest -q plan'], ['pytest -q plan', 'pytest -q two']),
+    [{ before: 'pytest -q one', after: 'pytest -q two' }])
+})

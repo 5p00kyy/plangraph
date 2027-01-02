@@ -278,7 +278,8 @@ function liftLegacy(line: string): string | null {
 
 /** Everything from the plan that reaches a shell for a task, in the order plangraph.taking.commands gives
  *  it: the task's `run:` and `test:` accept lines (prose that verify lifts to `run:` included), then the
- *  plan's `test:`, `typecheck:`, `precheck:`, `ci_check:`, `setup:` and `rebuild:` commands. */
+ *  plan's `test:`, `typecheck:`, `precheck:`, `ci_check:`, `setup:` and `rebuild:` commands. A command that
+ *  appears twice is listed once, where it first appears, as the server lists it when the task is taken. */
 export function sheetCommands(accept: string[] | null | undefined, meta: Record<string, string> | null | undefined): string[] {
   const out: string[] = []
   for (const raw of accept ?? []) {
@@ -302,16 +303,22 @@ export function sheetCommands(accept: string[] | null | undefined, meta: Record<
     const value = String(meta?.[key] ?? '').trim()
     if (value) out.push(value)
   }
-  return out
+  return onceEach(out)
+}
+
+/** Each command once, in the order it first appears. */
+function onceEach(cmds: string[]): string[] {
+  return [...new Set(cmds.map(String))]
 }
 
 export interface CommandChange { before: string; after: string }
 
 /** The commands that differ between `seen` and `now` as `{before, after}` pairs (taking._command_diff):
  *  a changed command is paired in place, an added one has `before` "", a removed one `after` "", in the
- *  order `now` has them. Equal lists give []. */
+ *  order `now` has them. Equal lists give []. Repeats are dropped from both lists first: a list this browser
+ *  kept before repeats were dropped must not read as a change someone made. */
 export function commandChanges(seen: string[], now: string[]): CommandChange[] {
-  const a = seen.map(String), b = now.map(String)
+  const a = onceEach(seen), b = onceEach(now)
   const n = a.length, m = b.length
   const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0))
   for (let i = n - 1; i >= 0; i--) {
