@@ -203,7 +203,7 @@ def test_open_target_is_owner_repo_for_github_and_the_url_otherwise(url, target)
 @pytest.mark.parametrize("url,target", [
     ("https://user:TOKEN@example.test/alice/demo.git", "https://example.test/alice/demo.git"),
     ("https://TOKEN@example.test:8443/alice/demo.git", "https://example.test:8443/alice/demo.git"),
-    ("https://user:TOKEN@github.com/alice/demo.git", "alice/demo"),
+    ("https://TOKEN:git@github.com/alice/demo.git", "alice/demo"),
     ("https://user:TOKEN@example.test", "https://example.test"),
     ("ssh://user:secret@example.test/alice/demo.git", "ssh://user@example.test/alice/demo.git"),
 ])
