@@ -475,6 +475,9 @@ class Editor:
             raise OpError("Markdown only has six heading levels; push detail into a plan:: file")
         lines = self._lines(target_file)
         if after_node is not None:
+            if after_node.file != target_file:
+                raise OpError(f"Can't add after '{after}' ({after_node.id} is in {after_node.file}, not {target_file}): "
+                              "the after node must be in the file the new task lands in")
             at = after_node.end
         elif target_file != par.file:
             at = len(lines)
