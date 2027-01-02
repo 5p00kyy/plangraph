@@ -1,5 +1,6 @@
 """Keep the whole test session out of the real plangraph journal, and out of the host's XDG settings."""
 import os
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +10,23 @@ def _journal_to_tmp(tmp_path_factory):
     os.environ["PLANGRAPH_JOURNAL_DIR"] = str(tmp_path_factory.mktemp("plangraph-journal"))
     yield
     os.environ.pop("PLANGRAPH_JOURNAL_DIR", None)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _home_to_tmp_between_tests(tmp_path_factory):
+    """A thread a test left running outlives that test's own environment. What it then writes (a shared plan's
+    last check, say) has to land here, never in the real list of shared plans on this machine."""
+    from plangraph import paths
+    spare = tmp_path_factory.mktemp("plangraph-spare")
+    real = paths._base
+    home = Path.home()
+
+    def base(var: str, default: tuple[str, ...]) -> Path:
+        got = real(var, default)
+        return spare.joinpath(*default) if got == home.joinpath(*default) else got
+    paths._base = base
+    yield
+    paths._base = real
 
 
 @pytest.fixture(autouse=True)

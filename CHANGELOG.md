@@ -12,6 +12,7 @@ Two people can work from one plan. Each runs plangraph on their own machine, wit
 - **Share a plan.** `plangraph share <plan>` puts it on its own `plan` branch of the project's repository. The other person runs `plangraph open owner/repo` to get it. It works whether they sign in to GitHub over https or ssh. Settings, cards and working copies stay on your machine, and opening a plan never starts a build.
 - **Take a task.** `plangraph take` and `plangraph hand-back`, or the buttons in the app, show the other person what is yours. A task they hold is never offered to you or sent to your builder. `plangraph suggest` proposes a free task to them. Nor can you remove, drop or split a task they are working on.
 - **See who has what.** A shared plan lists your tasks, the other person's and the free ones, on desktop and phone. It also lists pull requests and branches that didn't come from the plan, and asks you when merged work may already cover a task.
+- **Get each other's code.** Sharing a plan makes finished work go to GitHub as a pull request, and a task is ticked done only once that is merged.
 - **Know what will run.** Taking a task shows the commands it runs on your machine. If someone changes them afterwards, nothing runs until you have looked.
 - **Edit at the same time.** Changes to different things are both kept. If you both change the same thing, the second person is told what changed and nothing is overwritten.
 - **Test versions.** Someone running one, such as 0.5.0rc1, is offered the finished release by `plangraph update`.

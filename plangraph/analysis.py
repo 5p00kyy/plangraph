@@ -542,6 +542,24 @@ def _unknown_meta_checks(meta: dict) -> list[dict]:
     return out
 
 
+def _shared_landing_checks(plan: Plan) -> list[dict]:
+    """A shared plan that merges finished work on one computer: `local-landing`. The plan would tell both people
+    a task is done while only one of them has its code."""
+    from . import shared  # deferred: shared reads the state folder, and only this check needs it
+    meta = plan.meta or {}
+    if (str(meta.get("land") or "").strip().lower() == "pr"
+            or not str(meta.get("workspace") or "").strip().startswith("worktrees:")):
+        return []
+    try:
+        if shared.entry(plan.path) is None:
+            return []
+    except Exception:  # noqa: BLE001 - a damaged record is reported where the plan is read and written
+        return []
+    return [{"code": "local-landing", "severity": "warn", "node": None,
+             "msg": "finished work is merged on one computer only, so the other person sees a task done without "
+                    "its code; set land: pr to send it through a pull request"}]
+
+
 _SSH_RE = re.compile(r"^\s*ssh\s+(\S+)")
 _SCP_REMOTE_RE = re.compile(r"^[^\s/]+@[\w.-]+:")
 
@@ -1613,6 +1631,7 @@ def analyse(plan: Plan, code_neighbours=None, co_change=None, max_parallel: int 
     asset_owners_of = _screen_asset_gaps(plan, open_leaves, deps)
     # the plan's own switches, truth-checked: an unknown value is an error, not a silent misread
     checks.extend(_unknown_meta_checks(plan.meta))
+    checks.extend(_shared_landing_checks(plan))
     # an empty plan (frontmatter and title, no tasks) is a warning, not Clean
     checks.extend(_empty_plan_checks(plan))
     # `repo:` truth: a path that does not exist, or run lines that all run on another host

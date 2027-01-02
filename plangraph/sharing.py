@@ -257,6 +257,7 @@ def _prepare(text: str, plan: model.Plan) -> tuple[str, dict, list[dict]]:
     lines = text.split("\n")
     drop: set[int] = set()
     notes: dict = {"meta": {}, "nodes": {}}
+    end = None
 
     if lines and lines[0].strip() == "---":
         end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
@@ -292,8 +293,21 @@ def _prepare(text: str, plan: model.Plan) -> tuple[str, dict, list[dict]]:
         if flagged:
             owner_you.append({"id": node.id, "title": node.title})
 
+    if end and _needs_pull_requests(plan):
+        lines[end] = "land: pr\n---"
     shared_text = "\n".join(line for i, line in enumerate(lines) if i not in drop)
     return shared_text, notes, owner_you
+
+
+def _needs_pull_requests(plan: model.Plan) -> bool:
+    """True when a plan being shared has to say `land: pr`: its tasks land on a branch, it doesn't say how, and
+    the repository is on GitHub. Without it a finished task is merged on one computer only, while the plan tells
+    both people it is done."""
+    from .cifix import slug_of
+    repo = str(plan.meta.get("repo") or "").strip()
+    return (not str(plan.meta.get("land") or "").strip()
+            and str(plan.meta.get("workspace") or "").strip().startswith("worktrees:")
+            and bool(repo) and bool(slug_of(str(Path(repo).expanduser()))))
 
 
 def _plan_rel(vault: Path, typed: str) -> tuple[str, Path]:
@@ -502,6 +516,7 @@ def share(rel: str) -> dict:
             "nodes": {nid: sorted(nd) for nid, nd in sorted(notes["nodes"].items())},
         },
         "owner_you": owner_you,
+        "land_pr": not str(plan.meta.get("land") or "").strip() and "\nland: pr\n" in shared_text,
     }
 
 
@@ -670,6 +685,8 @@ def render_share(r: dict) -> str:
     if r.get("owner_you"):
         names = ", ".join(x["title"] for x in r["owner_you"])
         lines.append(f"These open tasks said owner:: you and are no longer held for you: {names}.")
+    if r.get("land_pr"):
+        lines.append("Finished work now goes to GitHub as a pull request (land: pr), so you both get the code.")
     lines.append(f"The other person opens it with: plangraph open {r['target']}")
     return "\n".join(lines)
 

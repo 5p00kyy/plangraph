@@ -633,7 +633,9 @@ def _apply_text(path: str, ops: list[dict], dry_run: bool = True, actor: str = "
         r = out["result"]
     e = r["effects"]
     by = {n["id"]: n for n in v["nodes"]}
-    lines = ["DRY RUN (nothing written)" if dry_run else f"WRITTEN: {', '.join(r.get('written', []))}"]
+    wrote = ", ".join(r.get("written", []))
+    lines = ["DRY RUN (nothing written)" if dry_run
+             else f"WRITTEN: {wrote}" if wrote else "Saved on this computer only; the shared plan is as it was."]
     if e["added"]:
         lines.append("Added: " + ", ".join(e["added"]))
     if e["removed"]:

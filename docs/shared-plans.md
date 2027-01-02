@@ -103,7 +103,7 @@ If the other person changes any of those commands after you have taken the task,
 
 ## Finish
 
-When the work lands (its checks pass, a reviewer approves, and it merges, or you accept it), plangraph writes `status:: done` to the shared plan, so both of you see it done. `taken::` stays on the task as the record of who did it.
+When the work lands (its checks pass, a reviewer approves, and it merges, or you accept it), plangraph writes `status:: done` to the shared plan, so both of you see it done. Sharing a plan whose tasks land on a branch of a GitHub repository sets [`land: pr`](plan-format.md#landing-through-pull-requests-land), so finished work goes through a pull request and is ticked only once GitHub has merged it. With `land: merge` the merge stays on your computer until you push that branch, and the other person sees a finished task whose code they can't get. `taken::` stays on the task as the record of who did it.
 
 If you do a task by hand, ticking it off is an ordinary plan edit: set its `status::` to `done` in the file, or run `plangraph apply` on the plan. Bo ticks off the first task on the plan he opened:
 

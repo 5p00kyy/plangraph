@@ -104,3 +104,29 @@ def test_no_connection_is_not_retried_with_another_login(monkeypatch):
     with pytest.raises(shared.Offline):
         sharing._register_slug(THEIRS, "https://github.com/alice/demo", "alice/demo", "")
     assert len(asked) == 1
+
+
+@pytest.mark.parametrize("meta,slug,added", [
+    ("workspace: worktrees:main\n", "alice/demo", True),
+    ("workspace: worktrees:main\nland: merge\n", "alice/demo", False),     # said on purpose
+    ("workspace: worktrees:main\n", "", False),                            # not on GitHub: no pull requests
+    ("", "alice/demo", False),                                             # lands on no branch
+])
+def test_sharing_a_github_plan_sends_finished_work_through_pull_requests(monkeypatch, tmp_path, meta, slug, added):
+    """A merge that stays on one computer leaves the other person with a task ticked done and no code."""
+    from plangraph import cifix, model
+    monkeypatch.setattr(cifix, "slug_of", lambda repo: slug)
+    text = f"---\ntype: plan\nrepo: {tmp_path}\n{meta}---\n# Demo\n\n## One\nid:: one\n"
+    plan = model.load_plan(tmp_path, REL, reader=lambda p: text if p == REL else None)
+    out = sharing._prepare(text, plan)[0]
+    assert ("\nland: pr\n---\n# Demo" in out) is added
+    assert out.count("land:") == (1 if added or "land:" in meta else 0)
+
+
+def test_a_shared_plan_that_merges_on_one_computer_is_flagged(pair):
+    alice, _, _ = pair
+    path = alice.vault / REL
+    path.write_text(path.read_text(encoding="utf-8").replace("workspace:", "land: merge\nworkspace:"), encoding="utf-8")
+    assert "merged on one computer only" in _cli(alice, ["check", REL])["out"]
+    path.write_text(path.read_text(encoding="utf-8").replace("land: merge", "land: pr"), encoding="utf-8")
+    assert "merged on one computer only" not in _cli(alice, ["check", REL])["out"]
