@@ -58,9 +58,9 @@ def _version_check(installed: tuple[str, bool] | None, checkout: str) -> str | N
 
 
 def test_version_is_semver_and_matches_pyproject():
-    assert re.fullmatch(r"\d+\.\d+\.\d+([.\-+]\w+)*", plangraph.__version__)
+    assert re.fullmatch(r"\d+\.\d+\.\d+(rc\d+)?([.\-+]\w+)*", plangraph.__version__)
     checkout = _pyproject_version()
-    assert re.fullmatch(r"\d+\.\d+\.\d+([.\-+]\w+)*", checkout)
+    assert re.fullmatch(r"\d+\.\d+\.\d+(rc\d+)?([.\-+]\w+)*", checkout)
     problem = _version_check(_installed_distribution(), checkout)
     assert problem is None, problem
     # An editable install's metadata is a snapshot from install time, so the equality check above is
