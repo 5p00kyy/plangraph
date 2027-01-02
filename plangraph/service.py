@@ -1740,7 +1740,8 @@ def _accept_by_pr(rel: str, plan, n, wt: str) -> dict:
                 f"Not accepted: pull request #{num} on {branch} does not include the latest work, so {nid} stays "
                 f"as it was. Push {branch} to update the pull request, or pull or merge the pull request's branch "
                 f"into {branch} first if they have diverged, then accept again: {url}")
-    if pr is None:
+    opened = pr is None
+    if opened:
         subject = _git_out(wt, "log", "-1", "--format=%s").stdout.strip() or n.title
         body = _git_out(wt, "log", "-1", "--format=%b").stdout.strip()
         try:
@@ -1760,7 +1761,7 @@ def _accept_by_pr(rel: str, plan, n, wt: str) -> dict:
             raise ValueError(f"Not accepted: could not read pull request #{num}: {e}. "
                              f"Accept again when GitHub answers.") from None
 
-    st = read()
+    st = prland.settled(read, opened)
     if st["state"] == "OPEN":
         if st["failed"] and st["pending"]:
             raise ValueError(f"Pull request #{num} has failed checks: {', '.join(st['failed'][:4])}, and its other "

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 
 from .cifix import slug_of
 
@@ -242,7 +243,8 @@ def find_closed(repo: str, branch: str, sha: str, base: str | None = None) -> di
 
 def summarize(view: dict) -> dict:
     """`gh pr view --json state,mergeStateStatus,mergeCommit,statusCheckRollup,url` -> what the factory acts on:
-    {state: OPEN|MERGED|CLOSED, merge_state, merge_commit, failed: [check names], pending: bool, url}."""
+    {state: OPEN|MERGED|CLOSED, merge_state, merge_commit, failed: [check names], pending: bool,
+    checks: how many it reports, url}."""
     failed, pending = [], False
     for c in view.get("statusCheckRollup") or []:
         name = c.get("name") or c.get("context") or "a check"
@@ -255,7 +257,7 @@ def summarize(view: dict) -> dict:
     mc = view.get("mergeCommit") or {}
     return {"state": (view.get("state") or "").upper(), "merge_state": (view.get("mergeStateStatus") or "").upper(),
             "merge_commit": (mc.get("oid") or "") if isinstance(mc, dict) else "", "failed": failed,
-            "pending": pending, "url": view.get("url") or ""}
+            "pending": pending, "checks": len(view.get("statusCheckRollup") or []), "url": view.get("url") or ""}
 
 
 def status(repo: str, number: int) -> dict:
@@ -268,6 +270,26 @@ def status(repo: str, number: int) -> dict:
         return summarize(json.loads(r.stdout or "{}"))
     except json.JSONDecodeError as e:
         raise RuntimeError(f"reading pull request #{number}: gh returned no JSON ({e})")
+
+
+SETTLE = 30.0          # seconds to wait for GitHub to work out whether a pull request can be merged
+CHECKS_APPEAR = 15.0   # seconds a pull request opened a moment ago may take to report its first check
+
+
+def settled(read, fresh: bool, sleep=time.sleep) -> dict:
+    """`read()` (a `status`) once GitHub has made up its mind about an open pull request. Right after one is
+    opened or pushed to, GitHub answers UNKNOWN for a few seconds, and a pull request opened a moment ago
+    (`fresh`) has no checks yet, which looks the same as every check having passed. The last answer after
+    SETTLE seconds is returned as it is."""
+    waited = 0.0
+    while True:
+        st = read()
+        unsure = st["merge_state"] in ("", "UNKNOWN")
+        early = fresh and not st.get("checks") and not st["pending"] and not st["failed"] and waited < CHECKS_APPEAR
+        if st["state"] != "OPEN" or not (unsure or early) or waited >= SETTLE:
+            return st
+        sleep(3)
+        waited += 3
 
 
 def merge(repo: str, number: int, subject: str | None = None, body: str | None = None) -> str:

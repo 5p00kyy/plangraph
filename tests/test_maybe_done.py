@@ -601,3 +601,12 @@ def test_two_people_answer_at_once_and_the_first_answer_stands(two_people, tmp_p
     else:
         assert "status:: done" not in remote and "Done in" not in remote
         assert results[win]["status"] == "next"
+
+
+def test_a_pull_request_matched_by_title_alone_does_not_claim_the_files_changed(monkeypatch):
+    found = {"node": "form", "title": "Checkout form", "url": "https://example.com/pull/4", "pr_title": "Checkout form",
+             "who": "bo", "covered": [], "total": 1}
+    monkeypatch.setattr(needs.outside, "candidates", lambda rel: [found])
+    view = {"title": "Shop", "root": "shop", "nodes": [{"id": "form", "title": "Checkout form", "file": "x", "children": []}]}
+    got = needs.maybe_done_items("Shared/shop.md", view)
+    assert got[0]["reason"] == "bo merged Checkout form, which has this task's title. Is Checkout form done?"

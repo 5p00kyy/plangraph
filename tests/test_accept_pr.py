@@ -46,6 +46,7 @@ class FakeGitHub:
         monkeypatch.setattr(prland, "find_merged", self.find_merged)
         monkeypatch.setattr(prland, "find_closed", self.find_closed)
         monkeypatch.setattr(prland, "status", self.status)
+        monkeypatch.setattr(prland, "SETTLE", 0.0)      # no waiting here; test_settled_* cover the wait
         monkeypatch.setattr(prland, "merge", self.merge)
         monkeypatch.setattr(prland, "sync_base", lambda repo, base: self.synced.append(base) or "")
 
@@ -817,3 +818,39 @@ def test_the_factory_opened_the_pull_request_and_accept_by_hand_uses_it(env, gh)
     assert len(gh.opened) == 1 and gh.merged == [7]
     assert len([e for e in env.kinds("owner.action") if e.get("action") == "accept"]) == 1
     assert env.kinds("factory.landed") == []
+
+
+def _answers(*views):
+    """A `read` that gives each view in turn, then the last one again, and the sleeps it was asked for."""
+    left, slept = list(views), []
+    return (lambda: dict(left.pop(0) if len(left) > 1 else left[0])), slept
+
+
+def _view(**over):
+    return {"state": "OPEN", "merge_state": "CLEAN", "merge_commit": "", "failed": [], "pending": False,
+            "checks": 0, "url": "", **over}
+
+
+def test_settled_waits_while_github_is_still_deciding():
+    read, slept = _answers(_view(merge_state="UNKNOWN"), _view(merge_state="UNKNOWN"), _view(checks=1))
+    assert prland.settled(read, False, slept.append)["merge_state"] == "CLEAN" and len(slept) == 2
+
+
+def test_settled_does_not_take_a_new_pull_request_with_no_checks_yet_as_passed():
+    read, slept = _answers(_view(), _view(checks=1, pending=True, merge_state="UNSTABLE"))
+    assert prland.settled(read, True, slept.append)["pending"] is True and len(slept) == 1
+
+
+def test_settled_goes_on_when_the_repository_has_no_checks():
+    read, slept = _answers(_view())
+    assert prland.settled(read, True, slept.append)["merge_state"] == "CLEAN"
+    assert sum(slept) == prland.CHECKS_APPEAR
+    slept.clear()
+    prland.settled(read, False, slept.append)
+    assert slept == []                       # an older pull request without checks is not waited for
+
+
+def test_settled_gives_up_when_github_never_decides():
+    read, slept = _answers(_view(merge_state="UNKNOWN"))
+    assert prland.settled(read, False, slept.append)["merge_state"] == "UNKNOWN"
+    assert sum(slept) == prland.SETTLE

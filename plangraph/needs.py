@@ -201,7 +201,7 @@ def maybe_done_items(rel: str, v: dict) -> list[dict]:
     """Ask once about each merged outside pull request that covers at least half of an open task's files.
 
     An item of kind `maybe_done` saying "{who} merged {title}, which changes the files {task} was going
-    to. Is {task} done?", with the pull request (`pr_url`, `pr_title`, `pr_who`) and the `choices`
+    to. Is {task} done?" (or "which has this task's title" when only the title matched), with the pull request (`pr_url`, `pr_title`, `pr_who`) and the `choices`
     ("yes", "partly", "no" - see `outside.answer`). It goes to the person who holds the task, or to
     both people when the task is free: a task held by someone else is skipped here, because that
     person's own plangraph asks them. Reading only - the task is never ticked off here - and when the
@@ -226,7 +226,8 @@ def maybe_done_items(rel: str, v: dict) -> list[dict]:
         who = c.get("who") or "Someone"
         pt = c.get("pr_title") or ""
         what = f"{who} merged {pt}" if pt else f"{who} merged a pull request"
-        reason = f"{what}, which changes the files {title} was going to. Is {title} done?"
+        why = f"which changes the files {title} was going to" if c.get("covered") else "which has this task's title"
+        reason = f"{what}, {why}. Is {title} done?"
         out.append({"kind": "maybe_done", "plan": rel, "plan_title": v["title"], "node": n["id"],
                     "title": title, "reason": reason, "since": _since(n), "url": _url(rel, n["id"]),
                     "pr_url": c["url"], "pr_title": pt, "pr_who": c.get("who") or "",
